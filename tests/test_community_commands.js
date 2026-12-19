@@ -15,9 +15,16 @@ function catalogue() {
         let count = 0;
         Commands.render(session, {
             title() {}, line() {},
-            field(name, width, maxLength) {
-                assert.ok(width > 0 && maxLength > 0);
-                fields.add(name);
+            form(inputs, actions) {
+                for (const [name, label, width, maxLength] of inputs) {
+                    assert.ok(label && width > 0 && maxLength > 0);
+                    assert(!fields.has(name));
+                    fields.add(name);
+                }
+                for (const [label, action] of actions) {
+                    assert.deepEqual(action.fields, inputs.map(([name]) => name));
+                    this.link(label, action);
+                }
             },
             link(label, action) {
                 count++;
@@ -31,7 +38,7 @@ function catalogue() {
                 }
             }
         }, group);
-        assert.ok(count > 0 && count <= 11 && fields.size <= 3, group);
+        assert.ok(count > 0 && count <= 12 && fields.size <= 4, group);
     }
     return commands;
 }
@@ -58,7 +65,8 @@ async function main() {
     assert.deepEqual(received, []);
 
     const cases = {
-        bot: ['.bot'], botparty: ['.botparty'], invite: ['.invite Wolf', 'Wolf'], joinparty: ['.joinparty'],
+        bot: ['.bot'], botparty: ['.botparty'], invite: ['.invite Wolf', 'Wolf'], joinparty: ['.joinparty Wolf', 'Wolf'],
+        nearest: ['.joinparty'],
         leave: ['.leave'], kick: ['.kick Wolf', 'Wolf'], partysave: ['.partysave'], partyrestore: ['.partyrestore'],
         createparty: ['.createparty Wolf', 'Wolf'], parties: ['.parties'], 'invite-p': ['.invite-p2 Sky', '2  Sky'],
         'leader-p': ['.leader-p3 Wolf', 'p3 Wolf'], 'kick-p': ['.kick-p3 Sky', '3 Sky'], 'dismiss-p': ['.dismiss-p4', '4'],
@@ -99,6 +107,15 @@ async function main() {
         return true;
     };
     Board.open(session);
+    await Board.handle(session, find('commands', 'party'));
+    const html = () => session.sent.at(-3).toString('utf16le', 2).split('\0')[8];
+    assert.match(html(), /Bot name.*<edit var="(name\d+)".*\$\1">Invite bot.*\$\1">Lead their party.*\$\1">Dismiss bot/);
+    assert.match(html(), /community \d+ \d+">Lead nearest party/);
+    await Board.handle(session, find('command', 'joinparty'));
+    assert.match(html(), /check Bot name/);
+    await Board.handle(session, find('commands', 'command'));
+    assert.doesNotMatch(html(), /too large/);
+    assert.match(html(), /\$number\d+ \$name\d+">Invite bot/);
     await Board.handle(session, find('commands', 'party'));
     await Board.handle(session, [...find('command', 'kick'), 'Wolf']);
     const confirm = find('command', 'kick');

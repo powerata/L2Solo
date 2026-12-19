@@ -21,7 +21,7 @@ const messages = {
     record_changed: 'This order has changed. Check the remaining quantity.'
 };
 
-function create({ exchange, page, model, send, itemName, marketCommand }) {
+function create({ exchange, page, model, send, itemName, marketCommand, current }) {
     function render(session, { title, message, rows = [], actions, input, details = [], itemId = 0, pageNo = 1, search = false }) {
         let body = Html.font(title, Html.COLOR.title) + '<br>' + Html.font(message) + '<br>';
         if (search) body += Html.columns([
@@ -136,7 +136,7 @@ function create({ exchange, page, model, send, itemName, marketCommand }) {
         session.playerBoardOrderPending = state;
         try {
             const result = await (post ? exchange().post(session, state.draft) : exchange().withdraw(session, state.id, state.revision));
-            if (session.actor !== actor || session.nativeBoardVersion >= 1 && session.nativeBoardEpoch !== epoch) return;
+            if (session.actor !== actor || current && !current() || session.nativeBoardVersion >= 1 && session.nativeBoardEpoch !== epoch) return;
             return list(session, null, 0, '', result.ok ? post ? 'Order posted.' : 'Order cancelled. Your remaining balance has been returned.'
                 : messages[result.reason] || 'The order could not be updated.');
         } finally {

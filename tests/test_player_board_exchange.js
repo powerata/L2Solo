@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 process.env.BOT_GLOBAL_MARKET = 'true';
 const { createWorld, Database } = require('./helpers/c4QuestHarness');
 const Board = require('../src/GameServer/AfkTrade/PlayerBoardWindow');
+const Community = require('../src/GameServer/World/Generics/CommunityBoard');
 const Service = require('../src/GameServer/AfkTrade/PlayerBoardService');
 const Native = require('../src/GameServer/AfkTrade/NativeBoard');
 const Config = invoke('GameServer/Bot/Population/PopulationConfig');
@@ -70,13 +71,83 @@ async function cancel(session) {
     assert.match(session.nativeBoardModel.message, /Order cancelled/);
 }
 
+// Follow only links the stock C4 client actually received in ShowBoard.
+function communityPage(session) {
+    const packet = session.packets.filter(p => p[0] === 0x6e).at(-3);
+    const html = packet.toString('utf16le', 2).split('\0')[8].split('\x08')[1];
+    assert(html.length < 3800 && !/too large|bypass board|undefined/.test(html));
+    return html;
+}
+
+function communityAction(session, label, input) {
+    const html = communityPage(session);
+    const match = [...html.matchAll(/<a action="bypass (community \d+ \d+)(?: [^"]*)?">([^<]+)<\/a>/g)].find(m => m[2] === label);
+    assert(match, label + ' missing from ' + html);
+    return [...match[1].split(' '), ...(input == null ? [] : [String(input)])];
+}
+
+async function communityExchange(s, b, fixture) {
+    const seller = s.actor.fetchId(), buyer = b.actor.fetchId();
+    const click = (player, label, value) => Community.handle(player, communityAction(player, label, value));
+    Community.open(s);
+    await click(s, 'Market Board');
+    await click(s, 'My orders');
+    await click(s, 'Sell from bag');
+    await click(s, 'Search', 'Coal');
+    await click(s, 'Coal');
+    await click(s, 'Set quantity', 3);
+    await click(s, 'Set price', '0');
+    assert.match(communityPage(s), /positive whole number.*Unit price in Adena/);
+    await click(s, 'Set price', 100);
+    await click(s, 'Post order');
+    assert.match(communityPage(s), /Order posted/);
+    Community.open(b);
+    await click(b, 'Market');
+    await click(b, 'Coal');
+    await click(b, 'Buy');
+    const old = communityAction(b, 'Buy now');
+    await click(b, 'Set quantity', 2);
+    assert.match(communityPage(b), /2 of 3.*200 a/);
+    await Community.handle(b, old);
+    assert.equal(await fixture.amount(buyer, 57), 10000);
+    const fill = communityAction(b, 'Buy now');
+    await Community.handle(b, fill);
+    await Community.handle(b, fill);
+    assert.match(communityPage(b), /Bought 2 units for 200 Adena/);
+    assert.equal(await fixture.amount(buyer, 57), 9800);
+    assert.equal(await fixture.amount(buyer, coal), 2);
+    await click(s, 'Back to market');
+    await click(s, 'My orders');
+    await click(s, 'Coal');
+    await click(s, 'Cancel order');
+    assert.match(communityPage(s), /Order cancelled/);
+    assert.equal(await fixture.amount(seller, coal), 23);
+    await click(b, 'My orders');
+    await click(b, 'Place buy order');
+    await click(b, 'Search', 'Coal');
+    await click(b, 'Coal');
+    await click(b, 'Set quantity', 1);
+    await click(b, 'Set price', 100);
+    await click(b, 'Post order');
+    await click(s, 'Back to market');
+    await click(s, 'Sell items');
+    await click(s, 'Coal');
+    await click(s, 'Sell');
+    assert.match(communityPage(s), /You receive.*95 a/);
+    await click(s, 'Sell now');
+    assert.match(communityPage(s), /Received 95 Adena/);
+    assert.equal(await fixture.amount(seller, 57), 10285);
+    assert.equal(await fixture.amount(buyer, coal), 3);
+}
+
 (async () => {
-    const fixture = await createWorld([{ id: seller, name: 'CoalMiner' }, { id: buyer, name: 'CoalSmith' }], 'player-exchange');
+    const fixture = await createWorld([{ id: seller, name: 'CoalMiner' }, { id: buyer, name: 'CoalSmith' },
+        { id: 735003, name: 'BoardMiner' }, { id: 735004, name: 'BoardSmith' }], 'player-exchange');
     Config.globalMarket = true;
     Config.marketFeePercent = 5;
     try {
         World.user = { sessions: [], revision: 0 };
-        for (const id of [seller, buyer]) {
+        for (const id of [seller, buyer, 735003, 735004]) {
             const username = 'exchange_' + id;
             await Database.createAccount(username, 'test');
             await Database.execute(['UPDATE characters SET username=? WHERE id=?', [username, id]]);
@@ -217,6 +288,9 @@ async function cancel(session) {
         assert.equal(await fixture.amount(buyer, 57), 9160);
         Board.open(old);
         assert(!old.nativeBoardModel.actions.some(a => a.command === 'board orders'));
+        Config.globalMarket = true;
+        await Database.setItem(735003, { selfId: coal, name: 'Coal', amount: 25 });
+        await communityExchange(await login(735003, giran), await login(735004, dion), fixture);
         console.log('PASS Alt+B global exchange: HTML and native orders, reserve, restart, offline partial fills, cancellation and town checks');
     } finally { Afk._resetForTests(); await fixture.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

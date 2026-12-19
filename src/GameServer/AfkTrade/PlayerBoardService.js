@@ -88,6 +88,35 @@ function create({ afk = () => invoke('GameServer/AfkTrade/AfkTradeService'),
             return false;
         });
     }
+
+    // Count only public, eligible stock. Do not resolve a store, actor or
+    // inventory object for every line just to draw the item catalogue.
+    function catalogue(session, options) {
+        const craft = options.side === 'workshop';
+        if (!human(session) || (!craft && !afk().isBoardReady())) return null;
+        const groups = new Map();
+        const add = ({ selfId, enchant = 0, count = 0, price }) => {
+            const key = selfId + ':' + enchant;
+            let group = groups.get(key);
+            if (!group) {
+                group = { selfId, enchant, price, count: 0, offers: 0 };
+                groups.set(key, group);
+            }
+            group.price = options.side === BUY ? Math.max(group.price, price) : Math.min(group.price, price);
+            group.count += count;
+            group.offers++;
+        };
+        if (craft) {
+            for (const { entry } of workshopOffers(session, { town: options.town })) add(entry);
+        } else {
+            const board = afk().boardIndex(), global = globalMarket(), owner = Number(session.actor.fetchId());
+            for (const { line } of board.page(options.side, { town: options.town })) {
+                if (line.ownerId !== owner && matchesType(line, options.tradeType, global) && available(line)) add(line);
+            }
+        }
+        return [...groups.values()];
+    }
+
     function entries(session, options = {}) {
         if (!human(session)) return { available: false, entries: [], next: null };
         const limit = Math.min(24, Math.max(1, Math.floor(Number(options.limit) || 20)));
@@ -99,7 +128,11 @@ function create({ afk = () => invoke('GameServer/AfkTrade/AfkTradeService'),
             result.push({ ...entry, cursor }); return true;
         };
         if (options.kind === 'workshop') {
-            for (const row of workshopOffers(session, options)) if (!push(row.entry, row.cursor)) break;
+            if (options.byPrice) {
+                const offers = [...workshopOffers(session, { ...options, cursor: null })]
+                    .sort((a, b) => a.entry.price - b.entry.price);
+                for (let n = options.cursor?.n || 0; n < offers.length; n++) if (!push(offers[n].entry, { n })) break;
+            } else for (const row of workshopOffers(session, options)) if (!push(row.entry, row.cursor)) break;
         } else {
             const service = afk();
             if (!service.isBoardReady()) return { available: false, entries: [], next: null };
@@ -113,6 +146,7 @@ function create({ afk = () => invoke('GameServer/AfkTrade/AfkTradeService'),
                 const cursor = !options.cursor?.side || side === Number(options.cursor.side) ? options.cursor : null;
                 for (const row of board.page(side, { town: options.town || null, selfId: Number(options.selfId) || 0, cursor })) {
                     const line = row.line;
+                    if (options.enchant != null && line.enchant !== options.enchant) continue;
                     if (line.ownerId === playerId || !matchesType(line, options.tradeType, global) || !available(line)) continue;
                     const offer = service.offerOf(line);
                     if (!offer) continue;
@@ -273,7 +307,7 @@ function create({ afk = () => invoke('GameServer/AfkTrade/AfkTradeService'),
         session.playerBoardPreparation = undefined;
         return meetings().cancel(Number(session.actor.fetchId()));
     }
-    return { entries, itemIds, answer, cancel, exchange };
+    return { entries, itemIds, catalogue, answer, cancel, exchange };
 }
 
 const service = create();

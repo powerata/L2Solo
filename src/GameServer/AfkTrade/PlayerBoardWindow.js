@@ -43,11 +43,11 @@ function create({ service = () => require('./PlayerBoardService'),
     response = () => invoke('GameServer/Network/Response'),
     townOf = actor => invoke('GameServer/Bot/BotAI').getClosestTownName(actor.fetchLocX(), actor.fetchLocY(), actor.fetchLocZ()),
     waypoints = () => invoke('GameServer/World/Generics/NativeItemLocations'),
-    meeting = session => require('./PlayerBoardMeeting').status(session) } = {}) {
+    meeting = session => require('./PlayerBoardMeeting').status(session), community = null } = {}) {
     const itemName = id => text(afk().itemName(id), 'Unknown item');
     const globalMarket = () => service().exchange?.enabled() === true;
     const ordersAvailable = session => service().exchange?.manageable(session.actor) === true;
-    const orders = Orders.create({ exchange: () => service().exchange, page, model, send, itemName,
+    const orders = Orders.create({ exchange: () => service().exchange, page, model, send, itemName, current: community?.current,
         marketCommand: session => command(session.playerBoardView || normalize(session), session.playerBoardView?.cursor) });
     function normalize(session, query = {}) {
         return { side: sideOf(query.side), town: Object.hasOwn(query, 'town') ? query.town || null : globalMarket() ? null : townOf(session.actor),
@@ -156,6 +156,7 @@ function create({ service = () => require('./PlayerBoardService'),
             ...(session.playerBoardWaypoint ? [action('Stop tracking', 'board untrack', 'untrack')] : [])];
     }
     function model(session, fields = {}) {
+        if (community) return fields;
         const query = session.playerBoardView || normalize(session);
         return { title: 'Market Board', screen: 'list', itemId: query.selfId, itemName: query.selfId ? itemName(query.selfId) : '',
             towns: ['All towns', ...towns(session, query).slice(0, 25)], meeting: meeting(session), ...fields };
@@ -210,6 +211,7 @@ function create({ service = () => require('./PlayerBoardService'),
             actions: [...navigation(session, query), ...actions.map(a => ({ ...a, role: a.label.toLowerCase() === 'previous' ? 'prev' : a.label.toLowerCase() }))] }));
     }
     function send(session, html, snapshot = model(session, { screen: 'detail', title: 'Checking the trade', message: 'Checking goods and payment. Waiting for the merchant response.' })) {
+        if (community) return community.present(snapshot);
         if (html.length > MAX_HTML) throw Error('board HTML exceeds packet guard');
         return Native.present(session, html, snapshot, response());
     }
@@ -224,6 +226,7 @@ function create({ service = () => require('./PlayerBoardService'),
     }
     function show(session, input = {}, message = '') {
         if (!session?.actor) return null;
+        if (community) return community.list(message);
         session.playerBoardOrders = undefined;
         if (session.playerBoardPreparation?.exchange) session.playerBoardPreparation = undefined;
         const query = normalize(session, input);
@@ -263,8 +266,17 @@ function create({ service = () => require('./PlayerBoardService'),
             page: (session.playerBoardNavigation?.at || 0) + 1, message: message || (!page.available ? 'The market board is not ready.' : !page.entries.length ? 'No matching offers.' : ''),
             details: session.playerBoardWaypoint ? [['Tracking', session.playerBoardWaypoint.name]] : [] }));
     }
-    function open(session) {
+    function open(session, view, action, input) {
         if (!session?.actor) return;
+        if (view) {
+            // Bind the reply to this one CB revision, including asynchronous
+            // fills and order edits. The legacy and native clients keep their
+            // existing session/packet path.
+            const market = require('./CommunityMarket').create({ session, view, service: service(),
+                normalize, towns, itemName, amount, text, requestOf, ordersAvailable, globalMarket, meeting });
+            return market.run(action, input, parts =>
+                create({ service, afk, workshops, response, townOf, waypoints, meeting, community: market }).handle(session, parts));
+        }
         Native.begin(session);
         return show(session, session.playerBoardView || {});
     }
@@ -289,9 +301,11 @@ function create({ service = () => require('./PlayerBoardService'),
         const epoch = session.nativeBoardEpoch;
         const result = await service().answer(session, request);
         if (session.actor !== actor) return result;
+        if (community && !community.current()) return result;
         if (session.nativeBoardVersion >= 1 && epoch !== session.nativeBoardEpoch) return result;
         const query = session.playerBoardView || normalize(session);
         if (result.action === 'store_opened') {
+            if (community) return community.close();
             if (session.nativeBoardVersion >= 1 && session.nativeBoardOpen) {
                 send(session, '', { screen: 'store', title: 'Private shop' });
                 session.nativeBoardOpen = false;
@@ -497,7 +511,7 @@ function create({ service = () => require('./PlayerBoardService'),
                 session.playerBoardAgreePending = prepared;
                 try {
                     session.dataSendToMe(response().systemMessage.text('Trade in progress. Checking goods and payment.'));
-                    send(session, page(Html.font('Checking the trade', Html.COLOR.title) + '<br>'
+                    if (!community) send(session, page(Html.font('Checking the trade', Html.COLOR.title) + '<br>'
                         + 'Checking goods and payment.<br1>'
                         + 'Waiting for the merchant response.<br1>'
                         + 'Please wait for the result.'));
@@ -529,6 +543,9 @@ function create({ service = () => require('./PlayerBoardService'),
     function meetingResult(session, meeting) {
         if (meeting.state === 'accepted' || session.playerBoardMeetingResult === meeting.id) return;
         session.playerBoardMeetingResult = meeting.id;
+        // PlayerMeetingNotifications already sent the receipt. An asynchronous
+        // completion must not reopen Chat or displace another Community page.
+        if (session.nativeCommunityMarket && !session.nativeBoardOpen) return;
         if (session.nativeBoardVersion >= 1 && !session.nativeBoardOpen) return;
         return show(session, session.playerBoardView || {}, meeting.state === 'completed'
             ? 'Trade completed. Goods and payment are delivered.'

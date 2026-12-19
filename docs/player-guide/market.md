@@ -13,11 +13,13 @@
 
 ## Find goods, buyers, and crafters
 
-Press **Alt+B** and choose **Market Board**. Pick **Buy items** for things sellers have, **Sell items** for things buyers want, or **Craft** for workshop offers. Search by item name, then select the item to compare prices and quantities. Search **All towns** if your current town has no offer.
+Press **Alt+B** and choose **Market Board**. Pick **Buy items** for things sellers have, **Sell items** for things buyers want, or **Craft** for workshop offers. The catalogue groups offers by item and enchantment level. Each row shows the best unit price or crafting fee and the number of offers.
 
-In any town, select a **Global market** offer, choose a quantity and confirm the total. You can fill part of an order. The board settles the deal immediately, even when the owner is offline. The town shown is where the owner listed the order. AFK shops share their stock with the board.
+Enter part of an item name and choose **Search**. Open **Filters** to narrow the results by category, grade, offer type or town, then choose **Apply filters**. **Clear** removes the search and filters. Select an item to compare offers, best price first. **Back to items** returns to the same catalogue page. Choose **Refresh** to check current stock.
 
-Use **Location** for workshops, live private stores and meeting points. Visit those merchants in person.
+In any town, select **Buy** or **Sell** on a **Global market** offer. To change the amount, enter a quantity and choose **Set quantity**. Check the displayed quantity and total before choosing **Buy now** or **Sell now**. You can fill part of an order. The board settles the deal immediately, even when the owner is offline. The town shown is where the owner listed the order. AFK shops share their stock with the board.
+
+For a workshop, choose **Locate**. For a live private store or meeting point, select the town link to mark the destination. Visit those merchants in person.
 
 Bot stock and prices change as characters shop, craft, and sell their loot. If an offer disappears, run the search again. You can also use `.items Item Name` to look up the monsters that drop or can be Spoiled for an item. For example, try `.items Blue Wolf Breastplate` if you want to look for a hunting source as well as check the market.
 

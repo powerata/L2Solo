@@ -1,6 +1,6 @@
 'use strict';
 const ShowBoard = require('../../Network/Response/ShowBoard');
-const { esc, button } = require('./HtmlKit');
+const { esc, font } = require('./HtmlKit');
 const clanPage = { kind: 'clan', request: { kind: 'open' } };
 const homePage = { kind: 'home' };
 const marketPage = { kind: 'market' };
@@ -23,25 +23,57 @@ function page(session) {
         commands('trade'), commands('social'), homePage].map(register);
     const nav = [['Home', homePage], ['Clans', clanPage], ['Market', marketPage],
         ...Object.entries(headings).map(([group, name]) => [name, commands(group)])];
-    const header = '<center><table width=570 bgcolor=232323><tr>' + nav.map(([label, action]) =>
-        '<td width=95 align=center>' + link(label, action) + '</td>').join('') + '</tr></table></center><br>';
-    const wrap = body => '<html><body><br>' + header + '<center><table width=570><tr><td width=570>'
+    const header = '<center><table width=610 cellspacing=0 cellpadding=0><tr>' + nav.map(([label, action]) =>
+        '<td FIXWIDTH=100 align=center>' + link(label, action) + '</td>').join('') + '</tr></table>'
+        + '<img src="L2UI.SquareGray" width=600 height=1></center><br>';
+    const wrap = body => '<html><body><br>' + header + '<center><table width=610 cellspacing=0 cellpadding=0><tr><td FIXWIDTH=610>'
         + body + '</td></tr></table></center></body></html>';
+    const edit = (name, width, maxLength) => {
+        if (!/^[a-zA-Z0-9_]+$/.test(name)) throw Error('Invalid community field');
+        return '<edit var="' + name + '" width=' + Math.min(420, width) + ' height=15 length=' + maxLength + '>';
+    };
+    const content = () => wrap(rows.join('<br1>'));
     return {
-        current,
+        current, edit, anchor: link,
+        close: () => { if (current()) close(session); },
+        block: html => rows.push(html),
+        // A failed fit must not leave clickable references to invisible rows.
+        tryBlock(build) {
+            const start = actions.length;
+            rows.push(build());
+            if (content().length < ShowBoard.LIMIT) return true;
+            rows.pop();
+            actions.length = start;
+            return false;
+        },
         title: text => rows.push('<font color="LEVEL">' + esc(text) + '</font>'),
         line: text => rows.push(esc(text)),
         link: (label, action) => rows.push(link(label, action)),
-        choices: entries => rows.push('<table width=550><tr>' + entries.map(([label, action]) =>
-            '<td width=275 align=center>' + button(label, register(action), { width: 224, hide: false }) + '</td>'
-        ).join('') + '</tr></table>'),
-        field: (name, width, maxLength) => {
-            if (!/^[a-zA-Z0-9_]+$/.test(name)) throw Error('Invalid community field');
-            rows.push('<edit var="' + name + '" width=' + Math.min(420, width) + ' length=' + maxLength + '>');
+        folder(label, action, summary) {
+            rows.push('<table width=600 cellspacing=0 cellpadding=2><tr><td FIXWIDTH=42 align=center>'
+                + '<img src="L2UI.bbs_folder" width=32 height=32></td><td FIXWIDTH=540>'
+                + link(label, action) + '<br1>' + font(summary, 'B0B0B0') + '</td></tr></table>'
+                + '<img src="L2UI.SquareGray" width=600 height=1>');
+        },
+        form(fields, entries) {
+            if (fields.length === 1 && entries.length === 1 && fields[0][2] <= 250) {
+                const [key, label, size, limit] = fields[0];
+                rows.push('<table width=600 cellspacing=0 cellpadding=2 bgcolor=25282D><tr><td FIXWIDTH=160>'
+                    + esc(label) + '</td><td FIXWIDTH=' + (size + 10) + '>' + edit(key, size, limit)
+                    + '</td><td align=center>' + link(...entries[0]) + '</td></tr></table><br>');
+                return;
+            }
+            const width = Math.floor(588 / entries.length);
+            rows.push('<table width=600 cellspacing=0 cellpadding=2 bgcolor=25282D>'
+                + fields.map(([key, label, size, limit]) => '<tr><td FIXWIDTH=245>' + esc(label)
+                    + '</td><td FIXWIDTH=340>' + edit(key, size, limit) + '</td></tr>').join('')
+                + '</table><table width=600 cellspacing=0 cellpadding=2 bgcolor=25282D><tr>'
+                + entries.map(([label, action]) => '<td FIXWIDTH=' + width + ' align=center>' + link(label, action) + '</td>').join('')
+                + '</tr></table><br>');
         },
         send() {
             if (!current()) return;
-            let html = wrap(rows.join('<br1>'));
+            let html = content();
             if (html.length >= ShowBoard.LIMIT) {
                 utils.infoWarn('CommunityBoard', 'oversize page (%d chars)', html.length);
                 actions.length = tabs.length + nav.length;
@@ -60,7 +92,8 @@ function open(session) {
     const own = clan && (session.nativeClanReport?.clanId === clan.id
         || invoke('GameServer/Bot/Population/BotLifeState').cachedState(clan.leaderId));
     view.title('Community');
-    view.choices([[own ? 'My clan - ' + clan.name : 'Find a clan', clanPage], ['Market Board', marketPage]]);
+    view.folder(own ? 'My clan - ' + clan.name : 'Find a clan', clanPage, own
+        ? 'Goals, members, equipment and territory.' : 'Browse clans, check their goals and apply to join.');
     if (own) {
         const status = require('../../Clan/PlayerClanReport').status(clan);
         const objective = session.nativeClanReport?.clanId === clan.id && session.nativeClanReport.objective;
@@ -68,11 +101,11 @@ function open(session) {
         if (status.place) view.line(status.place.name + ' - ' + status.place.status + ' - ' + status.place.rivals + ' rivals');
         if (status.operation) view.title(status.operation.text);
         view.link('Field report', { kind: 'clan', request: { kind: 'report', clanId: clan.id, leaderId: clan.leaderId } });
-    } else view.line('Browse independent clans, check their goals and apply to join.');
-    view.title('Actions');
-    view.link('Party and friends', commands('party'));
-    view.link('Trade and personal shops', commands('trade'));
-    view.link('Adventures and services', commands('world'));
+    }
+    view.folder('Market Board', marketPage, 'Compare prices, buy and sell items, manage orders or find a crafter.');
+    view.folder('Party and friends', commands('party'), 'Invite companions, lead a party or send a message.');
+    view.folder('Trade and personal shops', commands('trade'), 'Trade directly, request buffs or manage an AFK shop.');
+    view.folder('Adventures and services', commands('world'), 'Look up drops, plan a siege or enter the arena.');
     view.send();
 }
 
@@ -93,11 +126,15 @@ async function handle(session, parts) {
     // Consume before dispatch. A double click cannot repeat a command.
     delete session.nativeCommunityWindow;
     if (action.kind === 'home') return open(session);
-    if (action.kind === 'market') {
-        close(session);
-        return invoke('GameServer/AfkTrade/PlayerBoardWindow').open(session);
-    }
     const view = page(session);
+    if (action.kind === 'market') {
+        const market = invoke('GameServer/AfkTrade/PlayerBoardWindow');
+        if (session.nativeBoardVersion >= 1) {
+            close(session);
+            return market.open(session);
+        }
+        return market.open(session, view, action, input);
+    }
     if (action.kind === 'clan') return require('../../Clan/PlayerClan').run(session, action.request, view);
     const Commands = require('./CommunityCommands');
     if (action.kind === 'command') {

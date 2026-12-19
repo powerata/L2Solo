@@ -220,6 +220,7 @@ const tests = [
     'tests/test_player_clan_party.js',
     'tests/test_community_commands.js',
     'tests/test_community_board.js',
+    'tests/test_community_market.js',
     'tests/test_bot_alliances.js',
     'tests/test_clan_territory.js',
     'tests/test_clan_competition_clanmates.js',

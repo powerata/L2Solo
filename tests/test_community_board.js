@@ -25,7 +25,7 @@ const inspect = () => {
     }
     assert.ok(html.length < 3800 && html.startsWith('<html><body>') && html.endsWith('</body></html>'));
     assert.doesNotMatch(html, /too large|undefined|NaN|\[object Object\]/);
-    assert.match(html, /table width=570/);
+    assert.match(html, /table width=610/);
     return html;
 };
 const find = label => {
@@ -62,6 +62,9 @@ async function main() {
     assert.match(packets.at(-1).toString('utf16le', 9), /New goal - Steel/);
 
     invoke('GameServer/Network/Opcodes').table[0x57](session);
+    assert.doesNotMatch(inspect(), /<button|Btn1_normal/i);
+    assert.match(inspect(), /L2UI\.bbs_folder/);
+    assert.ok(find('Market Board'));
     assert.match(inspect(), /My clan - Clan0/);
     assert.match(inspect(), /Valley &lt;West&gt;/);
     const stale = find('Clans');

@@ -13,7 +13,9 @@ Enter dot commands in **local chat**. Type `.menu` for shortcuts to party contro
 
 ## Find a topic
 
-Press **Alt+B** to open the Community Board. Choose **Clans** for recruitment and your field report, **Market** for offers, **Party** for companions, friends and orders, **Trade** for shops and buffs, or **Adventures** for items, sieges and arena duels. Commands in chat still work. Some actions need a selected target or a name in the field above the link.
+Press **Alt+B** to open the Community Board. Choose **Clans** for recruitment and your field report, **Market** for offers, **Party** for companions, friends and orders, **Trade** for shops and buffs, or **Adventures** for items, sieges and arena duels. Commands in chat still work.
+
+Fields apply to the actions in the same shaded block. Under **Party**, enter a bot name to invite or dismiss that bot or lead their party. **Lead nearest party** works without a name. To manage additional parties, use the party number and bot name in the block for the action you want.
 
 | I want to… | Read |
 | --- | --- |

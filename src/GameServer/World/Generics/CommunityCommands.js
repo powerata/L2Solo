@@ -10,19 +10,19 @@ const fields = {
     name: ['Bot name', 170, 32],
     number: ['Party number, e.g. 2', 75, 5],
     scope: ['Party to command - main, all or p2', 100, 6],
-    tell: ['Bot and message, e.g. Wolf follow me', 320, 94],
+    tell: ['Bot and message (Wolf follow me)', 320, 94],
     castle: ['Castle name (optional)', 170, 32],
     item: ['Item name (optional)', 245, 48]
 };
 const pages = {
     party: ['Party and companions',
+        { key: 'invite', label: 'Invite bot (.invite)', fields: ['name'], valid: name },
+        { key: 'joinparty', label: 'Lead their party (.joinparty)', fields: ['name'], valid: name },
+        { key: 'kick', label: 'Dismiss bot (.kick)', fields: ['name'], valid: name, confirm: value => 'Dismiss ' + value + '?' },
+        { key: 'nearest', label: 'Lead nearest party (.joinparty)', text: () => '.joinparty' },
         { key: 'bot', label: 'Companion controls (.bot)', window: true },
         { key: 'botparty', label: 'Find companions (.botparty)', window: true },
         { group: 'social', label: 'Friends, messages and bot status' },
-        { field: 'name' },
-        { key: 'invite', label: 'Invite bot (.invite)', fields: ['name'], valid: name },
-        { key: 'joinparty', label: 'Take over a party, blank for nearest (.joinparty)', fields: ['name'], valid: optionalName },
-        { key: 'kick', label: 'Dismiss bot (.kick)', fields: ['name'], valid: name, confirm: value => 'Dismiss ' + value + '?' },
         { key: 'leave', label: 'Leave party (.leave)', confirm: (_, session) => session.playerClanParty
             ? 'Leave the hunting party?' : 'Dismiss your main and additional parties?' },
         { group: 'command', label: 'Command additional parties' },
@@ -31,9 +31,7 @@ const pages = {
     command: ['Additional parties',
         'Requires a clan leader with an active main party.',
         { key: 'parties', label: 'List additional parties in chat (.parties)' },
-        { field: 'name' },
         { key: 'createparty', label: 'Create party led by this bot (.createparty)', fields: ['name'], valid: name },
-        { field: 'number' },
         ...['invite', 'leader', 'kick'].map((verb, index) => ({
             key: verb + '-p', label: ['Invite bot', 'Make bot leader', 'Dismiss bot'][index] + ' (.' + verb + '-pN)',
             fields: ['number', 'name'], valid: partyMember,
@@ -45,7 +43,6 @@ const pages = {
         { group: 'orders', label: 'Movement orders' },
         { group: 'party', label: 'Main party' }],
     orders: ['Movement orders',
-        { field: 'scope' },
         ...['hold', 'follow', 'regroup'].map((order, index) => ({
             key: order, label: ['Hold position', 'Follow me', 'Regroup'][index] + ' (.pN ' + order + ')',
             fields: ['scope'], valid: /^(main|all|p[1-9]\d{0,4})$/i,
@@ -55,10 +52,8 @@ const pages = {
     social: ['Bot friends and messages',
         { key: 'botfriends', label: 'Friends and constant party (.botfriends)', window: true },
         { key: 'add', label: 'Find new friends (.botfriends add)', text: () => '.botfriends add', window: true },
-        { field: 'tell' },
         { key: 'tell', label: 'Send a private message (.tell)', fields: ['tell'], valid: /^[\p{L}\d_-]{1,32} .+$/u },
         'Leave the name blank to inspect your current target.',
-        { field: 'name' },
         { key: 'botstatus', label: 'Bot status (.botstatus)', fields: ['name'], valid: optionalName, window: true },
         { key: 'botpath', label: 'Bot path (.botpath)', fields: ['name'], valid: optionalName, window: true },
         { group: 'party', label: 'Main party' }],
@@ -74,9 +69,7 @@ const pages = {
         { key: 'afkstop', label: 'Close AFK shop (.afkstop)', confirm: () => 'Close your AFK shop and reclaim the remaining stock and Adena?' }],
     world: ['World and arena',
         { key: 'menu', label: 'Server menu (.menu)', window: true },
-        { field: 'item' },
         { key: 'items', label: 'Look up drops and items (.items)', fields: ['item'], valid: /^.{0,48}$/, window: true },
-        { field: 'castle' },
         { key: 'siege', label: 'Siege tactics (.siege)', fields: ['castle'], valid: optionalName, window: true },
         { key: 'go', label: 'Start a prepared arena duel (.go)', confirm: () => 'Start the arena duel now?' },
         { group: 'social', label: 'Friends, messages and bot status' }]
@@ -87,18 +80,22 @@ function render(session, view, group, notice) {
     const [title, ...entries] = pages[group];
     view.title(title);
     if (notice) view.line(notice);
-    for (const entry of entries) {
+    // Consecutive actions with exactly the same arguments share a form.
+    // Repeated labels on other forms need distinct C4 variable names.
+    const command = key => ({ kind: 'command', group, key });
+    for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i];
         if (typeof entry === 'string') view.line(entry);
-        else if (entry.field) {
-            const [label, width, maxLength] = fields[entry.field];
-            view.line(label);
-            view.field(entry.field, width, maxLength);
+        else if (entry.fields) {
+            const inputs = entry.fields.map(key => [key + i, ...fields[key]]);
+            const names = inputs.map(([key]) => key);
+            const start = i;
+            while (entries[i + 1]?.fields?.join(' ') === entry.fields.join(' ')) i++;
+            const actions = entries.slice(start, i + 1).map(item =>
+                [item.label, { ...command(item.key), fields: names }]);
+            view.form(inputs, actions);
         } else if (entry.group) view.link(entry.label, { kind: 'commands', group: entry.group });
-        else {
-            const action = { kind: 'command', group, key: entry.key };
-            if (entry.fields) action.fields = [...entry.fields];
-            view.link(entry.label, action);
-        }
+        else view.link(entry.label, command(entry.key));
     }
 }
 
@@ -111,7 +108,10 @@ async function execute(session, action, inputString = '') {
     if (typeof raw !== 'string' || /[\p{Cc}<>$]/u.test(raw)) return { message: 'Invalid input.' };
     const value = raw.trim().replace(/ +/g, ' ');
     const match = (entry.valid || /^$/).exec(value);
-    if (!match || value.length > 94) return { message: 'Check the fields for this command.' };
+    if (!match || value.length > 94) {
+        const hint = entry.fields?.map(field => fields[field][0]).join(' and ') || 'input';
+        return { message: entry.label + ' - check ' + hint + '.' };
+    }
     if (entry.target && !session.actor.fetchDestId?.()) return { message: 'Select a bot first.' };
     if (entry.confirm && !confirmed) return { confirm: entry.confirm(value, session),
         action: { kind: 'command', group, key, confirmedInput: value } };
