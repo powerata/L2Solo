@@ -52,6 +52,8 @@ const converted = fit(wizard, [], material, robe, { allowUnseal: true });
 assert.deepEqual(converted.parts.map(p => p.sourceId), [5308, 5289, 5290, 5291]);
 assert.deepEqual(converted.parts.map(p => p.selfId), [2407, 512, 5767, 5779]);
 assert.equal(converted.parts[0].enchant, 5);
+assert.equal(fit(wizard, [], [...material, row(2407, 404)], robe, { allowUnseal: true }).parts[0].enchant, 5,
+    'a better enchanted source survives even when the warehouse has a plain robe');
 assert(converted.gain > fit(wizard, [], stock(robe), robe).gain, 'the stored enchantment improves the entire kit');
 assert.equal(fit(wizard, [row(5308, 400)], material.slice(1), robe, { allowUnseal: true }), null,
     'a personal sealed item never supplies an unsealed component');

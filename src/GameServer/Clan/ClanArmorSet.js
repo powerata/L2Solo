@@ -34,6 +34,8 @@ const belongs = (member, row) => !row.clanOwnerId || Number(row.clanOwnerId) ===
 function eligible(member, set) {
     const classId = Number(member?.classId ?? member?.stats?.classId);
     if (!Number.isInteger(classId) || classId < 0 || !(member.level > 0) || !byId(set)) return false;
+    const classes = invoke('GameServer/DataCache').classTemplates;
+    if (classes?.length && !invoke('GameServer/ClassProgression').firstClassRow(classes, classId)) return false;
     const role = Roles.inferRole(member);
     const kind = Compatibility.armorKindFor(role, classId);
     const maxGrade = Grades.rankOf(Grades.gradeForLevel(member.level));
@@ -94,10 +96,10 @@ function project(member, stockRows, set, pending = []) {
             let source;
             for (const row of stockRows) {
                 const id = Number(row.selfId);
-                if (id !== selfId && id !== sealed || !(row.amount > Number(row.reservedAmount || 0))
+                if (id !== selfId && id !== sealed || row.petData || !(row.amount > Number(row.reservedAmount || 0))
                     || row.clanId && member.clanId && Number(row.clanId) !== Number(member.clanId)) continue;
-                if (!source || id === selfId && Number(source.selfId) !== selfId
-                    || id === Number(source.selfId) && prefer(row, source)) source = row;
+                if (!source || enchant(row) > enchant(source) || enchant(row) === enchant(source) && id === selfId)
+                    source = row;
             }
             if (source) level = enchant(source);
             else if (pending.includes(selfId) || sealed && pending.includes(sealed)) return null;
@@ -133,7 +135,7 @@ function plan(member, rows, stockRows, set, options = {}) {
     if (held.size === ids.length) return null;
     const clanId = member.clanId || options.clan?.id;
     for (const row of stockRows) {
-        if (!(row.id > 0) || !(Number(row.amount) > Number(row.reservedAmount || 0))
+        if (!(row.id > 0) || row.petData || !(Number(row.amount) > Number(row.reservedAmount || 0))
             || row.clanId && clanId && Number(row.clanId) !== Number(clanId)) continue;
         const id = Number(row.selfId);
         if (prefer(row, stock.get(id))) stock.set(id, row);
@@ -141,8 +143,9 @@ function plan(member, rows, stockRows, set, options = {}) {
     const parts = [], retained = new Set(), replaced = new Set();
     for (const selfId of ids) {
         const personal = held.get(selfId);
-        const source = personal || stock.get(selfId)
-            || options.allowUnseal && stock.get(Unseal.forProduct(selfId)?.sourceId);
+        const ready = stock.get(selfId);
+        const sealed = options.allowUnseal && stock.get(Unseal.forProduct(selfId)?.sourceId);
+        const source = personal || (sealed && (!ready || enchant(sealed) > enchant(ready)) ? sealed : ready);
         if (!source) return null;
         const slot = Number(template(selfId).etc.slot);
         const part = { selfId, slot, enchant: enchant(source), sourceId: Number(source.selfId) };

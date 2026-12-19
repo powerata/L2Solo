@@ -91,6 +91,7 @@ function equipmentTargets(clan, inputs) {
             || equipped(member, { itemId: Number(plan.target?.selfId), slot: Number(plan.target?.slot), setId: plan.setId })) return [];
         if (!values.has(id(member))) values.set(id(member), require('./ClanEquipmentValue').score(clan, member, plan.target,
             { role: Roles.rosterRole(member), plan, cheap: true }));
+        if (!(values.get(id(member)) > 0)) return [];
         return [{ memberId: Number(memberId), itemId: Number(plan.target.selfId), slot: Number(plan.target.slot),
             ...(plan.setId ? { setId: plan.setId } : {}),
             role: Roles.rosterRole(member), route: Equipment.routeFor(plan), cost: Math.ceil(n(plan.bridgeCost ?? plan.market?.price)),

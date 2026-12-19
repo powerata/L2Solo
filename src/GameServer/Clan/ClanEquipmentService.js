@@ -11,6 +11,7 @@ const SavedStats = require('../Bot/SavedStats');
 const LifeState = invoke('GameServer/Bot/Population/BotLifeState');
 const SpotProfiles = invoke('GameServer/Bot/Population/SpotProfiles');
 const Policy = invoke('GameServer/Clan/ClanEquipmentPolicy');
+const Armor = require('./ClanArmorSet');
 const Value = require('./ClanEquipmentValue');
 const Config = invoke('GameServer/Clan/ClanSimulationConfig');
 const GoalPolicy = invoke('GameServer/Clan/ClanGoalPolicy');
@@ -890,7 +891,7 @@ async function planningForClanAdmitted(clan, previousGoal = null, options = {}) 
     const beneficiaryFingerprints = workerFingerprint
         ? Object.fromEntries(members.map((member) => [memberId(member), beneficiaryFingerprint(member)]))
         : null;
-    let economicAttempted = false, executorUnavailable = false;
+    let economicAttempted = false, executorUnavailable = false, setPending = false;
     const planningDeadline = number(options.planningDeadline)
         || Date.now() + Math.min(45000, Math.max(1000, Config.actionLeaseMs - 5000));
     for (let index = 0; index < members.length; index++) {
@@ -901,8 +902,14 @@ async function planningForClanAdmitted(clan, previousGoal = null, options = {}) 
         const excludedTargetIds = [...new Set([...(options.excludedTargetIds || []), ...held, ...pendingItems])];
         const strategicTarget = strategicTargets?.find(target => target.memberId === id
             && !require('./ClanStrategyPolicy').equipped(member, target));
+        const previousSetId = id === previousMemberId && !previousFulfilled ? previousGoal?.target?.setId : null;
+        const setId = strategicTarget?.setId || previousSetId;
+        if (setId && pendingItems.some(item => Armor.setsFor(item).includes(Armor.byId(setId)))) {
+            setPending = true;
+            continue;
+        }
         if (excludedTargetIds.includes(number(strategicTarget?.itemId))
-            && !strategicTarget?.setId && !require('./ClanArmorSet').isPart(strategicTarget?.itemId)) continue;
+            && !strategicTarget?.setId && !Armor.isPart(strategicTarget?.itemId)) continue;
         const memberSpots = spots.filter((spot) => spot.raidBoss !== true
             || !member.delegated && (!recruitment || recruitment.teams[spot.id]?.memberIds.includes(id)) && ClanRaidPolicy.availableMember(member, spot,
                 new Set((previousGoal?.assignedMemberIds || []).map(number).filter(Boolean))));
@@ -910,7 +917,7 @@ async function planningForClanAdmitted(clan, previousGoal = null, options = {}) 
             ...craftOptions,
             strategicTarget,
             pendingItems,
-            previousSetId: id === previousMemberId && !previousFulfilled ? previousGoal?.target?.setId : null,
+            previousSetId,
             economicCraftAllowed: DiagnosticConfig.globalMarket || !require('../Bot/Economy/ProductionPolicy').buyersDisabled(),
             ignoreExistingPlan: previousFulfilled && id === previousMemberId,
             spoilCapable,
@@ -1002,7 +1009,7 @@ async function planningForClanAdmitted(clan, previousGoal = null, options = {}) 
     });
     selection = require('./ClanStrategyPolicy').selection({ ...clan, members }, plans, selection, priorities);
     return {
-        members, priorities, executorUnavailable,
+        members, priorities, executorUnavailable, setPending,
         warehouseRows,
         plans,
         economy,
@@ -1210,6 +1217,8 @@ async function resolveClan(clan, previousGoal = null, options = {}) {
         };
     }
     if (!selection) {
+        if (planning.setPending && !previousFulfilled)
+            return { ok: true, skipped: true, reason: 'clan_equipment_pending', goal: previousGoal };
         if (planning.executorUnavailable && !previousFulfilled)
             return { ok: false, retryable: true, reason: 'clan_planning_deferred', code: 'executor_unavailable' };
         DiagnosticConfig.developerDiagnostics && (metrics.noDebt += 1);
