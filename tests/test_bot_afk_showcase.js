@@ -1,4 +1,5 @@
 'use strict';
+process.env.BOT_GLOBAL_MARKET = 'false'; // Field quotes leave the owner's stock in the bag in this mode.
 const assert = require('node:assert/strict');
 const { createWorld, Database } = require('./helpers/c4QuestHarness');
 const Life = invoke('GameServer/Bot/Population/BotLifeState');

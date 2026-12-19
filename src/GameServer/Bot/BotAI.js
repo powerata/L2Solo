@@ -29,6 +29,7 @@ const BotRangedCombatPositioning = invoke('GameServer/Bot/AI/BotRangedCombatPosi
 const HealingPotionStock = invoke('GameServer/Bot/AI/HealingPotionStock');
 const SoloSelfHeal = invoke('GameServer/Bot/AI/SoloSelfHeal');
 const BotClassPolicy = invoke('GameServer/Bot/AI/BotClassPolicy');
+const PvpPolicy = require('./AI/BotPvpPolicy');
 const { performance } = require('perf_hooks');
 const ActorQueries = require('../World/ActorSpatialQueries');
 const { hasPlayerClient } = require('./Population/PlayerActivitySignal');
@@ -54,7 +55,7 @@ function getRandomPhrase(category, ...args) {
 function attackFromPost(bot, target, role, policy, preferred) {
     if (!preferred || SkillIntent.inRange(bot, target, preferred.skill)) return preferred;
     let best;
-    for (const skill of bot.skillset.skills) {
+    for (const skill of policy.pvp ? PvpPolicy.kit(bot).attacks : bot.skillset.skills) {
         if (!SkillIntent.inRange(bot, target, skill) || role === 'mage' && !skill.fetchSpell?.()) continue;
         const candidate = BotCombatUtility.evaluate(bot, target, skill, role, policy);
         if (candidate && (!best || candidate.score > best.score)) best = candidate;
@@ -827,7 +828,20 @@ const BotAI = {
             && SoloSelfHeal.tryInFight(session, bot, npc, Generics)) {
             return true;
         }
-        if (!basicAttackOnly && trySpoil(session, bot, npc, Generics)) {
+        // Arena duels and solo PK hunts bypass the party defence tick.
+        // Only use their authorized opponent, never pull in nearby players.
+        const pvpMode = options.pvp && PvpPolicy.modeFor(bot, { ...options, session });
+        const duel = pvpMode === 'solo_pvp' && !options.tacticalControl && !basicAttackOnly && !options.holdPosition
+            && session.actor === bot && !npc.fetchKind;
+        if (duel) {
+            const tactics = invoke('GameServer/Bot/AI/BotPvpTactics');
+            const now = Date.now();
+            const context = { owner: session, members: [session], focus: npc, threats: [{ actor: npc }], arena: options.arena };
+            if (tactics.healing(session, now) || tactics.support(session, bot, context, Generics, now)
+                || tactics.control(session, bot, context, npc, Generics, now)
+                || invoke('GameServer/Bot/AI/BotPvpPositioning').reposition(session, bot, context, now)) return true;
+        }
+        if (!options.pvp && !basicAttackOnly && trySpoil(session, bot, npc, Generics)) {
             return true;
         }
         if (!options.holdPosition && BotRangedCombatPositioning.reposition(session, bot, npc, { role })) {
@@ -836,7 +850,11 @@ const BotAI = {
         const BOW_ATTACK_RANGE = 700;
         const hasBow = bot?.backpack?.fetchTotalWeaponKind?.() === 'Weapon.Bow';
         const casterWeaponCombat = BotRoles.usesCasterWeaponCombat(bot);
-        const mageMeleeFinish = casterWeaponCombat && canAttack
+        if (pvpMode === 'party_pvp' && PvpPolicy.supportOnly(bot)) {
+            session.lastCombatDecision = { action: 'hold_support_line', role, reason: 'party_support', at: Date.now() };
+            return false;
+        }
+        const mageMeleeFinish = !options.pvp && casterWeaponCombat && canAttack
             ? BotCombatUtility.mageMeleeFinishOpportunity(bot, npc)
             : null;
         if (mageMeleeFinish) {
@@ -861,8 +879,10 @@ const BotAI = {
         // melee support classes retain their normal weapon fallback.
         const combatPolicy = {
             ...HotBotPolicyOverlay.combatPolicy(session),
-            ...(typeof options.party === 'boolean' ? { party: options.party } : {}),
+            ...(pvpMode ? { mode: pvpMode, party: pvpMode === 'party_pvp' }
+                : typeof options.party === 'boolean' ? { party: options.party } : {}),
             pvp: options.pvp === true,
+            tacticalControl: options.tacticalControl === true || duel,
             avoidAreaDamage: options.avoidAreaDamage === true || (
                 (allowedPlayerPartyRaid || allowedBotClanRaid) && BotRaidSafety.hasControlledRaidMinion(npc)
             )
@@ -902,10 +922,12 @@ const BotAI = {
             return true;
         }
         combatPolicy.rejectedAlternatives = [];
-        // One offensive select per call: the charge plan competes with it and
-        // the cast below uses it when no charge is prepared.
+        // Only charge professions need a second plan in PvP.
         const offense = basicAttackOnly || !canCast ? null
-            : BotCombatUtility.selectAttackAndChargePlan(bot, npc, role, combatPolicy);
+            : options.pvp ? {
+                ready: PvpPolicy.select(bot, npc, role, combatPolicy),
+                charge: PvpPolicy.kit(bot).charges && BotCombatUtility.selectChargePlan(bot, role, combatPolicy, npc)
+            } : BotCombatUtility.selectAttackAndChargePlan(bot, npc, role, combatPolicy);
         const chargePlan = offense?.charge;
         const chargeSkill = chargePlan?.skill;
         if (chargeSkill) {
@@ -988,6 +1010,13 @@ const BotAI = {
             return false;
         }
 
+        if (options.pvp && !EffectRestrictions.canMove(bot)) {
+            const range = invoke('GameServer/Actor/AttackRange');
+            if (!range.isWithinRange(bot, npc, range.fetchNormalAttackRange(bot))) {
+                session.lastCombatDecision = { action: 'blocked', role, reason: 'immobile_out_of_range', at: Date.now() };
+                return false;
+            }
+        }
         session.lastCombatDecision = {
             action: 'basic_attack',
             role,

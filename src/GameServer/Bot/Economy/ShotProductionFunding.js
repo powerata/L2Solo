@@ -25,7 +25,11 @@ function investment(route, context = {}, { cash = 0, opportunity = 0, hours = 0 
     const residual = Number(route.valuation?.expectedResidual);
     if (!(net > 0) || !Number.isFinite(requiredCash) || requiredCash < 0
         || !Number.isFinite(receipts) || !Number.isFinite(residual)) return null;
-    const routeCost = Math.max(0, receipts + residual - value / moneyPrice);
+    // A forged pair buys a bulk lot. Protect the entire cash outlay using
+    // only free funds. The forecast markup applies to the consumed share.
+    const dual = basket.purchases?.some(row => row.source?.source === 'dual');
+    const retained = dual ? Number(basket.residualValue || 0) : 0;
+    const routeCost = Math.max(0, receipts + residual - retained - value / moneyPrice);
     const extraCost = opportunity + hours / moneyPrice;
     const cost = routeCost + cash + extraCost;
     const forecast = route.exit?.type === 'listing' || route.exit?.conditional === true
@@ -35,7 +39,7 @@ function investment(route, context = {}, { cash = 0, opportunity = 0, hours = 0 
     const maxExtraCash = Math.max(0, Math.floor((value / moneyPrice - extraCost
         - margin * (routeCost + extraCost)) / (1 + margin)));
     return { cash: requiredCash, maxExtraCash,
-        terms: { r: requiredCash > 0 ? moneyPrice + net / requiredCash : Infinity } };
+        terms: { r: requiredCash > 0 ? moneyPrice + net / requiredCash : Infinity, ...(dual ? { free: true } : {}) } };
 }
 
 function canFund(state, route, context) {

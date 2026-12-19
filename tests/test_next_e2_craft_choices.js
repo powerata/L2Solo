@@ -8,7 +8,7 @@ const Shots = require('../src/GameServer/Bot/Economy/ShotCraftPolicy');
 const Funding = require('../src/GameServer/Bot/Economy/PurchaseFunding');
 const state = { characterId: 900003, phase: 'cold', activity: 'hunting', level: 60,
     adena: 100000, vitals: { mp: 1000 }, inventory: {}, stats: { classId: 57, money: [1000, .001, 0, 0] } };
-const context = { hourAdena: 1000, moneyPrice: .001, mpPerHour: 1000 };
+const context = { hourAdena: 1000, moneyPrice: .001 };
 assert.equal(Decision.eligible(state, { buyOrderEscrow: 1 }), true,
     'an off-wallet buy pledge does not prohibit crafting with the remaining purse');
 assert.equal(Decision.eligible({ ...state, party: { partyId: 'active' } }, { buyOrderEscrow: 1 }), false,
@@ -22,7 +22,7 @@ const finite = Policy.opportunityFor(state, recipe, purchase, [exit], undefined,
 assert(finite);
 assert.equal(finite.batches, 1, 'finite marginal output stops after the first saturating batch');
 assert.equal(finite.expectedSold, 6, 'cap success output before mixing the 60% physical outcome');
-assert.equal(finite.expectedProfit, 57);
+assert.equal(finite.expectedProfit, 58, '60 expected receipts less 2 in supplies');
 const stock = Policy.opportunityFor(state, recipe, purchase, [exit], id => id === 1463
     ? { count: 10, unitValue: 10 } : null, context);
 assert.equal(stock, null, 'old goods satisfy the same bid in the without-case');
@@ -43,7 +43,7 @@ const nonconcave = Policy.chooseQuantity({ state, recipe: deterministic,
     planFor: (id, amount) => ({ ...purchase(id, amount), cost: amount >= 7 ? amount : 100,
         landed: amount >= 7 ? amount : 100 }), exits: [{ price: 20, count: 9 }], context });
 assert.equal(nonconcave.batches, 9, 'bounded complete search crosses the discontinuous price break');
-const nativeLimit = Policy.chooseQuantity({ state: { ...state, vitals: { mp: 1e9 } }, recipe: deterministic,
+const nativeLimit = Policy.chooseQuantity({ state: { ...state, vitals: { mp: 0 } }, recipe: deterministic,
     planFor: purchase, exits: [{ price: 20, count: 1e9 }], context });
 assert.equal(nativeLimit.batches, 64);
 const trial = Policy.chooseQuantity({ state, recipe: deterministic, planFor: purchase,
@@ -51,7 +51,7 @@ const trial = Policy.chooseQuantity({ state, recipe: deterministic, planFor: pur
 assert.equal(trial.batches, 1);
 const unknownClock = Policy.chooseQuantity({ state, recipe: deterministic, planFor: purchase,
     exits: [{ price: 20, count: 1000 }], context: { hourAdena: 1000 } });
-assert.equal(unknownClock, null);
+assert.equal(unknownClock.batches, 64, 'crafting needs no MP recovery clock');
 assert(Funding.forOpportunity(state, finite.valuation) > 0);
 const purseBefore = structuredClone(state);
 assert.equal(Funding.forOpportunity(state, finite.valuation),

@@ -26,7 +26,8 @@ async function publish(state, wanted, town, { priority = 0, expectedAuthority = 
     const current = AfkTradeService.findOwnerProjection(ownerId)?.shop || null;
     const records = AfkTradeService.ownerRecords(ownerId);
     const ads = records.filter(record => record.kind === 'buy_ad');
-    const escrow = current?.storeType === Rules.BUY ? Number(current.escrowAdena) : 0;
+    const shopEscrow = current?.storeType === Rules.BUY ? Number(current.escrowAdena) : 0;
+    const escrow = shopEscrow + ads.reduce((sum, ad) => sum + Number(ad.escrowAdena || 0), 0);
     const budgetState = { ...state, adena: Funding.budget(state, escrow) };
     const kit = wanted.reduce((sum, line) => sum + Math.max(0, Number(line.survivalCost) || 0), 0);
     let money = Funding.spendable(budgetState, 0, { upperBound: true, survivalCost: kit });
@@ -62,7 +63,7 @@ async function publish(state, wanted, town, { priority = 0, expectedAuthority = 
     });
     // Only closing a shop releases its escrow. Its retained or new budget is
     // locked before a meeting can spend, so ads must fit the remaining wallet.
-    const shopBudget = shopSame && held ? escrow : shopLines.reduce((sum, line) => sum + line.count * line.price, 0);
+    const shopBudget = shopSame && held ? shopEscrow : shopLines.reduce((sum, line) => sum + line.count * line.price, 0);
     const freeWallet = Math.max(0, Funding.budget(state, escrow) - shopBudget);
     const ownedAds = ads.flatMap(ad => ad.lines.map(line => ({ ...line, kind: ad.kind, storeType: ad.storeType, town: ad.town })));
     meetings = retainedLines({ ...state, adena: freeWallet }, meetings, ownedAds, town).slice(0, Rules.BOT_RECORDS.buy_ad);
@@ -70,7 +71,8 @@ async function publish(state, wanted, town, { priority = 0, expectedAuthority = 
     try {
         // Unchanged order: no write. A side flip never matches: a sale shop is
         // no BUY shop, and a BUY shop the split left without lines closes.
-        if (shopSame && ads.every(ad => ad.town === town) && sameBuyOrder(ads.flatMap(ad => ad.lines), meetings)) {
+        if (shopSame && ads.every(ad => ad.town === town && (!Rules.globalMarket() || ad.custodyPolicy !== 1))
+            && sameBuyOrder(ads.flatMap(ad => ad.lines), meetings)) {
             return { shop: shopLines.length ? current : ads.find(ad => meetings.length && key(ad.lines[0]) === key(meetings[0])) || null,
                 changed: false };
         }

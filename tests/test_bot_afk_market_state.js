@@ -1,3 +1,4 @@
+process.env.BOT_GLOBAL_MARKET = 'false'; // A conditional bid has no escrow when repriced.
 const assert = require('assert');
 const { useRate } = require('./helpers/progressionRate');
 const fs = require('fs');

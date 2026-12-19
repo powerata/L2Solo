@@ -1,6 +1,7 @@
 'use strict';
 
-// The configured city stores are the players' (our rule, maintainer 2026-11-21): a bot
+// Global trading uses stock acquired by players and adventurers. In the
+// legacy economy the configured city stores are the players': a bot
 // buys from them only the hidden reserve rows marked `reserve` (never in the player's
 // window): the crafter row, the station trader row and the spoiler scroll row.
 // No-grade shots a bot buys from the NPC, graded shots from the crafters (CrafterStock).
@@ -17,9 +18,20 @@ const SHOT_GRADE = Object.freeze({
 });
 const GRADED_SHOTS = new Set(Object.keys(SHOT_GRADE).map(Number));
 const SupplierRoles = require('./SupplierRoles');
-const config = () => invoke('GameServer/Bot/Population/PopulationConfig');
-function buyersDisabled() { return config().staticBuyersDisabled === true; }
-function shotsDisabled() { return config().staticShotsDisabled === true; }
+const config = () => require('../Population/PopulationConfig');
+function buyersDisabled() { return config().globalMarket || config().staticBuyersDisabled === true; }
+function shotsDisabled() { return config().globalMarket || config().staticShotsDisabled === true; }
+// Leave the old station accounts and their inventory intact for a world
+// switched back to the original rules. Ordinary dwarves remain active.
+let merchantAccounts;
+function inactiveStation(account) {
+    if (!config().globalMarket || !account) return false;
+    if (/^bot_(?:craft|trade)_\d+$/i.test(account)) return true;
+    // Same 16-character login as BotManager.provisionAndSpawn.
+    merchantAccounts ||= new Set(Object.keys(require('../MerchantStoreConfigs'))
+        .map(name => ('bot_' + name.toLowerCase()).slice(0, 16)));
+    return merchantAccounts.has(account);
+}
 // line: a configured store line or an offer of one ({ selfId, reserve, consignment, buyerClasses, buyerRole }).
 // A consignment line (a supplier's reserve gear row) sells only to a consignment
 // restock (CrafterStock.townOffers: options.consignment), never to a purchase.
@@ -35,4 +47,4 @@ function allowsFixed(line, buyer = null, { consignment = false } = {}) {
     return !shotsDisabled() && line?.reserve === true;
 }
 function allowsNpcShot(id) { return !shotsDisabled() || !GRADED_SHOTS.has(Number(id)); }
-module.exports = { buyersDisabled, shotsDisabled, allowsFixed, allowsNpcShot, NO_GRADE_SHOTS, GRADED_SHOTS, SHOT_GRADE };
+module.exports = { buyersDisabled, shotsDisabled, inactiveStation, allowsFixed, allowsNpcShot, NO_GRADE_SHOTS, GRADED_SHOTS, SHOT_GRADE };

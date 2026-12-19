@@ -1,5 +1,6 @@
 'use strict';
 const assert = require('node:assert/strict');
+process.env.BOT_GLOBAL_MARKET = 'false';
 require('../src/Global');
 const Data = invoke('GameServer/DataCache'); Data.init();
 const Recipes = invoke('GameServer/Items/C4RecipeItems');

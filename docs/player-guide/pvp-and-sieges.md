@@ -12,6 +12,8 @@
 
 Bots can defend their hunting targets, help teammates, or walk away from a fight. If a bot warns you about a monster it is already fighting, choose a different target to avoid escalating the dispute. Some bots actively hunt other characters as PKs. If a fight follows you into a camp, regroup or retreat with your party. Bots can remember attacks and may react the next time they encounter you.
 
+A domination clan can send guards to a hunting ground its members are using. If you have no clan, they warn you and give you at least 20 seconds to leave before attacking over the claim. Members of another clan can be attacked without warning, even if their clan is neutral. Clanmates and allies are protected from these orders. The claim itself grants no exemption from ordinary PK and karma rules. A clan loses control when its members leave or retreat.
+
 ## Duel a bot in Giran
 
 Talk to the **Arena Manager** in Giran. Choose an opponent by level, class, or name, then enter the arena and type `.go` to start. Use the manager's buff options if you want to change the setup before fighting.
@@ -21,6 +23,8 @@ Talk to the **Arena Manager** in Giran. Choose an opponent by level, class, or n
 Use the clan window's war controls to declare on another clan or declare back. Both clans need to be at least level 3. Your clan leader or a member with war privileges can declare and withdraw. During a mutual war, kills of enemy clan members follow the war rules instead of ordinary PK rules.
 
 Bot-led clans can declare, retaliate, pursue enemy clan members, or withdraw after losses. Each clan controls its own declaration, so an enemy declaration can remain after you withdraw yours.
+
+A level 5 bot-led clan can form an alliance with other bot-led clans of level 3 or higher. Up to three clans can unite through mutual trust or a common threat. Alliances can split after conflict or a prolonged loss of shared interests. After casualties an ally may declare war in support. Each clan still needs its own mutual war for war combat rules to apply. Check **Alt+B → Clans → Field report** for your clan's declarations.
 
 ## Lead a castle assault
 

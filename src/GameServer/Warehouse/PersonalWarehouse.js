@@ -1,3 +1,4 @@
+const ClanGear = require('../Items/ClanGear');
 const { canDeposit } = require('./WarehouseItemRules');
 const ItemTemplateIndex = require('../Item/ItemTemplateIndex');
 const NpcObjectIndex = require('../World/NpcObjectIndex');
@@ -37,6 +38,7 @@ function warehouseItem(row) {
         ...details,
         amount: Number(row.amount),
         enchant: Number(row.enchant || 0),
+        clanOwnerId: Number(row.clanOwnerId || 0),
         petData: row.petData,
         equipped: false,
         slot: ItemSlot.canonicalSlot(row.selfId, details.slot)
@@ -92,7 +94,7 @@ function validateLines(lines, items) {
         const amount = Number(line.amount);
         return Number.isSafeInteger(id) && Number.isSafeInteger(amount) && amount > 0 &&
             !seen.has(id) && (seen.add(id) || true) &&
-            items.some((item) => !item.fetchPetLocked?.() && Number(item.fetchId()) === id && amount <= Number(item.fetchAmount()));
+            items.some((item) => !ClanGear.locked(item) && Number(item.fetchId()) === id && amount <= Number(item.fetchAmount()));
     });
 }
 
@@ -161,7 +163,7 @@ async function withdraw(session, lines) {
         } else {
             const added = warehouseItem({
                 id: transferred.inventoryId, selfId: source.fetchSelfId(), amount,
-                petData: transferred.petData, enchant: transferred.enchant
+                petData: transferred.petData, enchant: transferred.enchant, clanOwnerId: transferred.clanOwnerId
             });
             if (added) backpack.items.push(added);
         }

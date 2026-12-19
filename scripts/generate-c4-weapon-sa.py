@@ -50,6 +50,7 @@ for item in items:
     if props.get('crystal_type') not in ['C', 'B', 'A', 'S']: continue
     if ' - ' not in item.get('name') and not (props.get('weapon_type') == 'DUAL' and '*' in item.get('name')): continue
     item_id = int(item.get('id'))
+    if item_id in (6593, 6594, 6595): continue
     # C4 client descriptions fill missing proc links (see source links in WEAPON_SA.md).
     overrides = {
         5600: {'oncrit_skill': '3021-5', 'oncrit_chance': '42'},

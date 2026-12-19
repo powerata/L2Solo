@@ -1,3 +1,4 @@
+const ClanGear = require('./ClanGear');
 const { randomBytes } = require('node:crypto');
 const Station = require('../World/GiranCrystallizationStation');
 const NpcIndex = require('../World/NpcObjectIndex');
@@ -26,7 +27,7 @@ function nearby(session) {
 }
 
 function quote(item) {
-    if (!item?.isWearable?.() || item.fetchAmount() !== 1 || item.fetchEquipped() || item.fetchPetLocked?.()) return null;
+    if (!item?.isWearable?.() || item.fetchAmount() !== 1 || item.fetchEquipped() || ClanGear.locked(item)) return null;
     const crystalId = Rules.CRYSTAL_IDS[Rules.gradeOf(item)];
     const gross = Rules.crystalCount(item);
     const crystal = ItemTemplateIndex.find(Data.items, crystalId);

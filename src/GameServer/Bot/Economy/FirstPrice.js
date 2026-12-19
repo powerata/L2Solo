@@ -4,8 +4,15 @@ const NpcShopPriceScale = require('../../World/Generics/NpcShopPriceScale');
 const DataCache = invoke('GameServer/DataCache');
 const ProgressionRates = invoke('GameServer/ProgressionRates');
 const NpcSellRules = invoke('GameServer/Items/NpcSellRules');
-const GearAcquisitionPlanner = invoke('GameServer/Bot/AI/GearAcquisitionPlanner');
-const HuntEfficiency = invoke('GameServer/Bot/AI/BotHuntEfficiency');
+const CraftEligibility = require('./CraftEligibility');
+// An offline valuation can have an empty hunt catalogue. Avoid bringing
+// the live market and world into that reader just to price materials.
+let GearAcquisitionPlanner;
+function huntSources(spots) {
+    if (!spots?.length) return null;
+    GearAcquisitionPlanner ||= invoke('GameServer/Bot/AI/GearAcquisitionPlanner');
+    return GearAcquisitionPlanner.sourceIndexFor(spots);
+}
 const SpotValueTable = invoke('GameServer/Bot/AI/SpotValueTable');
 const C4RecipeItems = invoke('GameServer/Items/C4RecipeItems');
 const { CRYSTAL_IDS } = invoke('GameServer/Items/C4EnchantRules');
@@ -33,12 +40,10 @@ const { CRYSTAL_IDS } = invoke('GameServer/Items/C4EnchantRules');
 //
 // An item without a hunting source (user 2026-10-05): a crafted one
 // costs its materials (each at the NPC price when an NPC sells it, else at
-// its own first price) plus the labour, the craft time (its MP over the
-// seated MP regeneration of the lowest crafter able to make it) at that
-// crafter's hour; a crystal costs the cheapest gear of its grade per crystal
+// its own first price). A crystal costs the cheapest gear of its grade per crystal
 // it breaks into; a no-grade shot the NPC price; anything else the NPC
 // buy-back. Every price stays inside the NPC walls. Adena and items without
-// a base price have none (null).
+// a base price have none (null), except marketable recipe scrolls.
 function npcShare(spot, reward) {
     const entries = spot?.npcEntries || [];
     const name = String(reward.template?.name || '').trim().toLowerCase();
@@ -71,7 +76,7 @@ function hunt(spotId, roles) {
 
 function dropPrice(id, item, spots, timestamp) {
     let best = null;
-    for (const source of GearAcquisitionPlanner.sourceIndexFor(spots).get(id) || []) {
+    for (const source of huntSources(spots)?.get(id) || []) {
         if (source.spot?.raidBoss === true) continue;
         const share = npcShare(source.spot, source.reward);
         if (!(share > 0)) continue;
@@ -86,7 +91,7 @@ function dropPrice(id, item, spots, timestamp) {
     }
     if (!best) return null;
     const kills = 1 / best.perKill;
-    const hour = HuntEfficiency.huntIncome({ level: best.level, stats: {} }, timestamp);
+    const hour = invoke('GameServer/Bot/AI/BotHuntEfficiency').huntIncome({ level: best.level, stats: {} }, timestamp);
     return { price: withinWalls(item, kills * hour.perKill), kills, hours: kills * hour.perKill / hour.perHour,
         spotId: best.spotId, npcId: best.npcId, kind: best.kind, level: best.level, hourSource: hour.source, source: 'drop' };
 }
@@ -110,15 +115,13 @@ function withinWalls(item, price, { made = false } = {}) {
 }
 
 // The lowest crafter level with each craft level (the dwarf lines: Dwarven
-// Fighter, Artisan from 20, Warsmith from 40) and its seated MP per second,
-// static tables built once.
+// Fighter, Artisan from 20, Warsmith from 40), computed once.
 let crafterLevels = null;
 function crafterLevel(craftLevel) {
     if (!crafterLevels) {
-        const CraftShopService = invoke('GameServer/Bot/Economy/CraftShopService');
         crafterLevels = new Map();
         for (let level = 1; level <= 80; level++) {
-            const found = CraftShopService.craftLevelFor({ classId: crafterClass(level), level });
+            const found = CraftEligibility.craftLevelFor({ classId: crafterClass(level), level });
             if (found && !crafterLevels.has(found)) crafterLevels.set(found, level);
         }
     }
@@ -130,17 +133,6 @@ function crafterLevel(craftLevel) {
 function crafterClass(level) {
     return level >= 40 ? 57 : level >= 20 ? 56 : 53;
 }
-const mpPerSecond = new Map();
-function seatedMpPerSecond(level) {
-    if (!mpPerSecond.has(level)) {
-        const ms = invoke('GameServer/Bot/Population/ColdRest').estimateRestMs(
-            { level, stats: { classId: crafterClass(level) } },
-            { hp: 1000, maxHp: 1000, mp: 0, maxMp: 10000 }, { requireMana: true });
-        mpPerSecond.set(level, 10000 / Math.max(1, ms / 1000));
-    }
-    return mpPerSecond.get(level);
-}
-
 const MAX_CRAFT_DEPTH = 5;
 function craftPrice(id, item, options, depth) {
     const recipe = C4RecipeItems.resolveByProductId(id);
@@ -160,11 +152,8 @@ function craftPrice(id, item, options, depth) {
     }
     const level = crafterLevel(recipe.level);
     if (!level) return null;
-    const seconds = Number(recipe.mpCost || 0) / seatedMpPerSecond(level);
-    const hour = HuntEfficiency.huntIncome({ level, stats: {} }, options.timestamp);
-    const labour = seconds / 3600 * hour.perHour;
     const count = Math.max(1, Number(recipe.productCount || 1));
-    return { price: withinWalls(item, (materials + labour) / count, { made: true }), materials: materials / count, labour: labour / count,
+    return { price: withinWalls(item, materials / count, { made: true }), materials: materials / count, labour: 0,
         crafterLevel: level, source: 'craft' };
 }
 
@@ -188,10 +177,11 @@ function crystalSources(id) {
 }
 
 function crystalPrice(id, item, options) {
-    const sources = crystalSources(id);
-    if (!sources) return null;
-    let best = null;
-    for (const { gear, crystals } of sources) {
+    // A smith can replenish C stock from shop blades. This is a starting
+    // valuation only. A transaction still needs the cash for the full pair.
+    const dual = id === 1459 && require('./DualCrystalSupply').smithQuote();
+    let best = dual ? { unit: dual.unitPrice, gearId: dual.productId } : null;
+    for (const { gear, crystals } of crystalSources(id) || []) {
         const drop = dropPrice(Number(gear.selfId), gear, options.spots, options.timestamp);
         if (!drop) continue;
         const unit = drop.price / crystals;
@@ -209,7 +199,15 @@ function noGradeShotPrice(item) {
 
 function priceOf(id, options, depth) {
     const item = ItemTemplateIndex.find(DataCache.items, id);
-    if (!Sources.hasSource(id) || !item || id === 57 || !(Number(item.template?.price) > 0)) return null;
+    if (!Sources.hasSource(id) || !item || id === 57) return null;
+    if (!(Number(item.template?.price) > 0)) {
+        const recipe = C4RecipeItems.resolve(id);
+        if (!recipe || !require('../../AfkTrade/BoardRules').globalMarket()) return null;
+        // Some real scrolls lack a buyback value. Use their hunting cost
+        // when available, otherwise the fee for making the product once.
+        return dropPrice(id, item, options.spots, options.timestamp)
+            || { price: invoke('GameServer/Bot/Economy/CraftShopService').productPrice(recipe), source: 'workshop' };
+    }
     return dropPrice(id, item, options.spots, options.timestamp)
         || craftPrice(id, item, options, depth)
         || crystalPrice(id, item, options)
@@ -236,7 +234,7 @@ const cutCache = new Map();
 let held = { sources: null, table: null, index: null, npcRows: null, rates: null };
 function dropMovedInputs(spots) {
     const sources = Sources.revision(), table = SpotValueTable.revision();
-    const index = GearAcquisitionPlanner.sourceIndexFor(spots);
+    const index = huntSources(spots);
     const npcRows = invoke('GameServer/Bot/Economy/BotMarketPricing').npcPriceRows(), rates = ProgressionRates.profile();
     if (held.sources === sources && held.table === table && held.index === index && held.npcRows === npcRows
         && held.rates === rates) return;

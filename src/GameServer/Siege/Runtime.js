@@ -201,7 +201,10 @@ function enemies(first, second) {
 }
 
 function recordFieldDefeat(killer, victim) {
-    return enemies(killer, victim);
+    if (!enemies(killer, victim)) return false;
+    // Siege kills bypass the ordinary C4 karma and kill journal path.
+    require('../Clan/ClanMemberPerformance').pvp(killer, victim, 'pvp', Date.now());
+    return true;
 }
 
 function pvpContext(actor, target) {

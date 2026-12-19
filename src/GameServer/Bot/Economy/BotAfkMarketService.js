@@ -238,7 +238,7 @@ function sellLines(state, stock, inventory, evaluateOptions = {}) {
     const appendListing = (listing) => {
         if (next.length >= maxLines) return;
         const available = inventory.filter((row) => Number(row.selfId) === Number(listing.selfId)
-            && !row.equipped && Number(row.amount) > 0 && Number(row.enchant || 0) === Number(listing.enchant || 0));
+            && !row.equipped && !row.clanOwnerId && Number(row.amount) > 0 && Number(row.enchant || 0) === Number(listing.enchant || 0));
         for (const row of available) {
             const count = Math.min(Number(row.amount), Math.max(0, Number(remaining.get(lineKey(listing)) || 0)));
             if (count <= 0) continue;
@@ -699,8 +699,10 @@ async function listOnBoard(state, options = {}) {
 // the free ad records.
 function sellAdRoom(ownerId, shop) {
     const ads = AfkTrade.ownerRecords(ownerId).filter((record) => record.kind === 'sell_ad');
+    const recipes = new Map(ads.filter(ad => ad.custodyPolicy !== 1 && ad.lines.length === 1
+        && require('./ItemDisposition').isGlobalRecipe(ad.lines[0])).map(ad => [lineKey(ad.lines[0]), ad]));
     return { advertised: new Set(linesOf(ads).map(lineKey)), inShop: new Set(linesOf(shop ? [shop] : []).map(lineKey)),
-        free: Math.max(0, BoardRules.BOT_RECORDS.sell_ad - ads.length) };
+        recipes, free: Math.max(0, BoardRules.BOT_RECORDS.sell_ad - ads.length) };
 }
 
 // One sell ad per listing the shop has no line for, while the bot has ad
@@ -713,19 +715,24 @@ function sellAdRoom(ownerId, shop) {
 async function listSellAds(ownerId, state, listings, shop, inventory, options = {}) {
     if (typeof inventory === 'function') {
         const room = sellAdRoom(ownerId, shop);
-        if (!room.free) return { listed: 0, reason: 'board_cap_reached' };
+        if (!room.free && !room.recipes.size) return { listed: 0, reason: 'board_cap_reached' };
         if (!(listings || []).some((listing) => !room.inShop.has(lineKey(listing))
-            && !room.advertised.has(lineKey(listing)))) return { listed: 0 };
+            && (!room.advertised.has(lineKey(listing)) || room.recipes.get(lineKey(listing))?.lines[0].count < listing.count)))
+            return { listed: 0 };
         inventory = await inventory();
     }
-    const { advertised, inShop, free } = sellAdRoom(ownerId, shop);
-    if (!free) return { listed: 0, reason: 'board_cap_reached' };
+    const { advertised, inShop, free, recipes } = sellAdRoom(ownerId, shop);
+    if (!free && !recipes.size) return { listed: 0, reason: 'board_cap_reached' };
     const configs = [];
+    let opened = 0;
     for (const listing of listings || []) {
-        if (configs.length >= free) break;
         const selfId = Number(listing.selfId);
-        if (inShop.has(lineKey(listing)) || advertised.has(lineKey(listing))) continue;
-        const row = inventory.find((item) => Number(item.selfId) === selfId && !Number(item.equipped)
+        const key = lineKey(listing);
+        if (inShop.has(key)) continue;
+        const ad = recipes.get(key);
+        if (!ad && (opened >= free || advertised.has(key))) continue;
+        if (ad && !(listing.count > ad.lines[0].count)) continue;
+        const row = inventory.find((item) => Number(item.selfId) === selfId && !Number(item.equipped) && !item.clanOwnerId
             && Number(item.amount) > 0 && Number(item.enchant || 0) === Number(listing.enchant || 0));
         if (!row) continue;
         const stackable = ItemTemplateIndex.find(DataCache.items, selfId)?.etc?.stackable === true;
@@ -736,10 +743,23 @@ async function listSellAds(ownerId, state, listings, shop, inventory, options = 
             stackable, petData: row.petData || null, pricing: listing.pricing
         };
         if (!viableSellLine(line)) continue;
+        if (ad) {
+            // The sale policy includes the old escrow in the target quantity.
+            // Only the difference may leave the bag, even on a full board.
+            const previous = ad.lines[0];
+            line.count = Math.min(Number(listing.count), Number(previous.count) + Number(row.amount));
+            line.price = previous.price;
+            line.fills = previous.fills;
+            configs.push({ storeType: AfkTrade.SELL, title: ad.title, town: ad.town, locX: ad.locX,
+                locY: ad.locY, locZ: ad.locZ, restockAdId: Number(ad.id), expectedRevision: Number(ad.revision), lines: [line] });
+            recipes.delete(key);
+            continue;
+        }
         const town = options.planTowns?.get(lineKey(line)) || options.planTowns?.get(selfId)
             || MarketTownPolicy.shopTown(state, [line]);
         const center = ListingService.townCenter(town) || { locX: 0, locY: 0, locZ: 0 };
         configs.push({ storeType: AfkTrade.SELL, title: marketStoreTitle([line]), town, ...center, lines: [line] });
+        opened++;
         advertised.add(lineKey(listing));
     }
     if (!configs.length) return { listed: 0 };
@@ -951,7 +971,7 @@ async function executePlanSteps(state, plan, { step = work => work(), beforeWrit
             let enchant = plannedEnchant;
             if (enchant === undefined) {
                 // Older prepared plans can only select a unique enchant.
-                const bag = state.inventory?.[selfId], copies = (bag?.instances || []).filter(row => !row.equipped && row.amount > 0);
+                const bag = state.inventory?.[selfId], copies = (bag?.instances || []).filter(row => !row.equipped && !row.clanOwnerId && row.amount > 0);
                 const enchants = new Set([...copies.map(row => Number(row.enchant || 0)),
                     ...(ownSell ||= AfkTrade.boardIndex().ownerLines(ownerId).filter(line => line.storeType === AfkTrade.SELL))
                         .filter(line => line.selfId === Number(selfId))

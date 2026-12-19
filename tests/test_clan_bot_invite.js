@@ -298,6 +298,7 @@ function fakeActor(id, name, options = {}) {
     const originalUpdateCharacterTitle = Database.updateCharacterTitle;
     const originalIsAutonomousBotMember = Database.isAutonomousBotMember;
     const originalRemoveCharacterFromClan = Database.removeCharacterFromClan;
+    const originalSyncPlayerManagedClan = Database.syncPlayerManagedClan;
     const originalDissolveClan = Database.dissolveClan;
     const originalUserInfo = ServerResponse.userInfo;
     const originalCharInfo = ServerResponse.charInfo;
@@ -363,6 +364,11 @@ function fakeActor(id, name, options = {}) {
         World.user = { sessions: [wardenSession] };
         let removedId = 0;
         Database.isAutonomousBotMember = () => Promise.resolve(false);
+        let syncedClanId = 0;
+        Database.syncPlayerManagedClan = async (id) => {
+            syncedClanId = id;
+            return { ok: true, mode: 'player_managed' };
+        };
         Database.removeCharacterFromClan = (id) => {
             removedId = Number(id);
             return Promise.resolve({ affectedRows: 1 });
@@ -370,6 +376,7 @@ function fakeActor(id, name, options = {}) {
         const coldOustResult = await RequestOustPledgeMember.consume(wardenSession, { name: 'ColdMina' });
         assert.strictEqual(coldOustResult.ok, true, 'clan leader should be able to oust a cold bot without a hot session');
         assert.strictEqual(removedId, 2000011, 'cold member removal should target the persisted character id');
+        assert.strictEqual(syncedClanId, managedClanRow.id, 'member removal syncs the managed roster');
         assert.strictEqual(managedClan.members.some((member) => member.id === 2000011), false, 'cold member should be removed from clan cache');
 
         Database.fetchClanCharacters = () => Promise.resolve(managedMembers);
@@ -463,6 +470,7 @@ function fakeActor(id, name, options = {}) {
         Database.updateCharacterTitle = originalUpdateCharacterTitle;
         Database.isAutonomousBotMember = originalIsAutonomousBotMember;
         Database.removeCharacterFromClan = originalRemoveCharacterFromClan;
+        Database.syncPlayerManagedClan = originalSyncPlayerManagedClan;
         Database.dissolveClan = originalDissolveClan;
         ServerResponse.userInfo = originalUserInfo;
         ServerResponse.charInfo = originalCharInfo;

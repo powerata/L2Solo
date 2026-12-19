@@ -1,4 +1,5 @@
 const ItemTemplateIndex = require('../../Item/ItemTemplateIndex');
+const ClanGear = require('../../Items/ClanGear');
 const refreshPartyMemberships = require('../../World/PartyMembershipPublication');
 const Database = invoke('Database');
 const DataCache = invoke('GameServer/DataCache');
@@ -37,9 +38,9 @@ function refreshWarehouse(session, bot) {
     return session.dualWarehousePending;
 }
 
-function count(inventory, id) {
+function count(inventory, id, material = true) {
     return Object.values(inventory || {}).filter(i => Number(i.selfId) === id)
-        .reduce((n,i) => n + Number(i.amount || 0),0);
+        .reduce((n,i) => n + (material ? ClanGear.owned(i) : Number(i.amount || 0)),0);
 }
 
 function stationTarget(recipe, town) {
@@ -66,7 +67,7 @@ function plan(session, bot, town, state, candidate = state.stats?.equipmentPlan)
     }
     const missing = recipe.materials.filter(m => count(state.inventory,m.selfId) < m.amount);
     let rows = [];
-    if (missing.length && !count(state.inventory,recipe.productId)) {
+    if (missing.length && !count(state.inventory,recipe.productId,false)) {
         const cache = session.dualWarehouseCache;
         if (cache?.actor !== bot || Date.now()-cache.at >= CACHE_MS) {
             refreshWarehouse(session,bot).catch(() => {});
@@ -86,7 +87,7 @@ function plan(session, bot, town, state, candidate = state.stats?.equipmentPlan)
     session.coldLifeState = { ...state,stats:{...state.stats,equipmentPlan:refreshed} };
     refreshPartyMemberships([session], invoke);
     if (!target) return {handled:true,errand:null};
-    if (missing.length && !count(state.inventory,recipe.productId)) {
+    if (missing.length && !count(state.inventory,recipe.productId,false)) {
         const warehouse = Services.targetFor(Services.ROLES.WAREHOUSE,town.name,{
             from:{locX:bot.fetchLocX(),locY:bot.fetchLocY(),locZ:bot.fetchLocZ()}
         });
@@ -124,7 +125,7 @@ async function execute(session,bot,errand) {
             validate(session,bot,errand);
             const lines = [];
             for (const material of recipe.materials) {
-                let needed = material.amount - bot.backpack.fetchItems().filter(i=>i.fetchSelfId()===material.selfId)
+                let needed = material.amount - bot.backpack.fetchItems().filter(i=>i.fetchSelfId()===material.selfId && !ClanGear.isLoan(i))
                     .reduce((n,i)=>n+i.fetchAmount(),0);
                 for (const item of stored.filter(i=>i.fetchSelfId()===material.selfId)) {
                     const amount = Math.min(needed,item.fetchAmount());
@@ -156,7 +157,7 @@ async function execute(session,bot,errand) {
                     bot.backpack.items = bot.backpack.items.filter(i=>i!==item);
                 }
             }
-            product = new Item(result.product.id,{...utils.crushOb(template),amount:1,equipped:false});
+            product = new Item(result.product.id,{...utils.crushOb(template),amount:1,equipped:false,clanOwnerId:result.product.clanOwnerId || 0});
             bot.backpack.items.push(product);
         }
         invoke('GameServer/Bot/AI/BotEquipmentUpgrade').applyBestUpgrades(session,{force:true});

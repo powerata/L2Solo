@@ -9,7 +9,6 @@ const Horizon = require('../src/GameServer/Bot/Economy/ShotProductionHorizon');
 const Policy = require('../src/GameServer/Bot/Economy/ShotCraftPolicy');
 const Shots = require('../src/GameServer/Bot/Economy/ColdShotEconomyService');
 const Funding = require('../src/GameServer/Bot/Economy/ShotProductionFunding');
-const Basket = require('../src/GameServer/Bot/Economy/WealthCraftPolicy');
 const Codec = require('../src/GameServer/Bot/Economy/RecipeBookCodec');
 const Recipes = invoke('GameServer/Items/C4RecipeItems');
 const { BoardIndex, rowOf } = require('../src/GameServer/AfkTrade/BoardIndex');
@@ -21,7 +20,7 @@ const originalBoard = Afk.boardIndex;
     const recipe = Recipes.resolveByRecipeId(21), now = Date.now();
     const state = { characterId: 910902, name: 'SeriesSmith', accountName: 'bot_pop_series',
         level: 49, phase: 'cold', activity: 'shopping', currentRegion: 'Giran',
-        adena: 1000000, vitals: { hp: 1000, maxHp: 1000, mp: 80, maxMp: 500 },
+        adena: 1000000, vitals: { hp: 1000, maxHp: 1000, mp: 0, maxMp: 500 },
         loc: { locX: 83396, locY: 147904, locZ: -3400 }, timing: {},
         inventory: Object.fromEntries([[1458,100],[1459,100],[1785,10000]].map(([selfId,amount]) =>
             [selfId,{ selfId,amount,stackable:true }])), stats: { classId: 57, money: [1000,.001,0,0] } };
@@ -39,21 +38,20 @@ const originalBoard = Afk.boardIndex;
         boardRows: records.map(row => [row.id,rowOf(row)]) };
     const d = Shots.craftCandidate(state, Recipes.resolveByRecipeId(20), Shots.marketSnapshot(now));
     const c = Shots.craftCandidate(state, recipe, Shots.marketSnapshot(now));
-    assert(d.valueHours > c.valueHours, 'today\'s MP alone favours the known D recipe');
+    assert(c.valueHours > d.valueHours, 'all ten C batches fit in one command');
     const picked = Policy.unpackStep(Policy.packStep((await probe(state,input)).selected));
     assert.equal(picked.recipeTarget,21,'the larger finite C series pays for learning and beats the saturated D orders');
-    assert(picked.recipeRoute.horizonBatches > picked.recipeRoute.batches);
-    assert.equal(picked.recipeRoute.batches,1,'the physical next command still fits the actual MP');
-    const first = Shots.recheck(state,picked.recipeRoute), series = Shots.recheckSeries(state,first,picked.recipeRoute);
-    assert(first && series,'native rechecks admit both today\'s command and its bounded projection');
-    assert(series.expectedSold <= 4760,'one public order is counted once over the whole series');
-    assert(series.horizon.readyHours <= Horizon.HOURS);
-    const cost = Funding.recipePaths(state,recipe,{ route:series,acquisition:{available:true,price:50000},context:series.context });
+    assert.equal(picked.recipeRoute.horizonBatches,undefined);
+    assert.equal(picked.recipeRoute.batches,10,'the command covers the full funded order');
+    const first = Shots.recheck(state,picked.recipeRoute);
+    assert(first && first.batches === picked.recipeRoute.batches, 'the only valued quantity is the physical command');
+    assert(first.expectedSold <= 4760,'one public order is counted once over the whole series');
+    const cost = Funding.recipePaths(state,recipe,{ route:first,acquisition:{available:true,price:50000},context:first.context });
     assert.equal(cost.best.kind,'acquire');
-    assert.equal(cost.best.valueHours,series.valueHours-50,'the scroll is charged once over all future commands');
-    assert.equal(state.vitals.mp,80,'the projection never grants live MP');
-    assert.equal(Shots.recheckSeries(state,first,{...picked.recipeRoute,horizonBatches:65}),null);
-    assert.equal(Shots.recheckSeries(state,first,{...picked.recipeRoute,horizonBatches:1.5}),null);
+    assert.equal(cost.best.valueHours,first.valueHours-50,'the scroll is charged once over the complete order');
+    assert.equal(state.vitals.mp,0,'the projection never grants live MP');
+    assert.equal(Shots.recheck(state,{...picked.recipeRoute,horizonBatches:65}),null);
+    assert.equal(Shots.recheck(state,{...picked.recipeRoute,horizonBatches:1.5}),null);
     const smallDemand = records.map(row => row.id === 910930
         ? {...row,lines:row.lines.map(line=>({...line,count:476}))} : row);
     const saturated = Policy.unpackStep(Policy.packStep((await probe(state,{...input,
@@ -66,7 +64,7 @@ const originalBoard = Afk.boardIndex;
         boardRows:noSeller.map(row=>[row.id,rowOf(row)])})).selected));
     assert.equal(sought.recipeTarget,21,'a native recipe source supports a finite procurement target without a seller');
     const waiting = { ...state, stats: { ...state.stats, shotRecipeDemand: { itemId:1805,recipeId:21,
-        batches:sought.recipeRoute.horizonBatches,maxSpend:100000,amount:1,at:now } } };
+        batches:sought.recipeRoute.batches,maxSpend:100000,amount:1,at:now } } };
     const wants = await probe(waiting,{timestamp:now,nativeRoutes:true,recipes:input.recipes,
         boardRows:noSeller.map(row=>[row.id,rowOf(row)])});
     assert(wants.tradeIntents.some(row=>row.itemId===1805),
@@ -105,6 +103,10 @@ const originalBoard = Afk.boardIndex;
     const Decisions = require('../src/GameServer/Bot/Population/ColdEconomyDecision');
     const thinCard = Decisions.compact(thinWants.decision);
     const thinEconomy = Decisions.view(thinState, thinCard, { board: thinBoard });
+    assert(thinCard.data.byteLength <= Decisions.MAX_BYTES);
+    assert(thinCard.watch.length <= 8);
+    assert(thinEconomy.watchList.some(row => row.itemId === 1805 && row.shotRecipeInvestment),
+        'the card keeps the certified scroll even when other material requests fill the watch list');
     assert(thinIntent.worth < thin.stats.shotRecipeDemand.maxSpend, 'the current graph narrows the old investment ceiling');
     assert.equal(Decisions.preparedCardWorth(thinCard, 1805, thinState, thinEconomy.moneyPrice, .1, true), thinIntent.worth,
         'card pricing preserves the exact certified cap without a second persona error');
@@ -187,29 +189,8 @@ const originalBoard = Afk.boardIndex;
         'the next confirmed-zero card withdraws a previously viable recipe bid');
     counters.reset();
 
-    const trip = () => 100; trip.details = () => ({known:true,hours:.01,fees:100});
-    const raw = { recipe:{mpCost:10,productCount:100,successRate:100},batches:6,hours:.11,valueHours:10,
-        basket:{actualCashFees:100,cost:1100,extraMp:0,purchases:[{selfId:1459,town:'Heine'},{selfId:1785,town:'Giran'}]},
-        exit:{type:'listing',town:'Giran'}, valuation:{valueHours:10,cashNow:1100,cycleHours:.11},
-        margin:{netCash:10000,labour:100,profit:10000} };
-    const firstTrip = {batches:2,crystalId:1459,gear:{source:'afk'},exit:raw.exit};
-    const projected = Horizon.value(raw,{vitals:{mp:20,maxMp:20}}, firstTrip,
-        {mpPerHour:1000,moneyPrice:.001,trip});
-    assert.equal(projected.horizon.cycles,3);
-    assert.equal(projected.horizon.extraFees,200,'repeat ore and sale share one town; gear is not bought again');
-    assert.equal(projected.horizon.extraHours,.02);
-    assert(Math.abs(projected.valueHours - 9.78) < 1e-10);
-    const crystalTrips = Horizon.value(raw,{vitals:{mp:20,maxMp:20}},
-        {...firstTrip,gear:{source:'crystals'}},{mpPerHour:1000,moneyPrice:.001,trip});
-    assert.equal(crystalTrips.horizon.extraFees,400,'ready crystals require a new purchase trip on every command');
-    assert.equal(crystalTrips.horizon.extraHours,.04);
-    assert.equal(Horizon.value({...raw,batches:1},state,firstTrip,{}),null,
-        'a projection cannot replace the physical next command with a smaller batch');
-    assert.equal(Horizon.value({...raw,exit:{...raw.exit,town:'Dion'}},state,firstTrip,{}),null,
-        'future income must retain the next command\'s public sales channel');
-    assert.equal(Horizon.projectState(state,recipe,{mpPerHour:0}),null);
-    assert.equal(Horizon.projectState({...state,vitals:{...state.vitals,mp:recipe.mpCost-1}},recipe,{mpPerHour:6000}),null,
-        'a future series cannot execute a first command without enough current MP');
+    assert.equal(Shots.recheck(state,{...picked.recipeRoute,horizonBatches:first.batches+1}),null,
+        'an earlier multi-command plan must be recomputed before paying for the new batch');
     const personalSeries = {...state,inventory:{1464:{selfId:1464,amount:476}},stats:{...state.stats,
         shotCraft:{series:{recipeId:21,batches:6,at:now,ownReserve:2038,exit:[11,101,100,1]}}}};
     const demandBoard = {list:()=>[{recordId:11,lineId:101,ownerId:9999,count:1000,price:100}],ownerLines:()=>[]};
@@ -222,8 +203,7 @@ const originalBoard = Afk.boardIndex;
         'posted commercial output offsets public sales, not the private stock shortfall');
 
     // A long D order and one C order compete for the same smith's work.
-    // Both recipes are already learned: extra future batches cannot make a
-    // lower return per work hour displace the better current opportunity.
+    // Both recipes are already learned. Compare the full funded commands.
     const fairState = { ...state, inventory: { ...state.inventory } };
     delete fairState.inventory[1459];
     const fairRecords = [
@@ -237,19 +217,12 @@ const originalBoard = Afk.boardIndex;
     const nextD = Shots.craftCandidate(fairState, Recipes.resolveByRecipeId(20), fairIndex);
     const nextC = Shots.craftCandidate(fairState, recipe, fairIndex);
     assert(nextD && nextC);
-    assert(nextC.valueHours / nextC.hours > nextD.valueHours / nextD.hours,
-        'the authored C recipe earns more per work hour, including its MP and bought crystals');
-    const dProjection = Horizon.projectState(fairState, nextD.recipe, nextD.context);
-    const futureD = Shots.craftCandidate(dProjection, nextD.recipe, fairIndex);
-    const longD = Horizon.value(futureD, fairState, nextD, nextD.context);
-    assert(longD && longD.batches > nextD.batches && longD.valueHours > nextC.valueHours,
-        'the competing D order really has a larger total return over its longer financed series');
+    assert.equal(nextD.batches,64);
+    assert(nextD.valueHours > nextC.valueHours, 'the larger D order earns more in a single funded command');
     const fairChoice = Policy.unpackStep(Policy.packStep((await probe(fairState, {
         ...input, recipes: { recipeBook: Codec.pack([20,21]), knownShotRecipes: [20,21] },
         boardRows: fairRecords.map(row => [row.id,rowOf(row)]) })).selected));
-    assert.equal(fairChoice.craft?.recipeId,21,
-        'known recipes compete on comparable work, rather than the total size of their series');
-    assert(fairChoice.craft.batches * Number(recipe.mpCost) <= fairState.vitals.mp,
-        'a work-rate comparison cannot grant future MP to the physical command');
-    console.log('PASS shot horizon: finite D/C demand, one scroll, MP recovery, repeated trips, upfront cash and native rechecks');
+    assert.equal(fairChoice.craft?.recipeId,20);
+    assert.equal(fairChoice.craft.batches,64);
+    console.log('PASS shot production: finite D/C demand, one scroll, zero MP, upfront cash and native rechecks');
 })().catch(error=>{console.error(error.stack);process.exitCode=1;}).finally(()=>{Afk.boardIndex=originalBoard;});

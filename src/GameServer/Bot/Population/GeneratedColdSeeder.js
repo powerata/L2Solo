@@ -662,6 +662,7 @@ const GeneratedColdSeeder = {
     // shop opened there (stats.shopTown), and never hunts. A seat's existing row is kept
     // as it is (its stock and wallet are its own).
     ensureStationTraders() {
+        if (require('../Economy/ProductionPolicy').buyersDisabled()) return Promise.resolve({ created: 0, seeded: 0 });
         const SupplierRoles = invoke('GameServer/Bot/Economy/SupplierRoles');
         const ListingService = invoke('GameServer/Bot/Economy/ColdMarketListingService');
         let created = 0;

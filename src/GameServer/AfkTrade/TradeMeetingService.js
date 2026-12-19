@@ -515,7 +515,7 @@ async function prepareTrade(characterId, store, itemId, amount, options = {}) {
     const buyerSide = actors.indexOf(buyer), sellerSide = 1 - buyerSide;
     const sources = []; let remainder = amount;
     for (const source of sides[sellerSide].inventory) {
-        if (source.selfId !== itemId || source.equipped || Number(source.enchant || 0) !== Number(line.enchant || 0)
+        if (source.selfId !== itemId || source.equipped || source.clanOwnerId || Number(source.enchant || 0) !== Number(line.enchant || 0)
             || options.objectId && source.id !== options.objectId || !(source.amount > 0)) continue;
         const count = Math.min(remainder, source.amount);
         sources.push({ source, count }); remainder -= count;

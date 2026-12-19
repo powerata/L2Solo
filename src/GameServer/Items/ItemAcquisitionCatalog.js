@@ -128,12 +128,14 @@ function nativeInputs(Data) {
     for (const [id, row] of Object.entries(require('./C4ExtractableItems').loadExtractableItems())) for (const group of row.products || []) if (positive(group.chance))
         transformations.push({ inputs: [Number(id)], outputs: ids(group.items || [group]) });
     const questItemIds = require('../Quest/QuestRegistry').equipmentTools();
-    const stationRecipes = invoke('GameServer/Bot/Economy/CraftShopService').publishedStationRecipes();
+    // With player-run workshops the scroll has to enter the world first.
+    const stationRecipes = invoke('GameServer/Bot/Population/PopulationConfig').globalMarket === true
+        ? null : invoke('GameServer/Bot/Economy/CraftShopService').publishedStationRecipes();
     return { items: Data.items, npcs: Data.npcs, npcSpawns: Data.npcSpawns, npcRewards: Data.npcRewards,
         newbieItems: Data.newbieItems, questItemIds,
         offers: shops.npcIds().flatMap(npcId => shops.fetchForNpc(npcId).map(row => ({ npcId, selfId: row.selfId }))),
         minions: [...require('../../../data/Npcs/Minions/c4_raid_bosses.json'), ...require('../../../data/Npcs/Minions/c4_group_leaders.json')],
-        stationRecipeIds: [...(stationRecipes.ids || stationRecipes.stationByRecipeId.keys())],
+        stationRecipeIds: stationRecipes ? [...(stationRecipes.ids || stationRecipes.stationByRecipeId.keys())] : [],
         recipes: [...Object.values(require('./C4RecipeItems').loadRecipeItems()), ...require('./C4DualSwordCombinations').loadRecipes()
             .filter(recipe => spawnedIds.has(Number(recipe.station?.npcId)))], transformations };
 }

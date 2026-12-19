@@ -144,7 +144,9 @@ function bestAnswer(selfId, ctx, { units = 1, enchant = 0, residualUnitValue = 0
     const lines = (ctx.board?.list(selfId, BUY) || []).slice(0, MAX_INSPECTED);
     const seller = { characterId: Number(ctx.characterId), marketTrades: ctx.marketTrades || {} };
     const firstSaleUnits = Math.min(units, ctx.firstSaleUnits?.get(Number(selfId)) ?? units);
-    for (const line of lines) {
+    for (const original of lines) {
+        const line = original.exchange && ctx.state?.activity === 'shopping' && ctx.state.currentRegion
+            ? { ...original, town: ctx.state.currentRegion } : original;
         if (line.ownerId === Number(ctx.characterId) || line.enchant !== Number(enchant || 0)) continue;
         if (SaleRefusals.rejects(ctx.board, line, Math.min(firstSaleUnits, line.count), ctx.characterId)) continue;
         if (line.custodyPolicy === 1 && !PartyAdmission.personalOfferAllowed(line, ctx.state)) continue;
@@ -224,7 +226,7 @@ function marketFor(selfId, ctx, { town = null, units = 1, enchant = 0 } = {}) {
 
 // A conditional stock quote declares a price, never guaranteed income.
 // Creation and review use the same evidence when finite demand is unknown.
-// Grade crystals have no bot NPC exit: when that alternative would win,
+// Market-only goods have no bot NPC exit: when that alternative would win,
 // their belief can still price a waiting offer without forecasting a sale.
 function stockQuotePrice(belief, market, allowed, marketOnly = false) {
     const price = Math.round(Math.exp(belief.mu));
@@ -258,7 +260,7 @@ function lineState(selfId, ctx, { price, storeType = SELL, worth = 0, fills = 0,
 // answering a bid returns its physical line/count, including partial demand.
 function disposition(item, ctx, { town = null, room = 1, stockQuote = false, standingPrice = 0, rollKey,
     selectedAnswerRecord = 0 }) {
-    const marketOnly = invoke('GameServer/Bot/Economy/ItemDisposition').isGradeCrystal(item);
+    const marketOnly = invoke('GameServer/Bot/Economy/ItemDisposition').isMarketOnly(item);
     const units = Math.max(1, Number(item.count) || 1);
     const priced = priceForSale(item.selfId, ctx, { town, units, enchant: item.enchant || 0,
         current: standingPrice, rollKey: [...rollKey, 'ask'] });
@@ -423,7 +425,7 @@ function look(state, lines, ctx) {
             chosen = PriceDecision.chooseAsk(belief, market, ctx.trader, rollKey, line.price);
             const Disposition = invoke('GameServer/Bot/Economy/ItemDisposition');
             const stock = Disposition.gnomeStock(state, line.selfId);
-            const marketOnly = Disposition.isGradeCrystal(line) || !!stock;
+            const marketOnly = Disposition.isMarketOnly(line) || !!stock;
             if (!chosen.known || marketOnly && chosen.npc) {
                 const quote = stockQuotePrice(belief, market,
                     (line.custodyPolicy === 1 || marketOnly) && ctx.ownStock?.known !== false,

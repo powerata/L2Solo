@@ -41,6 +41,10 @@ function die(session, actor, context = {}) {
     const killerPlayable = !!killer && killer !== actor && !killer.fetchKind;
     const ArenaDuelService = invoke('GameServer/World/ArenaDuelService');
     const siege = require('../../Siege/Runtime').restartOptions(actor);
+    if (killer?.fetchKind && !killer.fetchOwnerId?.() && !killer.fetchIsSummon?.() && !siege && !context.event
+        && !context.festival && !victimSession?.arenaEphemeral && !ArenaDuelService.duelForActor?.(actor)) {
+        killEffect('death.clan_performance', () => require('../../Clan/ClanMemberPerformance').death(actor, context.timestamp));
+    }
     // The death's consequences (killEffect: `death.<what>`) run before and after the death itself
     // (the actor's timers, charges and effects cleared, dead state, the die packet), which is not
     // guarded: a failed PK drop or EXP loss still leaves a dead body, not one alive at 0 HP.

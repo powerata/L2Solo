@@ -134,8 +134,8 @@ async function run() {
     const a = makeSession(1), b = makeSession(2);
     World.user = { sessions: [a, b] }; World.npc = { spawns: [smith, mammon, market] };
     const installs = Catalog.recipes.filter(r => r.operation === 'install');
-    assert.equal(installs.length, 328);
-    assert.equal(Catalog.recipes.filter(r => r.station === 'mammon' && r.operation === 'remove').length, 352);
+    assert.equal(installs.length, 325);
+    assert.equal(Catalog.recipes.filter(r => r.station === 'mammon' && r.operation === 'remove').length, 349);
     for (const recipe of Catalog.recipes) {
         assert(template(recipe.sourceId) && template(recipe.productId));
         for (const cost of recipe.costs) assert(template(cost.selfId) && Number.isSafeInteger(cost.amount) && cost.amount > 0);
@@ -376,7 +376,7 @@ async function run() {
     assert.match(html(a), /installed.*Enchantment \+16 preserved/);
     assert.equal(item.fetchSelfId(), 4681);
     await questToWeapon(a);
-    console.log('Weapon SA exchange: 328 enchanted round trips, all 978 recipes, selected instance, costs, rollback, replay, NPC/ownership guards and dialogs passed');
+    console.log('Weapon SA exchange: 325 enchanted round trips, all 972 recipes, selected instance, costs, rollback, replay, NPC/ownership guards and dialogs passed');
 }
 run().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {
     await WriteQueue.flushAll(); await Database.close(); fs.rmSync(directory, { recursive: true, force: true });

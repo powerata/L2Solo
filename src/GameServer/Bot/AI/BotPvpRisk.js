@@ -9,7 +9,7 @@ function actorId(actor) {
 function sameClan(a, b) {
     const aClan = Number(a?.fetchClanId?.()) || 0;
     const bClan = Number(b?.fetchClanId?.()) || 0;
-    return aClan > 0 && aClan === bClan;
+    return aClan > 0 && bClan > 0 && (aClan === bClan || require('../../Clan/BotAlliance').allied(aClan, bClan));
 }
 
 function sameParty(aSession, bSession) {
@@ -18,8 +18,8 @@ function sameParty(aSession, bSession) {
     const bLeader = bSession.partyCompanion === true ? bSession.followPlayerSession : bSession;
     if (aLeader && aLeader === bLeader) return true;
     if (aSession.partyCompanion || bSession.partyCompanion) return false;
-    const aParty = aSession.coldLifeState?.party?.partyId;
-    const bParty = bSession.coldLifeState?.party?.partyId;
+    const aParty = aSession.hotBackgroundPartyId || aSession.coldLifeState?.party?.partyId;
+    const bParty = bSession.hotBackgroundPartyId || bSession.coldLifeState?.party?.partyId;
     return !!aParty && aParty !== 'forming' && aParty === bParty;
 }
 

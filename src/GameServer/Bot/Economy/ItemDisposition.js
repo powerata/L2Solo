@@ -1,4 +1,5 @@
 const ItemTemplateIndex = require('../../Item/ItemTemplateIndex');
+const ClanGear = require('../../Items/ClanGear');
 const BeginnerShots = require('../../Items/C4BeginnerShots');
 const ClanCrafting = require('../../Clan/ClanCraftingPolicy');
 const DataCache = invoke('GameServer/DataCache');
@@ -12,7 +13,7 @@ const ClanSimulationConfig = invoke('GameServer/Clan/ClanSimulationConfig');
 const InventoryLimits = require('../../Inventory/InventoryLimits');
 const ArrowStock = require('../../Inventory/ArrowStock');
 const Diagnostics = require('./EconomyDiagnostics');
-const { isBotAccount } = require('../../AfkTrade/BoardRules');
+const { isBotAccount, globalMarket } = require('../../AfkTrade/BoardRules');
 const { keepsForEvent } = require('../../Events/ChristmasBots');
 
 function holdsChristmasStock(state, selfId) {
@@ -51,7 +52,9 @@ function isQuestItem(item, template = templateFor(item?.selfId)) {
 
 function priceFor(state, item, template) {
     const basePrice = Number(template?.template?.price || 0);
-    if (basePrice <= 0) return 0;
+    // A few real scrolls have no NPC value. The listing still needs a
+    // positive lot value before MarketPricing prices the actual ask.
+    if (basePrice <= 0) return isGlobalRecipe(item) ? CraftShopService.productPrice(C4RecipeItems.resolve(item.selfId)) : 0;
     const crafted = state?.stats?.shotCraft;
     if (String(template?.template?.kind || '') === 'Other.Shot'
         && Number(crafted?.productId) === Number(item.selfId)
@@ -65,7 +68,7 @@ function priceFor(state, item, template) {
 
 function saleEnchant(item) {
     return Math.max(Number(item?.enchant || 0), ...(item?.instances || [])
-        .filter((instance) => !instance.equipped)
+        .filter((instance) => !instance.equipped && !instance.clanOwnerId)
         .map((instance) => Number(instance.enchant || 0)));
 }
 
@@ -100,8 +103,9 @@ function recipeProductRank(item) {
 }
 
 function isRecipeItem(item, template = templateFor(item?.selfId)) {
-    return !!recipeInfo(item)
+    return !!C4RecipeItems.resolve(item?.selfId)
         && (kindFor(item, template).startsWith('Other.Recipe')
+            || globalMarket() && template?.template?.kind === 'Other.Recipe'
             || String(item?.name || template?.template?.name || '').toLowerCase().startsWith('recipe'));
 }
 
@@ -145,8 +149,8 @@ function isShotRecipeItem(item) {
 }
 
 function isMarketRecipeItem(item) {
-    const info = recipeInfo(item);
-    return !!info && info.recipe.type === 'dwarven' && isRecipeItem(item);
+    const recipe = C4RecipeItems.resolve(item?.selfId);
+    return !!recipe && (globalMarket() || recipe.type === 'dwarven') && isRecipeItem(item);
 }
 
 const CRYSTALS = new Set(Object.values(CRYSTAL_IDS));
@@ -155,12 +159,20 @@ function isGradeCrystal(item) {
     return CRYSTALS.has(Number(item?.selfId));
 }
 
+function isGlobalRecipe(item) {
+    return globalMarket() && isMarketRecipeItem(item);
+}
+
+function isMarketOnly(item) {
+    return isGradeCrystal(item) || isGlobalRecipe(item);
+}
+
 // A supplier's board stock of an item (CrafterStock: bought from its reserve row for
 // resale), { cost, ceiling } or null: every unequipped copy it holds is listed, never
 // deposited or sold to an NPC, at an ask between its unit cost and its ceiling.
 function gnomeStock(state, selfId) {
     const row = state?.stats?.gnomeStock?.[Number(selfId)];
-    return row && Number(row.cost) > 0 ? row : null;
+    return row && !globalMarket() && Number(row.cost) > 0 ? row : null;
 }
 // An ask for a supplier's stock: a graded shot's at its ceiling, the anchor (our rule: a
 // consumable keeps one price, as an NPC's does; CrafterStock), other stock clamped to
@@ -205,7 +217,7 @@ function isSpareConsumable(item, template = templateFor(item?.selfId)) {
     return basePrice(item, template) > 0;
 }
 
-function isNpcOnlyItem(item, template = templateFor(item?.selfId), state = null) {
+function isNpcOnlyItem(item, template = templateFor(item?.selfId)) {
     if (isQuestItem(item, template)) return false;
     if (ArrowStock.isArrow(item)) return true;
     if (isStarterEquipment(item, template)) return true;
@@ -305,7 +317,7 @@ function clearingRows(state) {
 }
 
 function npcOnlySlotCount(state = {}, candidates) {
-    return liquidationSlotCount(state, item => isNpcOnlyItem(item, undefined, state), candidates);
+    return liquidationSlotCount(state, item => isNpcOnlyItem(item), candidates);
 }
 
 // The board the sale retry reads: main's own by default, the worker's mirror
@@ -313,6 +325,34 @@ function npcOnlySlotCount(state = {}, candidates) {
 let boardSource = () => require('node:worker_threads').isMainThread
     ? invoke('GameServer/AfkTrade/AfkTradeService').boardIndex() : null;
 function useBoard(source) { boardSource = source; }
+
+// Main and the planner read the same learned book. A listing must not
+// consume the scroll the owner can still learn, even before a town visit.
+let recipeSource = state => invoke('GameServer/Bot/Economy/CraftWorkshopService').cachedRecipes(state.characterId);
+function useRecipeSource(source) { recipeSource = source; }
+const bagScrolls = new WeakMap();
+function recipesInBag(inventory) {
+    let rows = bagScrolls.get(inventory);
+    if (!rows) {
+        rows = Object.keys(inventory).map(id => C4RecipeItems.resolve(id)).filter(Boolean);
+        bagScrolls.set(inventory, rows);
+    }
+    return rows;
+}
+function reserveScrolls(state, reserved, clan, learned) {
+    if (!globalMarket() || !state.inventory) return;
+    let known;
+    for (const recipe of recipesInBag(state.inventory)) {
+        const id = recipe.recipeItemId;
+        const clanNeed = Math.max(Number(clan[id] || 0), Number(state.stats?.clanMaterialDemand?.[id] || 0));
+        let learn = 0;
+        if (canLearnRecipe(state, { selfId: id }) || require('./CrafterRecipeLibrary').keepsScroll(state, recipe)) {
+            known ||= new Set((learned ?? recipeSource(state) ?? []).map(row => Number(row.recipeId ?? row)));
+            if (!known.has(recipe.recipeId)) learn = 1;
+        }
+        if (clanNeed || learn) reserved[id] = Math.max(Number(reserved[id] || 0), clanNeed + learn);
+    }
+}
 
 // The board's foreign buyers of these items, per item [best bid, units bid]
 // (both threads read the same lines): a new or better bid raises one, a filled
@@ -404,9 +444,10 @@ function cleanupCounted(state = {}) {
         const held = Array.isArray(item.instances) ? item.instances.length : item.stackable === false ? amount : 1;
         slots += held;
         const template = templateFor(item.selfId);
-        const loose = held - Math.min(held, Number(item.equippedCount || (item.equipped ? 1 : 0)));
+        const loose = held - Math.min(held, Number(item.equippedCount || (item.equipped ? 1 : 0))
+            + ClanGear.looseLoans(item));
         if (!loose || isQuestItem(item, template)) continue;
-        if (isNpcOnlyItem(item, template, state)) npcOnly += loose;
+        if (isNpcOnlyItem(item, template)) npcOnly += loose;
         if (lowGradeGear(kindFor(item, template), template?.etc?.rank, basePrice(item, template))) surplus += loose;
     }
     const over = cleanupThresholds({ slots, npcOnly, surplus });
@@ -766,6 +807,7 @@ function unreservedActorItems(state, items = []) {
         reserved[selfId] = Math.max(0, Number(reserved[selfId] || 0) - Number(actorItemValue(item, 'amount', 'fetchAmount') || 0));
     });
     return (items || []).filter((item) => {
+        if (ClanGear.isLoan(item)) return false;
         if (actorItemValue(item, 'equipped', 'fetchEquipped')) return true;
         const selfId = Number(actorItemValue(item, 'selfId', 'fetchSelfId') || 0);
         if (holdsChristmasStock(state, selfId)) return false;
@@ -797,10 +839,11 @@ function saleFreeAmount(state, item, reserved = {}, known = null) {
     if (!item) return 0;
     if (holdsChristmasStock(state, item.selfId)) return 0;
     const template = known ? known.template : templateFor(item.selfId), kind = kindFor(item, template);
-    const npcOnly = known ? known.npcOnly : isNpcOnlyItem(item, template, state);
+    const npcOnly = known ? known.npcOnly : isNpcOnlyItem(item, template);
     const protectedAmount = npcOnly ? 0 : protectedStarterLootAmount(item, kind);
     const rawEquippedCount = Number(item.equippedCount ?? (item.equipped ? 1 : 0));
-    const equippedCount = Math.max(0, Number.isFinite(rawEquippedCount) ? rawEquippedCount : 0);
+    const equippedCount = Math.max(0, Number.isFinite(rawEquippedCount) ? rawEquippedCount : 0)
+        + ClanGear.looseLoans(item);
     // Sale-specific starter cleanup is preserved; customer, clan and explicit
     // physical reservations use the same stock guard as production.
     return Math.min(Math.max(0, Number(item.amount || 0) - equippedCount
@@ -845,6 +888,7 @@ function saleCandidates(state, options = {}) {
     const reserved = saleReservations(state, options.preparedReservations || reservedEquipmentAmounts(state), options.now,
         options.productionKit);
     const clan = invoke('GameServer/Clan/ClanSupplyPolicy').reservedAmounts(state);
+    reserveScrolls(state, reserved, clan, options.learnedRecipes);
     for (const [id, amount] of Object.entries(reservedHennaAmounts(state)))
         reserved[id] = Math.max(Number(reserved[id] || 0), amount + Number(clan[id] || 0));
     for (const [id, amount] of Object.entries(options.reserved || {}))
@@ -882,7 +926,7 @@ function saleCandidates(state, options = {}) {
 const entriesKey = map => Object.keys(map || {}).sort().map(id => `${id}:${map[id]}`).join(',');
 function saleWalkKey(state, walk) {
     const crafted = state.stats?.shotCraft, demand = state.stats?.clanMarketDemand;
-    return [state.characterId, crafted?.productId, crafted?.unitPrice, demand?.itemId, demand?.maxPrice,
+    return [state.characterId, globalMarket(), crafted?.productId, crafted?.unitPrice, demand?.itemId, demand?.maxPrice,
         entriesKey(state.stats?.clanMaterialDemand), walk.personalShot, walk.limit, walk.onlyNpc, walk.presenceOnly,
         entriesKey(walk.reserved), [...walk.arrowSales].map(([id, count]) => `${id}:${count}`).join(','),
         invoke('GameServer/Items/ItemAcquisitionCatalog').revision(),
@@ -901,7 +945,7 @@ function walkSale(state, { reserved, arrowSales, personalShot, limit, onlyNpc, p
         const selfId = Number(item?.selfId || 0);
         if (personalShot !== 0 && selfId === personalShot) return [];
         const template = templateFor(selfId);
-        const npcOnly = isNpcOnlyItem(item, template, state);
+        const npcOnly = isNpcOnlyItem(item, template);
         const sellableAmount = Math.min(saleFreeAmount(state, item, reserved, { template, npcOnly }),
             ArrowStock.isArrow(item) ? Number(arrowSales.get(selfId) || 0) : Infinity);
         if (!selfId || selfId === 57 || BeginnerShots.isRestricted(selfId) || sellableAmount <= 0) return [];
@@ -951,7 +995,7 @@ function walkSale(state, { reserved, arrowSales, personalShot, limit, onlyNpc, p
         const groups = new Map();
         let left = sellableCount;
         for (const instance of item.instances) {
-            if (instance.equipped || left <= 0) continue;
+            if (instance.equipped || instance.clanOwnerId || left <= 0) continue;
             const count = Math.min(left, Number(instance.amount || 1));
             const enchant = Number(instance.enchant || 0);
             const row = groups.get(enchant) || { ...candidate,count:0,enchant,npcComparable:enchant===0,
@@ -982,7 +1026,7 @@ function npcLiquidationCandidates(state, options = {}) {
         unlimited: true,
         allowPreTradeCleanup: options.allowPreTradeCleanup === true
     }).filter((item) => {
-        if (isClanProgressionItem(item) || isGradeCrystal(item)) return false;
+        if (isClanProgressionItem(item) || isMarketOnly(item)) return false;
         const gear = String(item.kind || '').startsWith('Weapon.') || String(item.kind || '').startsWith('Armor.');
         const lowGradeGear = gear && gradeIndex(item.rank) < gradeIndex('c');
         return isNpcOnlyItem(item) || lowGradeGear || item.basePrice <= maxUnitPrice;
@@ -1054,7 +1098,7 @@ function warehouseCandidates(state) {
                 const item = state.inventory?.[id];
                 if (!item || item.equipped || keys.has(Number(id)) || holdsChristmasStock(state, id)
                     || !(isWarehouseCandidate(item) || isGradeCrystal(item))) continue;
-                const free = Number(stock.bag[id] || 0);
+                const free = Math.min(ClanGear.available(item), Number(stock.bag[id] || 0));
                 const amount = Math.min(free, Math.max(0, Number(needed) - Number(stock.warehouse[id] || 0)));
                 if (amount > 0) rows.push({ ...item, amount, equipped: false, equippedCount: 0,
                     equippedSlots: [], slot: 0, craftDepositTarget: Number(active.plan.target.selfId), craftDepositKind: 'active' });
@@ -1079,7 +1123,7 @@ function warehouseCandidates(state) {
         // Reservations include equipped copies, as in unreservedActorItems.
         const keep = gnomeStock(state, item.selfId) ? Number(item.amount || 0)
             : Math.max(equipped, Number(reserved[Number(item.selfId)] || 0));
-        const amount = Math.max(0, Number(item.amount || 0) - keep);
+        const amount = Math.min(ClanGear.available(item), Math.max(0, Number(item.amount || 0) - keep));
         const candidate = { ...item, amount, equipped: false, equippedCount: 0, equippedSlots: [], slot: 0 };
         return amount > 0 && isWarehouseCandidate(candidate) ? [candidate] : [];
     });
@@ -1108,6 +1152,8 @@ module.exports = {
     isBelowCGrade,
     isClanProgressionItem,
     isGradeCrystal,
+    isGlobalRecipe,
+    isMarketOnly,
     gnomeStock,
     gnomeAsk,
     isNpcOnlyItem,
@@ -1127,6 +1173,7 @@ module.exports = {
     openSaleKinds,
     saleRetryHolds,
     useBoard,
+    useRecipeSource,
     npcOnlySlotCount,
     isWarehouseCandidate,
     npcLiquidationCandidates,

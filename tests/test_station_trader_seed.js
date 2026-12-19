@@ -10,6 +10,7 @@ const fs = require('node:fs');
 process.env.L2NODE_PROGRESSION_RATE = 'x50';
 require('./helpers/databaseIsolation');
 const fixture = require('./helpers/isolatedSocialDatabase')('station-trader-seed');
+process.env.BOT_GLOBAL_MARKET = 'false';
 require('../src/Global');
 fixture.assertConfigured(options.default);
 process.on('exit', () => fs.rmSync(fixture.directory, { recursive: true, force: true }));

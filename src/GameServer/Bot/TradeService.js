@@ -1,3 +1,4 @@
+const ClanGear = require('../Items/ClanGear');
 const BeginnerShots = require('../Items/C4BeginnerShots');
 const { ITEM: { seal: CLAN_AMBITION_SEAL } } = require('../Clan/ClanAmbitionRules');
 const ItemTemplateIndex = require('../Item/ItemTemplateIndex');
@@ -144,7 +145,7 @@ function fetchAdena(actor) {
 }
 
 function isSellableInventoryItem(item) {
-    return item && !BeginnerShots.isRestricted(item.fetchSelfId?.()) && !item.fetchPetLocked?.()
+    return item && !BeginnerShots.isRestricted(item.fetchSelfId?.()) && !ClanGear.locked(item)
         && !require('../Siege/CastleServices').isRegalia(item.fetchSelfId())
         && !item.fetchEquipped() && item.fetchSelfId() !== 57 && item.fetchSelfId() !== CLAN_AMBITION_SEAL;
 }
@@ -247,7 +248,7 @@ function giveItem(actor, selfId, amount) {
                 equipped: false,
                 slot: itemDetails.etc?.slot ?? 0
             }).then((packet) => {
-                actor.backpack.insertItem(Number(packet.insertId), selfId, { amount });
+                actor.backpack.insertItem(Number(packet.insertId), selfId, { amount, clanOwnerId: packet.clanOwnerId || 0 });
                 // The new row, even when the backpack did not take it: a rollback
                 // must be able to delete exactly this row.
                 resolve(actor.backpack.items.find((entry) => Number(entry.fetchId()) === Number(packet.insertId))

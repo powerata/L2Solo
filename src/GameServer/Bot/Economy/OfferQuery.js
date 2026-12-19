@@ -15,6 +15,23 @@ let Claims = null;
 const claims = () => (Claims ||= require('./BoardClaims'));
 const ADMITS_META = Symbol('offerQueryAdmits');
 
+// Price the journey to the nearest usable broker once, independently of
+// the address of the shop that deposited its goods. Do not copy orders
+// into every town: one stock line is still one claim on one inventory.
+function brokerTown(index, selfId, options) {
+    if (!index?.exchange || !index.list(selfId, SELL).length) return null;
+    if (options.towns?.length === 1) return options.towns[0];
+    if (!options.cost && !options.towns) return null;
+    let best = null, lowest = Infinity;
+    for (const town of options.towns || require('./ShopPlaces').SHOP_TOWNS) {
+        if (!town) continue;
+        const cost = options.cost ? Number(options.cost(town)) : 0;
+        if (cost < lowest) { lowest = cost; best = town; }
+        if (lowest === 0) break;
+    }
+    return best;
+}
+
 // Whether a bot may buy from a source at all: an NPC shop only for an item the
 // production rule leaves to NPCs, a configured city merchant only for its shots
 // and its reserve gear lines (ProductionPolicy.allowsFixed reads the line's
@@ -67,14 +84,14 @@ function admitsFor(buyer, { excludeEnchant = false } = {}) {
 function bestSellOffer(index, selfId, options = {}) {
     const budget = Number.isFinite(Number(options.budget)) ? Number(options.budget) : Infinity;
     const towns = options.towns || null;
-    const town = towns?.length === 1 ? towns[0] : null;
+    const town = towns?.length === 1 ? towns[0] : brokerTown(index, selfId, options);
     const toOffer = options.toOffer || offerFields;
     const accept = options.accept || null;
     const offers = [];
     // The best line of each town within budget: the lists are in price order,
     // so the trip decides only between towns.
     for (const line of index ? index.heads(selfId, SELL, {
-        towns,
+        towns: town && !towns && index?.exchange ? [town, ...index.towns(selfId, SELL)] : towns,
         maxInspected: options.maxInspected,
         excludeOwner: options.excludeOwner,
         accept: (candidate) => candidate.price <= budget && (!accept || accept(offerFields(candidate, town)))
@@ -97,11 +114,6 @@ function bestSellOffer(index, selfId, options = {}) {
 // countOf(line): the units of a line the buyer may take (its count less what other
 // bots' errands claim, BoardClaims.unclaimed; the line's count by default).
 const lineCount = line => Number(line.count);
-function takeable(line, { npcPrice = 0, maxPrice = Infinity, excludeOwner = 0, countOf = lineCount }) {
-    const price = Number(line.price);
-    return !(excludeOwner && Number(line.ownerId ?? line.sourceId) === Number(excludeOwner))
-        && price > 0 && price <= maxPrice && !(npcPrice > 0 && price > npcPrice) && countOf(line) > 0;
-}
 // A group's earlier quotes own only a local allocation. Keep the original
 // line/count intact for stock validation and never consume the public book.
 function unclaimedCount(line, claimed) {
@@ -151,7 +163,8 @@ let pastDepth = 0;
 // with that reserve while comparing its cheaper public lines as usual.
 function quoteTowns(view, options) {
     const reserve = options.requireRepeatable && view.npcPrice.size > 0;
-    const towns = options.towns || (reserve ? view.npcPrice.keys() : [...view.listed, ...view.npcPrice.keys()]);
+    const towns = options.towns || (reserve ? view.npcPrice.keys() : [...view.listed, ...view.npcPrice.keys(),
+        ...(view.broker ? [view.broker] : [])]);
     return reserve ? new Set([...towns].filter(town => view.npcPrice.has(town))) : new Set(towns);
 }
 
@@ -205,6 +218,7 @@ function boardView(index, selfId, options, amount = 0) {
     if (validTowns && validTowns.length === 0) {
         return { npcPrice, inspected, board: inspected ? [] : null, read: 0, listed: [] };
     }
+    const broker = brokerTown(index, selfId, options);
     const board = inspected ? (index ? index.list(selfId, SELL) : []) : null;
     // Only a town the query names counts, and an NPC shop there never runs out:
     // it already answers the amount.
@@ -239,7 +253,7 @@ function boardView(index, selfId, options, amount = 0) {
         const price = Number(line.price);
         if (read >= quoteDepth && (met || price > maxPrice)) break;
         read++;
-        const town = line.town;
+        const town = line.exchange && broker ? broker : line.town;
         if (!named(town)) continue;
         let townLines = inspected.get(town);
         if (!townLines) inspected.set(town, townLines = []);
@@ -256,7 +270,7 @@ function boardView(index, selfId, options, amount = 0) {
         held.set(town, units);
         met = units >= amount;
     }
-    return { npcPrice, inspected, board, read, listed: inspected ? inspected.keys() : index ? index.towns(selfId, SELL) : [] };
+    return { npcPrice, inspected, board, broker, read, listed: inspected ? inspected.keys() : index ? index.towns(selfId, SELL) : [] };
 }
 
 // One town's fill for `amount` against the best so far: a whole fill first,
@@ -456,7 +470,7 @@ function advanceSingleTown(table, amount) {
         const price = Number(line.price);
         if (price > maxPrice) { st.exhausted = true; break; }
         cursor++;
-        if (line.town !== onlyTown) continue;
+        if (!line.exchange && line.town !== onlyTown) continue;
         const idx = st.lines.length;
         addSingleTownLine(st, line, options, admitsMeta);
         if (st.admitted && !st.admitted[idx]) continue;

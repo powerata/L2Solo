@@ -19,7 +19,7 @@ const Database = invoke('Database');
 
 const recipe = Recipes.resolveByRecipeId(79);
 const id = 990701;
-const actor = { fetchId: () => id, fetchHp: () => 100, fetchMp: () => 1000, isDead: () => false,
+const actor = { fetchId: () => id, fetchHp: () => 100, fetchMp: () => 0, isDead: () => false,
     fetchIsOnline: () => true, fetchPrivateStoreType: () => 0, state: { fetchHits: () => false, fetchCasts: () => false },
     backpack: { fetchRecipeBook: () => [{ recipeId: recipe.recipeId }] } };
 const session = { actor, decisionStats: { townLook: { n: 3 } } };
@@ -65,7 +65,7 @@ const original = { stateForActor: Economy.stateForActor, registered: World.regis
         Commit.admit = async () => ({ command: ['near-craft', Commit.KINDS.craft, 0] });
         Writes.flushCharacter = async () => {};
         let exchanges = 0;
-        Database.craftInventoryItems = async () => { exchanges++; throw Error('craft_skill_or_mp_changed'); };
+        Database.craftInventoryItems = async () => { exchanges++; throw Error('craft_skill_changed'); };
         const refusedBefore = Events.rejections()['wealth:craft_refused'] || 0;
         const act = await Hot.review(body, { network: { activity: leaf }, statsPacket: {} });
         assert.deepEqual(act, { attempted: true, crafted: false });

@@ -1,4 +1,5 @@
 'use strict';
+process.env.BOT_GLOBAL_MARKET = 'false'; // Conditional buy ads keep their money in the wallet.
 const assert = require('node:assert/strict'), fs = require('node:fs');
 require('./helpers/databaseIsolation');
 const fixture = require('./helpers/isolatedSocialDatabase')('buy-ad-reconcile');

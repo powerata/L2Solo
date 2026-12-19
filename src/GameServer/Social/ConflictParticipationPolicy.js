@@ -4,7 +4,8 @@ const clamp = (n, low = 0, high = 1) => Math.max(low, Math.min(high, n));
 function reaction(state, principal, opponent, memory, personaFor, rng, now) {
     const towardPrincipal = memory.assess({ id: state.characterId }, { id: principal.characterId }, {}, now);
     const towardOpponent = memory.assess({ id: state.characterId }, { id: opponent.characterId }, {}, now);
-    if (!towardPrincipal.ready || !towardOpponent.ready || state.canParticipate === false) return 'stand_aside';
+    if (!towardPrincipal.ready || !towardOpponent.ready || towardOpponent.clanSocial?.sameAlliance
+        || state.canParticipate === false) return 'stand_aside';
     const t = personaFor(state)?.traits || {};
     const trait = key => clamp(Number(t[key] ?? 0.5));
     const feeling = relation => relation.effective || relation.personal;

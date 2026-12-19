@@ -201,7 +201,7 @@ class ColdSimulationCoordinator {
             contestContextAllowed: (state, event) => {
                 const physical = SpotService.findCurrentSpot(state.loc);
                 const spot = SpotProfiles.findById(event.spotId);
-                return physical?.id === event.spotId && (['revenge', 'clan_war'].includes(event.action) || !!spot?.npcEntries?.some(row => Number(row.selfId) === event.npcId));
+                return physical?.id === event.spotId && (['revenge', 'clan_war', 'territory'].includes(event.action) || !!spot?.npcEntries?.some(row => Number(row.selfId) === event.npcId));
             },
             participantAllowed: id => !this.fencedBots.has(Number(id)),
             releaseForecasts: events => this.post('competition_release', { events: events.map(e => ({ at: e.at, action: e.action,

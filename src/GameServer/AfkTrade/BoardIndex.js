@@ -126,7 +126,8 @@ function offerFields(line, town = null) {
         sourceId: line.ownerId,
         sellerKind: line.botOwned ? 'bot' : 'player',
         playerPriority: !line.botOwned,
-        town: line.town || town,
+        town: line.exchange && town ? town : line.town || town,
+        ...(line.exchange ? { exchange: true, originTown: line.town } : {}),
         recordKind: line.kind, conditional: line.custodyPolicy === 1, backed: line.custodyPolicy !== 1,
         recordId: line.recordId,
         expectedRevision: line.revision,
@@ -147,7 +148,8 @@ function nextSerial() {
 class BoardIndex {
     // groupOf(selfId): the group of an item whose open sell lines are counted
     // (the market counters, MarketCounters.counterOf); none by default.
-    constructor({ groupOf = null } = {}) {
+    constructor({ groupOf = null, exchange = false } = {}) {
+        this.exchange = exchange;
         // itemId -> changes of its lines; a reader that looked at an item
         // knows whether that item's lines changed since (itemRevision).
         this.serial = nextSerial();
@@ -163,6 +165,7 @@ class BoardIndex {
         // reserved shop demand behind an arbitrarily long higher-price head.
         this.backedBuys = new Map();
         this.buyInterest = new BuyInterestIndex();
+        this.exchangeInterest = exchange ? new BuyInterestIndex() : null;
         // side -> town (null for unplaced, '*' for all) -> sorted item ids.
         // Updated with line-list creation/removal; about 8 B per indexed id.
         this.townItems = new Map([[SELL, new Map()], [BUY, new Map()]]);
@@ -187,6 +190,7 @@ class BoardIndex {
         this.sides.forEach((items) => items.clear());
         this.backedBuys.clear();
         this.buyInterest.clear();
+        this.exchangeInterest?.clear();
         this.townItems.forEach((towns) => towns.clear());
         this.records.clear();
         this.owners.clear();
@@ -332,6 +336,7 @@ class BoardIndex {
             const line = {
                 recordId: id,
                 revision: record.revision ?? null, custodyPolicy: Number(record.custodyPolicy || 0),
+                ...(this.exchange && record.custodyPolicy !== 1 ? { exchange: true } : {}),
                 lineId: Number(source.lineId),
                 kind: String(record.kind || 'shop'),
                 storeType,
@@ -348,7 +353,7 @@ class BoardIndex {
             };
             let item = items.get(line.selfId);
             if (!item) {
-                item = { all: [], towns: new Map() };
+                item = { all: [], towns: new Map(), backedCount: 0 };
                 items.set(line.selfId, item);
                 this.townItem(storeType, '*', line.selfId, true);
             }
@@ -359,6 +364,7 @@ class BoardIndex {
                 this.townItem(storeType, line.town, line.selfId, true);
             }
             insert(item.all, line);
+            if (line.exchange) item.backedCount++;
             insert(town, line);
             if (storeType === BUY && line.custodyPolicy !== 1) {
                 let backed = this.backedBuys.get(line.selfId);
@@ -367,6 +373,7 @@ class BoardIndex {
             }
             indexed.push(line);
             this.buyInterest.change(line, 1);
+            if (line.exchange && storeType === BUY) this.exchangeInterest.change({ ...line, town: '*' }, 1);
             this.fingerprintLine(line, 1);
             this.countGroup(line, 1);
             this.countPricedOwner(line, 1);
@@ -390,6 +397,7 @@ class BoardIndex {
         if (owned && !owned.size) this.owners.delete(indexed[0].ownerId);
         for (const line of indexed) {
             this.buyInterest.change(line, -1);
+            if (line.exchange && line.storeType === BUY) this.exchangeInterest.change({ ...line, town: '*' }, -1);
             if (line.storeType === BUY && line.custodyPolicy !== 1) {
                 const backed = this.backedBuys.get(line.selfId);
                 if (backed) {
@@ -404,6 +412,7 @@ class BoardIndex {
             const item = items.get(line.selfId);
             if (!item) continue;
             removeFrom(item.all, line);
+            if (line.exchange) item.backedCount--;
             const town = item.towns.get(line.town);
             if (town) {
                 removeFrom(town, line);
@@ -427,6 +436,11 @@ class BoardIndex {
         const item = this.sides.get(Number(storeType))?.get(Number(selfId));
         if (!item) return EMPTY;
         if (!town) return item.all;
+        // A city can fill backed orders from the entire book. Old meeting
+        // advertisements keep their physical town. Page cursors still use
+        // the original place of publication for the player's city filter.
+        if (this.exchange) return item.all.length === item.backedCount ? item.all
+            : item.all.filter(line => line.exchange || !line.town || line.town === town);
         const own = item.towns.get(town) || EMPTY;
         const unplaced = item.towns.get(null);
         if (!unplaced?.length) return own;
@@ -441,6 +455,10 @@ class BoardIndex {
         const item = this.sides.get(Number(storeType))?.get(Number(selfId));
         if (!item) return;
         if (!town) { yield* item.all; return; }
+        if (this.exchange) {
+            for (const line of item.all) if (line.exchange || !line.town || line.town === town) yield line;
+            return;
+        }
         const left = item.towns.get(town) || EMPTY, right = item.towns.get(null) || EMPTY;
         let a = 0, b = 0;
         while (a < left.length || b < right.length) {
@@ -526,6 +544,8 @@ class BoardIndex {
     }
 
     demandSnapshot(selfId, town, excludeOwner = 0) {
+        if (this.exchangeInterest && this.backedBuys.has(Number(selfId)))
+            return this.exchangeInterest.snapshot(selfId, '*', excludeOwner);
         return this.buyInterest.snapshot(selfId, town, excludeOwner);
     }
 
@@ -538,6 +558,21 @@ class BoardIndex {
     heads(selfId, storeType, { towns = null, excludeOwner = 0, accept = null, maxInspected = Infinity } = {}) {
         const item = this.sides.get(Number(storeType))?.get(Number(selfId));
         if (!item) return [];
+        if (this.exchange && towns?.length) {
+            let inspected = 0;
+            const result = [], seen = new Set();
+            for (const line of item.all) {
+                if (!line.exchange && line.town && !towns.includes(line.town)) continue;
+                const key = line.exchange ? '*' : line.town;
+                if (seen.has(key) || excludeOwner && line.ownerId === Number(excludeOwner)) continue;
+                if (inspected++ >= maxInspected) break;
+                if (accept && !accept(line)) continue;
+                result.push(line);
+                seen.add(key);
+                if (seen.has('*') && item.all.length === item.backedCount) break;
+            }
+            return result;
+        }
         const keys = towns ? [...new Set([...towns, null])] : [...item.towns.keys()];
         const heads = [];
         let inspected = 0;

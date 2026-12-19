@@ -1,3 +1,5 @@
+const ClanGear = require('../Items/ClanGear');
+
 function materialPlan(backpack, materials) {
     const remaining = new Map();
     materials.forEach(({ selfId, amount }) => {
@@ -8,7 +10,7 @@ function materialPlan(backpack, materials) {
     for (const [selfId, required] of remaining) {
         let left = required;
         const items = backpack.fetchItems()
-            .filter((item) => Number(item.fetchSelfId()) === selfId && !item.fetchEquipped?.());
+            .filter((item) => Number(item.fetchSelfId()) === selfId && !item.fetchEquipped?.() && !ClanGear.isLoan(item));
         for (const item of items) {
             const used = Math.min(left, Number(item.fetchAmount()) || 0);
             if (used > 0) plan.push({ item, amount: used });

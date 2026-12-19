@@ -1,4 +1,5 @@
 const ItemTemplateIndex = require('../../Item/ItemTemplateIndex');
+const ClanGear = require('../../Items/ClanGear');
 const Database = invoke('Database');
 const DataCache = invoke('GameServer/DataCache');
 const EnchantScrolls = invoke('GameServer/Items/C4EnchantScrolls');
@@ -32,6 +33,7 @@ function serializeDeposit(characterId, work) {
 function itemData(item) {
     return {
         id: Number(item.fetchId?.() || item.id),
+        clanOwnerId: ClanGear.owner(item),
         selfId: Number(item.fetchSelfId?.() || item.selfId),
         name: item.fetchName?.() || item.name || '',
         amount: Number(item.fetchAmount?.() || item.amount || 0),
@@ -275,7 +277,7 @@ function candidateActorItems(actor, state = null, npcSale = null) {
         const result = [];
         for (const source of sources) {
             const item = itemData(source), id = item.selfId;
-            if (item.equipped || !(wanted.get(id) > 0)) continue;
+            if (item.equipped || item.clanOwnerId || !(wanted.get(id) > 0)) continue;
             const sold = Math.min(item.amount, Number(selling.get(id) || 0));
             selling.set(id, Number(selling.get(id) || 0) - sold);
             const storable = Math.min(Number(wanted.get(id)), Math.max(0, item.amount - sold));
@@ -385,7 +387,7 @@ async function releaseActorAtWarehouse(actor, state, session, target) {
             const moved = await Database.transferWarehouseToInventory(id, item, { validate });
             const held = actor.backpack.fetchItemRaw(moved.inventoryId);
             if (held) held.setAmount(moved.inventoryAmount);
-            else actor.backpack.insertItem(moved.inventoryId, row.selfId, { amount: moved.inventoryAmount,
+            else actor.backpack.insertItem(moved.inventoryId, row.selfId, { amount: moved.inventoryAmount, clanOwnerId: moved.clanOwnerId || 0,
                 enchant: moved.enchant, petData: moved.petData, equipped: false, slot: 0 });
             row.amount -= item.amount; left -= item.amount;
             released.push({ selfId: row.selfId, amount: item.amount, reason: request.reason });
@@ -411,7 +413,7 @@ async function depositColdUnlocked(state, candidates, validate = null) {
             let remaining = amount;
             const excess = overflowCandidate(candidate, Number(candidate.amount || 0) - amount);
             const sources = rows
-                .filter((row) => Number(row.selfId) === Number(candidate.selfId) && !row.equipped)
+                .filter((row) => Number(row.selfId) === Number(candidate.selfId) && !row.equipped && !row.clanOwnerId)
                 .sort((left, right) => Number(right.enchant || 0) - Number(left.enchant || 0) || Number(left.id) - Number(right.id));
             // Do not change the cold summary when the physical row changed under us.
             if (sources.reduce((sum, source) => sum + Number(source.amount || 0), 0) < Number(candidate.amount || 0)) continue;

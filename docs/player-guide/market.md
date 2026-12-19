@@ -3,6 +3,7 @@
 [Player Guide](README.md) · [Clans and shared goals](clans.md)
 
 - [Find goods, buyers, and crafters](#find-goods-buyers-and-crafters)
+- [Place or cancel a global order](#place-or-cancel-a-global-order)
 - [Complete a market meeting](#complete-a-market-meeting)
 - [Trade directly or make an offer](#trade-directly-or-make-an-offer)
 - [Send a companion to buy supplies](#send-a-companion-to-buy-supplies)
@@ -12,15 +13,32 @@
 
 ## Find goods, buyers, and crafters
 
-Press **Alt+B** in game to open the **Market Board**. Pick **Buy items** for things sellers have, **Sell items** for things buyers want, or **Craft** for workshop offers. Search by item name, then select the item to compare prices and quantities. Search **All towns** if your current town has no offer.
+Press **Alt+B** and choose **Market Board**. Pick **Buy items** for things sellers have, **Sell items** for things buyers want, or **Craft** for workshop offers. Search by item name, then select the item to compare prices and quantities. Search **All towns** if your current town has no offer.
 
-Use **Location** to mark the seller, buyer, crafter, or meeting point on your radar. For a private shop, go to the marked shop and open its store. For an advertisement that asks you to contact the merchant, use a whisper.
+In any town, select a **Global market** offer, choose a quantity and confirm the total. You can fill part of an order. The board settles the deal immediately, even when the owner is offline. The town shown is where the owner listed the order. AFK shops share their stock with the board.
+
+Use **Location** for workshops, live private stores and meeting points. Visit those merchants in person.
 
 Bot stock and prices change as characters shop, craft, and sell their loot. If an offer disappears, run the search again. You can also use `.items Item Name` to look up the monsters that drop or can be Spoiled for an item. For example, try `.items Blue Wolf Breastplate` if you want to look for a hunting source as well as check the market.
 
+## Place or cancel a global order
+
+1. In town, open **Alt+B → Market Board → My orders**.
+2. Choose **Sell from bag** and select an item, or **Place buy order** and search by name. Buy orders request unenchanted items.
+3. Enter the quantity and unit price. Check the total and confirm. A sale reserves the items. A buy order reserves the full amount of Adena.
+4. To withdraw an open order, choose **Review order → Cancel order**. You recover the unsold items or unused Adena.
+
+The seller pays a fee on each completed trade. The default is 5%, rounded down to whole Adena. Selling three items for 101 Adena each pays the seller 288 Adena. Posting and cancelling are free. To buy immediately, select an existing offer. Placing an order leaves it open until someone fills it or you cancel it.
+
+In the default economy, hunters and spoilers supply gear, recipes and parts. Dwarves learn recipes and use crystals and ore to make graded shots. The new A and S scrolls use the 60% or 70% recipes. Regular monsters, Spoil and raid bosses provide scrolls. A missing listing can mean nobody has made or found that item yet.
+
+Bots keep the recipe scrolls they or their clan need and list spare copies even when there is no buy order. For C-grade crystals, bots compare market offers with the cost of buying two D-grade swords in Giran, combining them at Pushkin and crystallizing the new dual swords. Crystallize level 2 lets a dwarf keep the full yield. The Giran station takes 15% rounded up. Bots must be able to pay for both swords up front.
+
+Crafters collect one copy of each of the 29 material recipes and 15 graded shot recipes, even before anyone orders the product. For recipes they can learn now, they hunt suitable monsters or spend up to 10% of their free Adena per scroll, capped at its estimated starting price. For a higher skill level they only buy bargains costing at most 25% of that estimate and 1% of their free Adena. They keep the scroll until they can learn it.
+
 ## Complete a market meeting
 
-Some offers come from a bot that needs to travel to town.
+In a world using local trade, or for an older offer under **Meetings**, the bot may need to travel to town.
 
 1. Select the offer and go to its marked meeting point. Use **Try again** when you are there.
 2. Set the quantity and check the total Adena. Choose **Agree and wait** to reserve the goods and payment.
@@ -40,7 +58,7 @@ Wait for the bot to confirm that it can get the item. It needs a shop with suffi
 
 ## Commission a craft
 
-Use **Craft** on the Market Board to find a recipe on offer. Go to the crafter, then review the required materials, fee, and success chance before confirming. Bring the materials and Adena yourself. A failed craft can consume both and produce no item. Dwarves can offer gear, components, and shots according to their skills and recipes.
+Use **Craft** on the Market Board to find a recipe on offer. Go to the crafter, then review the required materials, fee, and success chance before confirming. Bring the materials and Adena yourself. All recipes work at zero MP, including workshop orders. A failed craft can consume materials and Adena and produce no item. Dwarves can offer gear, components, and shots according to their skills and recipes.
 
 ## Buy buffs in town
 

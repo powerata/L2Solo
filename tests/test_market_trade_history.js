@@ -57,6 +57,7 @@ function clean() {
     const overview = await Database.fetchMarketTradeOverview({ timestamp });
     assert.strictEqual(Database.stats().historyPath, historyPath);
     const workerOverview = await MarketTradeOverviewReader.read(historyPath, { timestamp });
+    await MarketTradeOverviewReader.close();
     assert.deepStrictEqual(workerOverview, overview, 'read-only worker must return the same persistent market overview');
     assert.strictEqual(overview.scope, 'persistent_90d');
     assert.deepStrictEqual(overview.windows.day, {
@@ -127,6 +128,7 @@ function clean() {
     console.log('Persistent market trade history checks passed');
 })().catch(async (error) => {
     console.error(error);
+    await MarketTradeOverviewReader.close();
     try { await Database.close(); } catch (_) {}
     clean();
     process.exitCode = 1;

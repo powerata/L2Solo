@@ -191,8 +191,7 @@ for (const hp of [100, 20]) {
     assert.strictEqual(own.pvpDefense.action, 'flee');
 }
 
-// Only recorded aggressors count. Changing selection must not erase an
-// attack, and a weaker second attacker becomes the shared focus immediately.
+// Only recorded aggressors count. Hidden levels do not change shared focus.
 {
     const { own, bot, enemy } = setup();
     const companion = session(actor(nextId++, { hp: 50, classId: 0 }), {
@@ -210,12 +209,16 @@ for (const hp of [100, 20]) {
     enemy.target = bystander.id;
     tick(companion); tick(own);
     assert.strictEqual(companion.pvpDefense.action, 'fight', 'party loyalty overrides solo aversion');
+    assert.strictEqual(companion.currentTargetId, enemy.id);
+    assert.strictEqual(own.currentTargetId, enemy.id);
+    enemy.x = 1150;
+    tick(companion); tick(own);
     assert.strictEqual(companion.currentTargetId, weak.id);
     assert.strictEqual(own.currentTargetId, weak.id);
     assert.strictEqual(own.testCombatOptions.party, true, 'party leader uses the resolved group combat context');
     assert(!own.lastPvpDecision.targets.includes(bystander.id));
     assert.strictEqual(Threats.record(bot, companion.actor, now), false);
-    weak.dead = true; tick(companion);
+    weak.dead = true; enemy.x = 0; tick(companion);
     assert.strictEqual(companion.currentTargetId, enemy.id);
     bot.dead = true; Defense.clear(own, { dead: true }); tick(companion);
     assert.strictEqual(companion.currentTargetId, enemy.id, 'survivors retain the killing attacker');
@@ -236,7 +239,9 @@ function skill(id, type, target, effect, power = 100) {
     World.insertUser(healer);
     bot.hp = 25;
     Threats.record(bot, enemy, now); tick(healer);
-    assert.deepStrictEqual(casts.at(-1), { id: bot.id, selfId: 1011, ctrl: false });
+    const { raidHealRequestId, ...heal } = casts.at(-1);
+    assert.deepStrictEqual(heal, { id: bot.id, selfId: 1011, ctrl: false });
+    assert(invoke('GameServer/Bot/AI/RaidHealQueue').beginRequest(healer, raidHealRequestId, now));
     bot.hp = 100;
     const extra = actor(nextId++, { level: 60, flag: 1 });
     World.insertUser(session(extra, { aiActive: false }));
@@ -250,6 +255,190 @@ function skill(id, type, target, effect, power = 100) {
     healer.actor.skills = [skill(1097, Rules.EFFECT, 'enemy', 'weakness')];
     assert(Tactics.control(healer, healer.actor, { ...Threats.context(healer, now), threats: [{ actor: enemy }] }, enemy, generics, now));
     assert.strictEqual(casts.at(-1).id, enemy.id, 'soft debuffs can weaken the primary target');
+}
+
+// Changing assist during async lookup, during the native cast, or at the
+// end of a fight must not cancel a heal. A second healer sees both stages.
+{
+    const { own, bot, enemy } = setup({ hp: 25 });
+    const heal = skill(1011, Rules.HEAL, 'friendly', 'heal');
+    const queue = invoke('GameServer/Bot/AI/RaidHealQueue');
+    const healers = [16, 30].map(classId => session(actor(nextId++, { classId, skills: [heal] }),
+        { partyCompanion: true, followPlayerSession: own }));
+    const [first, second] = healers;
+    for (const healer of healers) World.insertUser(healer);
+    Threats.record(bot, enemy, now);
+    const start = casts.length;
+    tick(first);
+    const request = casts.at(-1).raidHealRequestId;
+    const closer = actor(nextId++, { flag: 1 });
+    World.insertUser(session(closer, { aiActive: false }));
+    enemy.x = 1150;
+    Threats.record(bot, closer, now);
+    tick(first); tick(second);
+    assert.strictEqual(casts.length, start + 1);
+    assert(queue.beginRequest(first, request, now), 'changing focus did not discard the request');
+    first.actor.casts = true;
+    const cast = { skill: heal, target: bot, landsAt: now + 2000 };
+    first.actor.attack = { activeCast: cast, abortCast() { delete this.activeCast; } };
+    now += 350;
+    tick(first); tick(second);
+    assert.strictEqual(first.lastPvpDecision.threatId, closer.id);
+    assert.strictEqual(first.actor.attack.activeCast, cast);
+    assert.strictEqual(casts.length, start + 1, 'accepted cast replaces the request reservation');
+    enemy.flag = closer.flag = 0;
+    tick(first);
+    assert.strictEqual(first.actor.attack.activeCast, cast, 'end of PvP preserves friendly cast');
+    first.actor.casts = false;
+    delete first.actor.attack.activeCast;
+    assert.deepStrictEqual(queue.incoming(healers, bot, now), [], 'interrupted heals release immediately');
+}
+
+// Being in weapon range and being able to cast from here are separate
+// questions. A rooted melee fighter can still use its ranged attack.
+{
+    const profile = invoke('GameServer/Bot/Population/ColdCombatProfile');
+    for (const [classId, weapon, ranged] of [
+        [2, 'Weapon.Dual', [6]], [48, 'Weapon.DualFist', [54]],
+        [5, 'Weapon.Sword', [70]], [34, 'Weapon.Dual', [70, 105]]
+    ]) {
+        const { own, bot, enemy } = setup({ classId, level: 56, mp: 1000, charges: 5 });
+        bot.fetchMaxMp = () => 1000;
+        bot.skillset = new (invoke('GameServer/Actor/Skillset'))();
+        bot.skillset.populateSnapshot(profile.skillRecordsFromTree(classId, 56));
+        bot.backpack.fetchTotalWeaponKind = () => weapon;
+        bot.effects.root = { key: 'root', type: 'debuff' };
+        const sent = [];
+        const dispatch = () => BotAI.executePvPCombat(own, bot, enemy, {
+            skillExec: (_s, _b, data) => sent.push(data.selfId), attackExec: () => sent.push('attack')
+        }, { tacticalControl: true, party: true, avoidAreaDamage: true });
+        enemy.x = 350;
+        dispatch();
+        assert(ranged.includes(sent[0]), `class ${classId} chose ${sent[0]} outside melee range`);
+        enemy.x = 950;
+        dispatch();
+        assert.strictEqual(sent.length, 1, 'no unreachable swing or spell while rooted');
+        enemy.x = 25;
+        dispatch();
+        assert(bot.skillset.fetchSkill(sent[1])?.fetchDistance() <= 50, 'keep melee priority up close');
+        delete bot.effects.root;
+        enemy.x = 950;
+        dispatch();
+        assert.strictEqual(sent.length, 3, 'a mobile fighter can approach');
+    }
+}
+
+{
+    const { own, bot, enemy } = setup();
+    const bishop = session(actor(nextId++, { classId: 16, level: 56, party: { partyId: 1 },
+        skills: [skill(1177, Rules.DAMAGE, 'enemy', 'damage')] }), { partyCompanion: true, followPlayerSession: own });
+    World.insertUser(bishop);
+    Threats.record(bot, enemy, now);
+    const sent = [];
+    const act = () => Defense.tick(bishop, bishop.actor, {
+        skillExec: (_s, _b, data) => sent.push(data.selfId), attackExec: () => sent.push('attack')
+    }, BotAI, { now, rng: () => 0.99 });
+    act();
+    assert.strictEqual(bishop.lastCombatDecision.action, 'hold_support_line');
+    bot.dead = true;
+    act();
+    assert.deepStrictEqual(sent, [1177], 'the only survivor may use solo attacks');
+    assert(bishop.lastCombatDecision.reasons.includes('class_mode:solo_pvp'));
+    bishop.actor.hits = true;
+    bot.dead = false;
+    act();
+    assert.strictEqual(sent.length, 1, 'stop attacking when the leader returns');
+    assert(!bishop.actor.hits, 'stop an already repeating weapon swing too');
+    assert.strictEqual(bishop.lastCombatDecision.action, 'hold_support_line');
+}
+
+// Exercise the real skill tree in both orders, with the usual 600-unit limit.
+{
+    const Profiles = invoke('GameServer/Bot/Population/ColdCombatProfile');
+    const Policy = invoke('GameServer/Bot/AI/BotPvpPolicy');
+    for (const reverse of [false, true]) {
+        const { own, bot, enemy } = setup({ classId: 17, level: 56, mp: 1000 });
+        bot.fetchMaxMp = () => 1000;
+        bot.skillset = new (invoke('GameServer/Actor/Skillset'))();
+        const records = Profiles.skillRecordsFromTree(17, 56);
+        bot.skillset.populateSnapshot(reverse ? records.reverse() : records);
+        assert(!Policy.kit(bot).controls.some(row => [1164, 1168].includes(row.skill.fetchSelfId())));
+        Object.assign(enemy, { classId: 20, x: 650, moving: true, target: bot.id });
+        const ctx = { owner: own, members: [own], threats: [{ actor: enemy }] };
+        const control = () => Tactics.control(own, bot, ctx, enemy, generics, now);
+        assert(!control(), 'no chase to apply a root');
+        enemy.x = 600;
+        enemy.effects.lionheart = { key: 'lionheart', level: 3, type: 'buff' };
+        assert(!control(), 'skip root into Lionheart III and never sleep focus');
+        enemy.effects = {};
+        enemy.moving = false;
+        assert(!control(), 'no root on stationary melee');
+        enemy.moving = true;
+        assert(control());
+        assert.strictEqual(casts.at(-1).selfId, 1201);
+        assert(!control(), 'no repeated root each tick');
+        const archer = session(actor(nextId++, { classId: 9, skills: [skill(101, Rules.DAMAGE_EFFECT, 'enemy', 'stun')] }));
+        ctx.members.push(archer);
+        const stun = time => Tactics.control(archer, archer.actor, ctx, enemy, generics, time);
+        assert(!stun(now), 'do not double up Stun Shot and pending Dryad Root');
+        enemy.effects.resist_shock = { key: 'resist_shock', type: 'buff', level: 4 };
+        enemy.target = archer.actor.id;
+        assert(!stun(now + 300), 'skip a routine stun into high Resist Shock');
+        enemy.casts = true;
+        assert(stun(now + 301), 'an important interrupt can outweigh partial resistance');
+        assert.strictEqual(casts.at(-1).selfId, 101);
+    }
+}
+
+{
+    const { own, bot, enemy } = setup({ classId: 13, skills: [
+        skill(1069, Rules.EFFECT, 'enemy', 'sleep'), skill(1064, Rules.EFFECT, 'enemy', 'silence')
+    ] });
+    const extra = actor(nextId++, { classId: 16, casts: true });
+    const ctx = { owner: own, members: [own], threats: [{ actor: enemy }, { actor: extra }] };
+    assert(Tactics.control(own, bot, ctx, enemy, generics, now));
+    assert.deepStrictEqual(casts.at(-1), { id: extra.id, selfId: 1064, ctrl: true });
+    extra.casts = false;
+    bot.skills = [skill(1069, Rules.EFFECT, 'enemy', 'sleep')];
+    assert(Tactics.control(own, bot, ctx, enemy, generics, now));
+    assert(Threats.protectedTarget(own, extra, now));
+    bot.casts = true;
+    bot.attack = { activeCast: { skill: bot.skills[0], target: extra } };
+    assert(Threats.protectedTarget(own, extra, now + 900), 'cast protects beyond lookup');
+    bot.casts = false;
+    delete bot.attack.activeCast;
+    assert(!Threats.protectedTarget(own, extra, now + 901), 'resist does not reserve the target for eight seconds');
+    assert(!Tactics.control(own, bot, ctx, enemy, generics, now + 901), 'caster still backs off');
+}
+
+{
+    const Retreat = invoke('GameServer/Bot/AI/BotRetreatPlanner');
+    const saved = Retreat.retreat;
+    Retreat.retreat = () => {};
+    try {
+        for (const count of [2, 8]) {
+            const { own, bot, enemy } = setup({ classId: 9 });
+            own.coldLifeState = { party: { partyId: 'auto', leaderId: bot.id } };
+            const peer = session(actor(nextId++, { classId: 17 }), { coldLifeState: own.coldLifeState });
+            World.insertUser(peer);
+            World.refreshPartyMemberships([own, peer]);
+            const enemies = [enemy];
+            while (enemies.length < count) {
+                const other = actor(nextId++, { flag: 1 });
+                World.insertUser(session(other, { aiActive: false }));
+                enemies.push(other);
+            }
+            own.pvpAggressors = new Map(enemies.map(e => [e.id, { at: now, victimId: bot.id }]));
+            tick(own);
+            if (count === 2) {
+                assert.strictEqual(own.pvpDefense.action, 'fight');
+                peer.actor.dead = true;
+                tick(own);
+                assert.deepStrictEqual(own.pvpDefense.reasons, ['party_losses']);
+            } else assert.deepStrictEqual(own.pvpDefense.reasons, ['outnumbered']);
+            assert.strictEqual(own.pvpDefense.action, 'flee');
+        }
+    } finally { Retreat.retreat = saved; }
 }
 
 // PvP consumes successive owned potions, including quick healing under HoT;

@@ -9,8 +9,16 @@ const SkillRules = invoke('GameServer/Skills/C4SkillRules');
 const Intent = invoke('GameServer/Bot/AI/BotSkillIntent');
 const PartyHeal = invoke('GameServer/Bot/AI/PartyHealPolicy');
 const RaidHealQueue = invoke('GameServer/Bot/AI/RaidHealQueue');
+const Policy = require('./BotPvpPolicy');
+const { hasRequiredSkillItems } = require('../../Skills/SkillItemRequirements');
 
 const ratio = actor => Number(actor.fetchHp?.() || 0) / Math.max(1, Number(actor.fetchMaxHp?.() || 1));
+
+function healing(session, now) {
+    const actor = session.actor;
+    return !!RaidHealQueue.pending(session, now) ||
+        (actor?.state?.fetchCasts?.() && Capabilities.isHealSkill(actor.attack?.activeCast?.skill));
+}
 
 function stop(session, actor) {
     RaidHealQueue.cancelRequest(session);
@@ -74,11 +82,15 @@ function alliedForHeal(provider, target) {
 
 function support(session, bot, context, Generics, now) {
     if (bot.state?.fetchCasts?.()) return false;
-    if (context.raid && RaidHealQueue.pending(session, now)) return true;
+    const pvp = context.threats.length > 0;
+    const coordinated = context.raid || pvp;
+    if (coordinated && RaidHealQueue.pending(session, now)) return true;
+    const kit = pvp ? Policy.kit(bot) : null;
+    const canHealOthers = !pvp || Roles.isPartyCasterSupport(bot);
     const wounded = context.raid ? RaidHealQueue.targets(context.members, context.raidTank) : context.members.map(member => member.actor)
-        .filter(actor => Intent.alive(actor) && ratio(actor) < PartyHeal.HEAL_BELOW)
+        .filter(actor => (canHealOthers || actor === bot) && Intent.alive(actor) && ratio(actor) < PartyHeal.HEAL_BELOW)
         .sort((a, b) => ratio(a) - ratio(b));
-    const available = wounded.length ? Capabilities.healSkills(bot).filter(skill => usable(bot, skill)) : [];
+    const available = wounded.length ? (kit?.heals || Capabilities.healSkills(bot)).filter(skill => usable(bot, skill)) : [];
     const nativeParty = !!session.hotBackgroundPartyId || session.partyCompanion === true
         || context.members.some(member => member.followPlayerSession === session);
     const castMembers = context.castMembers || context.members;
@@ -93,7 +105,8 @@ function support(session, bot, context, Generics, now) {
             const kind = skill.fetchTargetKind();
             if (kind === 'friendly') {
                 if (!Intent.inRange(bot, target, skill)) return [];
-                canReachFriendly ??= !context.raid || !invoke('GameServer/Automation').needsGeodataApproach(session, bot, target);
+                canReachFriendly ??= context.raid ? !invoke('GameServer/Automation').needsGeodataApproach(session, bot, target)
+                    : !pvp || bot === target || Threats.visible(bot, target);
                 return canReachFriendly ? [target] : [];
             }
             if (kind === 'party' && !nativeParty) return [];
@@ -101,16 +114,16 @@ function support(session, bot, context, Generics, now) {
             return wounded.filter(actor => Threats.distance(bot, actor) <= radius
                 && (kind !== 'ally' || alliedForHeal(bot, actor)));
         };
-        const incoming = context.raid ? RaidHealQueue.incoming(castMembers, target, now) : [];
+        const incoming = coordinated ? RaidHealQueue.incoming(castMembers, target, now) : [];
         const chosen = available
             .filter(skill => !skill.fetchSemantic?.()?.hot || (rescue && RaidHealQueue.direct(skill))
                 || !Intent.equivalentActive(target, skill, { emergency }))
             .map(skill => ({
                 skill, recipients: recipientsFor(skill),
-                castMs: context.raid ? RaidHealQueue.castMs(bot, skill) : Number(skill.fetchHitTime?.() || 0)
+                castMs: coordinated ? RaidHealQueue.castMs(bot, skill) : Number(skill.fetchHitTime?.() || 0)
             }))
             .filter(({ skill, recipients, castMs }) => recipients.includes(target)
-                && (!context.raid || RaidHealQueue.mayQueue(incoming, rescue, skill, now + castMs)
+                && (!coordinated || RaidHealQueue.mayQueue(incoming, rescue, skill, now + castMs)
                     && !invoke('GameServer/Bot/AI/BotActionFeedback').blocked(bot, target, skill)))
             .map(action => {
                 const { skill, recipients, castMs } = action;
@@ -125,7 +138,7 @@ function support(session, bot, context, Generics, now) {
             })
             .sort((a, b) => (rescue ? Number(RaidHealQueue.direct(b.skill)) - Number(RaidHealQueue.direct(a.skill))
                 || a.castMs - b.castMs : 0) || b.score - a.score)[0];
-        if (context.raid) {
+        if (coordinated) {
             if (!chosen) continue;
             // Reevaluate after the native stand-up animation. A seated healer
             // cannot promise an impact while a standing healer is ready to cast.
@@ -146,7 +159,7 @@ function support(session, bot, context, Generics, now) {
             return true;
         }
     }
-    if (!context.raid) {
+    if (!context.raid && (!kit || kit.recharge)) {
         const recharge = Capabilities.manaRechargeSkill(bot);
         const drained = recharge && context.members.map(member => member.actor).filter(actor =>
             actor !== bot && Intent.alive(actor) && Roles.shouldRestForMana(actor) &&
@@ -155,44 +168,72 @@ function support(session, bot, context, Generics, now) {
         if (drained && (bot.fetchMp() - Number(recharge.fetchConsumedMp?.() || 0)) / Math.max(1, bot.fetchMaxMp()) > 0.35 &&
             cast(session, bot, drained, recharge, Generics, 'party_mana')) return true;
     }
-    const self = ClassTactics.selfAction(bot, { role: Roles.inferRole(bot), activeMobs: context.threats.length });
+    if (pvp && !context.focus) return false;
+    const self = ClassTactics.selfAction(bot, { role: Roles.inferRole(bot), activeMobs: context.threats.length, target: context.focus });
     return !!self && cast(session, bot, bot, self.skill, Generics, self.reason);
 }
 
-function control(session, bot, context, primary, Generics, now, fleeing = false) {
-    if (bot.state?.fetchCasts?.() || !Restrictions.canCast(bot)) return false;
-    const owner = invoke('GameServer/Bot/AI/ClanCommandParty').commanderFor(context.owner);
-    const claims = owner.pvpControlClaims || (owner.pvpControlClaims = new Map());
-    for (const [key, expiry] of claims) if (expiry <= now) claims.delete(key);
-    const skills = (bot.skillset?.fetchSkills?.() || bot.skillset?.skills || []).filter(skill => {
-        const semantic = skill.fetchSemantic?.() || {};
-        return (skill.fetchSkillType?.() === SkillRules.EFFECT && semantic.effectType === 'debuff'
-            || [SkillRules.CANCEL,SkillRules.BANE].includes(skill.fetchSkillType?.())) && skill.fetchTargetKind?.() === 'enemy' &&
-            !semantic.notUsedInC4 && !semantic.undeadOnly &&
-            !['aura', 'area', 'front_area'].includes(semantic.sourceTarget) && usable(bot, skill);
-    });
-    // Control off-target aggressors before weakening the shared focus target.
-    const others = context.threats.map(entry => entry.actor).filter(actor => actor !== primary);
-    const targets = fleeing ? [primary, ...others] : [...others, primary];
-    for (const target of targets) {
-        if (Effects.impairments(target).disabled) continue;
-        for (const skill of skills) {
-            const semantic = skill.fetchSemantic();
-            const effect = String(semantic.effect || '').toLowerCase();
-            if (!Intent.debuffUseful(bot,target,skill,{primary:target===primary,fleeing})) continue;
-            if (fleeing && !/sleep|fear|root|stun|slow/.test(effect)) continue;
-            if (!effect && ![SkillRules.CANCEL,SkillRules.BANE].includes(skill.fetchSkillType?.())) continue;
-            if (Threats.distance(bot, target) > Math.max(0, Number(skill.fetchDistance?.() || 0))) continue;
-            if (Effects.list(target).some(entry => entry.key === effect || Number(entry.id) === Number(skill.fetchSelfId()))) continue;
-            const key = `${target.fetchId()}:${effect || skill.fetchSelfId()}`;
-            if (claims.has(key)) continue;
-            if (cast(session, bot, target, skill, Generics, 'disable_aggressor', true)) {
-                claims.set(key, now + 8000);
-                return true;
-            }
-        }
-    }
-    return false;
+function compareControl(a, b) {
+    return b.weight - a.weight || a.range - b.range || a.skill.fetchSelfId() - b.skill.fetchSelfId()
+        || a.target.fetchId() - b.target.fetchId();
 }
 
-module.exports = { usable, support, control, stop, followSummon, alliedForHeal };
+const disables = ['stun', 'paralyze', 'sleep', 'fear', 'root'];
+
+function control(session, bot, context, primary, Generics, now, fleeing = false) {
+    if (bot.state?.fetchCasts?.() || !Restrictions.canCast(bot)) return false;
+    const skills = Policy.kit(bot).controls;
+    if (!skills.length) return false;
+    const owner = invoke('GameServer/Bot/AI/ClanCommandParty').commanderFor(context.owner);
+    const claims = owner.pvpControlClaims || (owner.pvpControlClaims = new Map());
+    const retries = session.pvpControlRetry || (session.pvpControlRetry = new Map());
+    for (const map of [claims, retries]) for (const [key, until] of map) if (until <= now) map.delete(key);
+    const role = Roles.inferRole(bot);
+    const members = context.members || [session];
+    let best;
+    for (const { actor: target } of context.threats) {
+        const range = Threats.distance(bot, target);
+        if (!skills.some(skill => skill.range >= range)) continue;
+        const effects = Effects.list(target);
+        if (Threats.protectedTarget(session, target, now, members, effects)
+            || effects.some(e => ['stun', 'paralyze'].includes(e.key) || ['stun', 'paralyze'].includes(e.category))) continue;
+        const resist = Policy.protection(effects);
+        const victimId = target.fetchDestId?.();
+        const victim = members.find(m => m.actor.fetchId() === victimId)?.actor;
+        const targetRole = Roles.inferRole(target);
+        const situation = {
+            primary: target === primary, fleeing, role,
+            rooted: effects.some(e => e.key === 'root' || e.category === 'root'),
+            victim: victim && (Policy.supportOnly(victim) ? 'support' : Roles.isRanged(victim) ? 'ranged' : 'front'),
+            melee: !Roles.isRanged(targetRole) && !Policy.supportOnly(target),
+            healer: targetRole === 'healer', caster: targetRole === 'mage' || Roles.isPartyCasterSupport(target),
+            moving: !!target.state?.fetchTowards?.(), casting: !!target.state?.fetchCasts?.()
+        };
+        const pendingDisable = disables.some(effect => claims.has(`${target.fetchId()}:${effect}`))
+            || members.some(m => Threats.castingControl(m, target, disables));
+        let visible;
+        for (const choice of skills) {
+            const { skill, effect } = choice;
+            if (range > choice.range || (pendingDisable && disables.includes(effect))) continue;
+            const weight = Policy.controlWeight(choice, situation, resist);
+            if (!weight || weight < (best?.weight || 0)) continue;
+            const key = `${target.fetchId()}:${effect}`;
+            if (claims.has(key) || retries.has(key) || members.some(m => Threats.castingControl(m, target, [effect]))) continue;
+            const candidate = { target, skill, key, weight, range };
+            if (best && compareControl(candidate, best) >= 0) continue;
+            if (!usable(bot, skill) || !hasRequiredSkillItems(bot, skill)) continue;
+            if (!Intent.debuffUseful(bot, target, skill, { primary: situation.primary, fleeing, effects })) continue;
+            if (effects.some(e => e.key === effect || Number(e.id) === Number(skill.fetchSelfId()))) continue;
+            visible ??= range === 0 || Threats.visible(bot, target);
+            if (visible) best = candidate;
+        }
+    }
+    if (!best || !cast(session, bot, best.target, best.skill, Generics, 'disable_aggressor', true)) return false;
+    // Cover only the async lookup. The accepted native cast and the landed
+    // effect protect the victim afterwards. A resist throttles this caster alone.
+    claims.set(best.key, now + 250);
+    retries.set(best.key, now + 8000);
+    return true;
+}
+
+module.exports = { usable, healing, support, control, stop, followSummon, alliedForHeal };

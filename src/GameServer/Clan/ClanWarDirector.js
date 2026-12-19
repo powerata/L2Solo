@@ -3,6 +3,8 @@ const { isDeepStrictEqual } = require('node:util');
 const Config = require('./ClanWarConfig');
 const Policy = require('./ClanWarPolicy');
 const Rules = require('./ClanWarRules');
+const { Territories } = require('./ClanTerritory');
+const Alliance = require('./BotAlliance');
 const Home = require('../Bot/Population/ClanWarHome');
 const clanOf = s => Number(s?.stats?.clanId ?? s?.clanId ?? 0);
 const partyOf = s => s?.party?.partyId || s?.partyId || null;
@@ -16,6 +18,7 @@ class ClanWarDirector {
         this.plans = new Map(); this.autonomous = new Set(); this.reviewedId = 0; this.reviewKey = null; this.reviewIds = []; this.running = null; this.active = false;
         this.assemblyQueue = new Map(); this.assemblyCursor = 0; this.assemblyCandidates = [];
         this.assemblyChecks = new Map(); this.assemblyMetrics = { checks: 0, attempts: 0 };
+        this.territory = new Territories(this);
     }
     index(state, id) {
         const prior = this.locations.get(id);
@@ -41,14 +44,15 @@ class ClanWarDirector {
             this.plans.set(r.clanId, { revision: r.revision, ...plan, ceasefires: Policy.ceasefires(saved, this.now()) });
         });
         this.active = true;
+        this.territory.start();
         this.unsubscribe = this.life.subscribePublications(packet => {
             if (!this.active) return;
-            if (packet.kind === 'reset') { this.states.clear(); this.bySpot.clear(); this.locations.clear(); return; }
+            if (packet.kind === 'reset') { this.states.clear(); this.bySpot.clear(); this.locations.clear(); this.territory.clear(); return; }
             const id = Number(packet.characterId); this.index(this.life.cachedState(id), id);
         }, { replay: true });
     }
     clearAssembly() { this.assemblyQueue.clear(); this.assemblyChecks.clear(); this.updateDemand([]); }
-    stop() { this.active = false; this.unsubscribe?.(); this.clearAssembly(); }
+    stop() { this.active = false; this.unsubscribe?.(); this.clearAssembly(); this.territory.stop(); }
     async save(clanId, state) {
         const previous = this.plans.get(clanId), { revision, ...json } = state;
         const result = await this.database.saveClanWarPlan(clanId, previous?.revision || 0, json);
@@ -147,6 +151,7 @@ class ClanWarDirector {
                 decision = { target, action: 'declare', reason: 'accept_war' }; break;
             }
         }
+        if (!decision) decision = Alliance.aidRequest(this, clan, plan, at, traits, members, responses);
         if (!decision && members.length >= Config.minMembers) for (const entry of relations) {
             const state = this.war.view.between(clan.id, entry.target.id);
             if (!Policy.canDeclare(plan, entry.target.id, at) || !entry.feeling.ready || state.outgoing || responses.get(entry.target.id) === 'withdraw'
@@ -167,11 +172,13 @@ class ClanWarDirector {
         if (decision?.target && this.active && this.canWork()) {
             const result = await this.war.transition(this.actor(clan), decision.target.id, decision.action, { autonomous: true,
                 expectedRevision: this.war.view.between(clan.id, decision.target.id).revision, reason: decision.reason,
+                requesterId: decision.requesterId,
                 // Resource admission happened before queuing. The writer is
                 // now busy with this command; only lifecycle/authority may revoke it.
-                admit: () => this.active && Config.enabled && this.canContinue() && this.autonomous.has(clan.id) });
+                admit: () => this.active && Config.enabled && this.canContinue() && this.autonomous.has(clan.id)
+                    && (!decision.valid || decision.valid()) });
             plan.lastDecision = { at, targetClanId: decision.target.id, action: decision.action, reason: decision.reason,
-                accepted: result.ok, code: result.code || null };
+                ...(decision.requesterId && { requesterId: decision.requesterId }), accepted: result.ok, code: result.code || null };
             if (result.ok && decision.action === 'withdraw') {
                 const incoming = this.war.view.all().find(r => r.fromClanId === decision.target.id && r.toClanId === clan.id);
                 plan.ceasefires[decision.target.id] = { until: at + Config.redeclareCooldownMs,
@@ -206,7 +213,9 @@ class ClanWarDirector {
             members = members.map((s, i) => ({ ...s, loc: { locX: actors[i].actor.fetchLocX(), locY: actors[i].actor.fetchLocY(), locZ: actors[i].actor.fetchLocZ() },
                 vitals: { ...s.vitals, hp: actors[i].actor.fetchHp() }, stats: { ...s.stats, clanId: this.war.clanId(actors[i].actor) } }));
         }
-        const ended = Policy.operationOutcome(op, members, this.war.view.between(op.clanId, op.enemyClanId), at);
+        const guard = Policy.guard(op);
+        const ended = Policy.operationOutcome(op, members, this.war.view.between(op.clanId, op.enemyClanId), at)
+            || (guard && !this.territory.authority(op.clanId, op.targetSpotId, at) ? 'spot_lost' : null);
         if (op.status === 'returning') {
             const homeLoc = Home.point(op);
             if (!homeLoc) return;
@@ -219,6 +228,7 @@ class ClanWarDirector {
             return;
         }
         if (ended) {
+            if (guard && ended === 'losses') this.territory.withdraw(op.clanId, at);
             await this.setOperation(party, { ...op, status: 'returning', outcome: ended, expiresAt: at + Config.operationMs });
             const plan = this.plans.get(op.clanId) || { revision: 0, intel: [] };
             await this.save(op.clanId, { ...plan, nextOperationAt: at + this.operationCooldown(plan, op.enemyClanId, at),
@@ -230,6 +240,12 @@ class ClanWarDirector {
             || !members.every(s => near(s.loc, leader.loc, 900))) return;
         if (hot && party.spotId !== op.targetSpotId) {
             await this.setOperation(party, { ...op, status: 'searching' }, op.targetSpotId); return;
+        }
+        // A guard sees visitors under the same rules as any other hunter.
+        // A zero enemy id must never enter the mutual-war target selector.
+        if (guard) {
+            if (op.status !== 'holding') await this.setOperation(party, { ...op, status: 'holding' });
+            return;
         }
         const enemies = hot ? (World.fetchVisibleUsers(World.registeredActorById(leader.characterId)?.session,
             World.registeredActorById(leader.characterId)?.actor) || []).filter(s => s.actor && !s.actor.isDead?.()
@@ -249,30 +265,37 @@ class ClanWarDirector {
         }
         if (op.clearSince) { await this.setOperation(party, { ...op, status: 'engaging', clearSince: null }); return; }
         if (hot) return; // Visible combat belongs to the actors' native tactical ticks.
-        const target = enemies[0], otherParty = partyOf(target) ? this.parties.find(partyOf(target)) : null;
-        const ids = [...party.memberIds, ...(otherParty?.memberIds || [target.characterId])];
-        if (ids.some(id => this.life.cachedState(id)?.phase !== 'cold')) return;
-        await this.memory.ensureMany(ids);
-        if (!this.active || !this.canWork()) return;
-        const participant = s => { const p = partyOf(s) ? this.parties.find(partyOf(s)) : null;
-            return { id: s.characterId, partyId: p?.partyId || null, size: p?.memberIds.length || 1,
-                partyRevision: p?.revision, revision: s.simulation?.revision || 0, memoryRevision: this.memory.revision(s.characterId) }; };
-        const result = await this.actions.apply({ key: `clan-war:${op.id}:${at}`, at, pressure: 3,
-            action: 'clan_war', pvpIntent: true, spotId: leader.spotId, npcId: 0,
-            actor: participant(this.life.cachedState(leader.characterId)), peer: participant(this.life.cachedState(target.characterId)) });
+        const result = await this.engage(leader, enemies[0], at, 'clan_war', { key: `clan-war:${op.id}:${at}` });
         this.lastCombat = { at, operationId: op.id, ok: result.ok, reason: result.reason, pvp: !!result.pvp };
         if (result.ok && result.pvp) {
             const plan = this.plans.get(op.clanId) || { revision: 0, intel: [] };
             await this.save(op.clanId, { ...plan, combatAt: { ...(plan.combatAt || {}), [op.enemyClanId]: at } });
         }
     }
+    async engage(leader, target, at, action, details) {
+        const team = s => partyOf(s) ? this.parties.find(partyOf(s)) : null;
+        const ids = [leader, target].flatMap(s => team(s)?.memberIds || [s.characterId]);
+        if (ids.length > 18 || ids.some(id => this.life.cachedState(id)?.phase !== 'cold')) return { ok: false, reason: 'members_changed' };
+        await this.memory.ensureMany(ids);
+        const pair = [leader, target].map(s => this.life.cachedState(s.characterId));
+        if (!this.active || !this.canWork() || pair.some(s => s?.phase !== 'cold')) return { ok: false, reason: 'members_changed' };
+        const participant = s => {
+            const p = team(s);
+            return { id: s.characterId, partyId: p?.partyId || null, size: p?.memberIds.length || 1,
+                partyRevision: p?.revision, revision: s.simulation?.revision || 0, memoryRevision: this.memory.revision(s.characterId) };
+        };
+        return this.actions.apply({ key: `territory:${leader.characterId}:${target.characterId}:${at}`, ...details,
+            at, pressure: 3, action, pvpIntent: true, spotId: leader.spotId, npcId: 0,
+            actor: participant(pair[0]), peer: participant(pair[1]) });
+    }
     prepareAssembly(clan, plan, at, operations = this.parties.admitted().filter(p => p.stats?.warOperation)) {
         if (operations.length >= Config.maxActiveOperations) return { reason: 'operation_capacity' };
         if (operations.some(p => p.stats.warOperation.clanId === clan.id)) return { reason: 'operation_active' };
         if (at < Number(plan.nextOperationAt || 0)) return { reason: 'operation_cooldown' };
         const sightings = (plan.intel || []).filter(i => at - i.at < Config.intelTtlMs && this.war.view.between(clan.id, i.enemyClanId).mutual);
+        sightings.push(...Alliance.aidSightings(this, clan, at));
         const intel = (plan.lossResponse?.action === 'counterattack' && plan.lossResponse.until > at
-            && sightings.find(i => i.enemyClanId === plan.lossResponse.enemyClanId)) || sightings[0];
+            && sightings.find(i => i.enemyClanId === plan.lossResponse.enemyClanId)) || sightings[0] || this.territory.request(clan.id, at);
         if (!intel) return { reason: 'no_fresh_intel' };
         const available = this.ownMembers(clan, at);
         const role = s => invoke('GameServer/Bot/AI/BotRoles').inferRole(s);
@@ -291,9 +314,11 @@ class ClanWarDirector {
     async assemble(clan, plan, at, ready = this.prepareAssembly(clan, plan, at)) {
         if (!ready.selected) return null;
         const { selected, existing, intel, available } = ready;
+        if (intel.enemyClanId === 0 && this.territory.request(clan.id, at) !== intel) return null;
         const home = selected.find(s => s.characterId === existing?.leaderId) || selected[0];
         const op = { id: `${clan.id}:${at}`, clanId: clan.id, enemyClanId: intel.enemyClanId,
-            kind: available.some(s => s.spotId === intel.spotId) ? 'defend_spot' : 'raid_farm', status: 'assembling',
+            kind: intel.enemyClanId === 0 ? 'guard_spot' : available.some(s => s.spotId === intel.spotId) ? 'defend_spot' : 'raid_farm',
+            status: 'assembling',
             targetSpotId: intel.spotId, targetLoc: intel.loc, homeSpotId: home.spotId, homeLoc: { ...home.loc },
             observedAt: intel.at, observerId: intel.observerId, startedAt: at, expiresAt: at + Config.operationMs };
         op.homeLoc = Home.point(op);
@@ -308,11 +333,11 @@ class ClanWarDirector {
     }
     refreshAssembly(at) {
         const started = performance.now(); let checks = 0;
-        const revision = `${this.war.view.revision}:${this.membershipRevision}`;
+        const revision = `${this.war.view.revision}:${this.membershipRevision}:${this.territory.revision}`;
         if (this.assemblyRevision !== revision) {
             this.assemblyRevision = revision;
             this.assemblyCandidates = [...new Set(this.war.view.all().filter(r => r.active && this.war.view.hasMutual(r.fromClanId))
-                .map(r => r.fromClanId))].filter(id => this.autonomous.has(id));
+                .map(r => r.fromClanId).concat([...this.territory.requests.keys()]))].filter(id => this.autonomous.has(id));
             const candidates = new Set(this.assemblyCandidates);
             for (const id of this.assemblyChecks.keys()) if (!candidates.has(id)) this.assemblyChecks.delete(id);
         }
@@ -320,7 +345,7 @@ class ClanWarDirector {
         const slots = Math.min(4, Math.max(0, Config.maxActiveOperations - operations.length));
         const check = id => {
             const clan = this.clans.findById(id), plan = this.plans.get(id) || {};
-            const ready = clan && this.autonomous.has(id) && this.war.view.hasMutual(id)
+            const ready = clan && this.autonomous.has(id) && (this.war.view.hasMutual(id) || this.territory.request(id, at))
                 ? this.prepareAssembly(clan, plan, at, operations) : { reason: 'war_ended' };
             checks++;
             this.assemblyChecks.set(id, { clanId: id, checkedAt: at, reason: ready.reason || 'ready' });
@@ -393,6 +418,7 @@ class ClanWarDirector {
                 if (!this.active || !this.canWork()) break;
                 await this.maintain(party, at);
             }
+            await this.territory.tick(at);
             // Reviewed: a clan C4 lets wage war (lv 3, 15 members) or one in a war row
             // (its withdrawal, losses and incoming answers); no other clan has a war
             // decision to take. Temporary: until the war review is taken on its events.

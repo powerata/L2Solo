@@ -21,7 +21,12 @@ const Hunt = require('../src/GameServer/Bot/AI/HuntCycle');
 const pos = { locX: 85396, locY: 147904, locZ: -3400 };
 const trip = () => 0; trip.details = () => ({ known: true, hours: 0, fees: 0 });
 
-for (const [scroll, npcId, classId, level, kind] of [[1805,584,55,43,'spoil'],[3954,586,55,45,'spoil'],[3033,796,2,45,'drop']]) {
+const sources = [[1805,584,55,43,'spoil'],[3954,586,55,45,'spoil'],[3033,796,2,45,'drop']];
+const exchange = invoke('GameServer/Bot/Population/PopulationConfig').globalMarket;
+// Blade Stakato Warrior also drops Thread and Recipe: Chain Shield. A
+// non-spoiler can respond to the same global bids for either craft input.
+if (exchange) sources.push([1868,796,2,45,'drop'], [2998,796,2,45,'drop']);
+for (const [scroll, npcId, classId, level, kind] of sources) {
     const reward = Data.npcRewards.find(row => Number(row.selfId) === npcId);
     assert(reward, 'the test uses the real NPC rewards');
     const npc = Data.npcs.find(row => Number(row.selfId) === npcId);
@@ -36,7 +41,7 @@ for (const [scroll, npcId, classId, level, kind] of [[1805,584,55,43,'spoil'],[3
     state.vitals = { hp: stats.maxHp, maxHp: stats.maxHp, mp: stats.maxMp, maxMp: stats.maxMp };
     const shot = invoke('GameServer/Inventory/ShotStock').planForState(state);
     if (shot.selfId) state.inventory[shot.selfId] = { selfId: shot.selfId, amount: 10000, stackable: true };
-    const board = new BoardIndex();
+    const board = new BoardIndex({ exchange });
     const order = { id: 920000 + scroll, ownerId: 990001, kind: 'shop', custodyPolicy: 0, storeType: 3,
         town: 'Giran', revision: 1, lines: [{ id: 930000 + scroll, lineId: 930000 + scroll,
             selfId: scroll, count: 1, price: 2000000, enchant: 0 }] };
@@ -50,6 +55,9 @@ for (const [scroll, npcId, classId, level, kind] of [[1805,584,55,43,'spoil'],[3
     const root = projection.nodes.find(row => row.key === `resale:${scroll}`);
     assert(root, `public demand admits the native ${kind} source for scroll ${scroll}`);
     assert.equal(root.object.amount, 1, 'a one-scroll order never funds surplus collection');
+    const paid = order.lines[0].price;
+    const net = paid - require('../src/GameServer/AfkTrade/BoardRules').fee(paid);
+    assert.equal(root.valueHours, (net - context.buyback(scroll)) / context.hourAdena);
     const source = projection.nodes.find(row => row.key === `${kind}:${scroll}`)?.paths[0];
     assert.equal(source?.kind, kind);
     assert.equal(source?.npcId, npcId);

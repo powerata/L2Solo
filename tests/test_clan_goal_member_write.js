@@ -87,6 +87,7 @@ async function row(id) {
         assert.equal(Life.cachedState(far), cacheBefore, 'nothing is published on a skip');
         console.log('PASS a clan goal write moves the member revision and holds on the revision read');
     } finally {
+        await Database.close();
         fs.rmSync(directory, { recursive: true, force: true });
     }
     process.exit(0);

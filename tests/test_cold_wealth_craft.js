@@ -3,6 +3,7 @@ const Packet = require('../src/GameServer/Bot/Economy/StatsPacket');
 const fs = require('node:fs');
 require('./helpers/databaseIsolation');
 const fixture = require('./helpers/isolatedSocialDatabase')('fx-market-case');
+process.env.BOT_GLOBAL_MARKET = 'false';
 require('../src/Global');
 fixture.assertConfigured(options.default);
 process.on('exit', () => fs.rmSync(fixture.directory, { recursive: true, force: true }));
@@ -122,17 +123,15 @@ async function run() {
     // ARCH-NOTE: the original recipe90001/product999999 is an authored unit
     // basket, not a catalogue recipe or native earned-income claim. E1/E3
     // require a paid clock plus the genuine packet before Main may spend.
-    const paid = Object.freeze({ hourAdena: 360000, mpPerHour: 3600 });
+    const paid = Object.freeze({ hourAdena: 360000 });
     const prices = new Map([[1864, 10000], [1865, 5000]]);
     const planFor = (id, amount) => prices.has(id) ? { town: 'Giran', cost: prices.get(id) * amount,
         landed: prices.get(id) * amount, units: amount, whole: true } : null;
     const exit = { type: 'afk', price: 50000, count: 1, trip: 0 };
     const net = (entry, price, inputs, trip = 0) => price * entry.productCount * entry.successRate / 100
-        - inputs - entry.mpCost / paid.mpPerHour * paid.hourAdena - trip;
-    const labour = recipe.mpCost / paid.mpPerHour * paid.hourAdena;
-    assert.strictEqual(labour, 2000, '20MP at 1MP/second priced at 100 Adena/second');
+        - inputs - trip;
     assert.strictEqual(Policy.opportunityFor(state, recipe, planFor, [exit]), null,
-        'without a paid clock the original positive is unknown labour');
+        'valuation needs a money price');
     const unit = Policy.opportunityFor(state, recipe, planFor, [exit], undefined, paid);
     assert(unit, 'the complete original basket is physically affordable and has positive paid net profit');
     assert.strictEqual(unit.basket.cost, 25000);
@@ -140,20 +139,20 @@ async function run() {
     assert.deepStrictEqual(unit.basket.purchases.map(p => [p.selfId, p.count, p.town]), [[1864, 2, 'Giran'], [1865, 1, 'Giran']]);
     assert.strictEqual(unit.revenue, 50000);
     assert.strictEqual(unit.expectedProfit, net(recipe, 50000, 25000));
-    assert.strictEqual(unit.expectedProfit, 23000);
+    assert.strictEqual(unit.expectedProfit, 25000);
     assert.strictEqual(Policy.craftMargin(recipe, 50000, 25000), 25000, 'cash margin retains the original 25000 accounting fact');
-    const breakEven = 25000 + labour;
-    assert.strictEqual(breakEven, 27000);
+    const breakEven = 25000;
+    assert.strictEqual(unit.margin.labour, 0);
     assert.strictEqual(Policy.opportunityFor(state, recipe, planFor, [{ ...exit, price: breakEven }], undefined, paid), null);
     assert.strictEqual(Policy.opportunityFor(state, recipe, planFor, [{ ...exit, price: breakEven - 1 }], undefined, paid), null);
     assert.strictEqual(Policy.opportunityFor(state, recipe, planFor, [{ ...exit, price: breakEven + 1 }], undefined, paid).expectedProfit, 1);
     assert.strictEqual(Policy.opportunityFor({ ...state, adena: 24999 }, recipe, planFor, [exit], undefined, paid), null,
         'cash must cover all original inputs before buying');
-    assert.strictEqual(Policy.opportunityFor({ ...state, vitals: { mp: 19 } }, recipe, planFor, [exit], undefined, paid), null);
+    assert.strictEqual(Policy.opportunityFor({ ...state, vitals: { mp: 0 } }, recipe, planFor, [exit], undefined, paid).expectedProfit, 25000);
     assert(Policy.opportunityFor({ ...state, vitals: { mp: 20 } }, recipe, planFor, [exit], undefined, paid));
     assert.strictEqual(Policy.opportunityFor(state, { ...recipe, successRate: 50 }, planFor, [exit], undefined, paid), null,
-        'the full input cost and paid clock remain payable on a failed roll');
-    assert.strictEqual(net({ ...recipe, successRate: 50 }, 50000, 25000), -2000);
+        'the full input cost remains payable on a failed roll');
+    assert.strictEqual(net({ ...recipe, successRate: 50 }, 50000, 25000), 0);
     assert.strictEqual(Policy.opportunityFor(state, recipe, planFor, [{ ...exit, count: 0 }], undefined, paid), null);
     assert.strictEqual(Policy.opportunityFor(state, recipe, id => id === 1865 ? null : planFor(id, 2), [exit], undefined, paid), null);
     assert.strictEqual(Policy.opportunityFor(state, recipe, (id, amount) => ({ ...planFor(id, amount), whole: false }), [exit], undefined, paid), null);
@@ -161,10 +160,9 @@ async function run() {
         { id: 10, selfId: 1864, amount: 2 }, { id: 11, selfId: 1865, amount: 1 }], 'original complete physical ingredient rows');
     assert.strictEqual(Profit.materials(originalPhysicalMaterials.slice(0, 1), recipe), null, 'missing ore cannot produce the output');
     assert.strictEqual(Profit.succeeds(recipe, () => { throw Error('100% success must not roll'); }), true);
-    for (const mp of [100, 80]) {
+    for (const mp of [100, 0]) {
         const repeatable = Policy.opportunityFor({ ...state, vitals: { mp } }, recipe, planFor, [exit], undefined, paid);
-        assert(repeatable && repeatable.expectedProfit === 23000, 'a complete funded unit basket has no arbitrary timer');
-        assert.strictEqual(mp - recipe.mpCost, mp === 100 ? 80 : 60, 'original two-round MP accounting is a unit fact, not consumed stock');
+        assert(repeatable && repeatable.expectedProfit === 25000, 'a complete funded unit basket has no arbitrary timer');
     }
     const ratio = unit.expectedProfit / paid.hourAdena / unit.basket.cashCost;
     assert(ratio < nativePacket[1], 'the original synthetic gain is below the actual native money floor');
@@ -226,7 +224,7 @@ async function run() {
     assert(fixed);
     assert.strictEqual(fixed.basket.cost, 3000);
     assert.strictEqual(fixed.expectedProfit, net(leather, 10000, 3000));
-    assert.strictEqual(fixed.expectedProfit, 6000);
+    assert.strictEqual(fixed.expectedProfit, 7000);
     assert.strictEqual(Policy.craftMargin(leather, 10000, 3000), 7000, 'original static-exit cash gain, not a native paid craft');
     assert.deepStrictEqual(Profit.materials([{ id: 12, selfId: 1867, amount: 6 }], leather), [{ id: 12, selfId: 1867, amount: 6 }]);
 
@@ -259,12 +257,9 @@ async function run() {
         const step = { recipeId: 25, batches: 1, exit: [991013, 9910130, 90000, 1] };
         const currentBasket = Service.recheck(fundedCrafter, step, [{ recipeId: 25 }]);
         assert(currentBasket, 'a backed native buyer and legal ingredients still pass spending recheck');
-        const mpRefusal = {};
         const lowMp = { ...fundedCrafter, vitals: { mp: 0 } };
-        assert.strictEqual(Service.recheck(lowMp, step, [{ recipeId: 25 }], mpRefusal), null);
-        assert.strictEqual(mpRefusal.reason, 'mp_changed', 'native current MP failure is distinguished from a source rejection');
-        assert.strictEqual(await Service.rejectAccepted(lowMp, lowMp, mpRefusal), lowMp,
-            'an accepted action waits for MP without invalidating the graph');
+        assert.strictEqual(Service.recheck(lowMp, step, [{ recipeId: 25 }]).expectedProfit, currentBasket.expectedProfit,
+            'an accepted action is still profitable with zero MP');
         assert.strictEqual(currentBasket.basket.purchases[0].lines[0].line.recordId, 991011,
             'main spending recheck skips the cheaper party personal ingredient supplier');
         // The act reads the bag as the build does: what the build holds back it buys.
@@ -323,7 +318,7 @@ async function run() {
         id => invoke('GameServer/World/World').registeredActorById(Number(id))?.session);
     console.log(JSON.stringify({ scope: 'declared unit clock plus genuine native unfunded execution',
         recipeId: recipe.recipeId, productId, wallet: originalState.adena, cash: unit.basket.cashCost,
-        revenue: unit.revenue, labour, net: unit.expectedProfit, breakEven, ratio, nativePacket,
+        revenue: unit.revenue, labour: unit.margin.labour, net: unit.expectedProfit, breakEven, ratio, nativePacket,
         resultReasons: [blocked.reason, stale.reason], remoteTripCost: trip,
         physicalCommerceClaim: false, purchases: purchases.length, crafted, sold }));
     console.log('Cold wealth craft checks passed');

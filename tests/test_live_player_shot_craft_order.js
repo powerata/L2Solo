@@ -44,7 +44,7 @@ const near = context => ({ ...context, ...DecisionEvents.nearFields(context, con
     assert.equal(recipe.productId, 1463); assert.equal(recipe.productCount, 156);
     crafter.actor.recipeBook = [recipe]; crafter.actor.craftLevel = 9;
     await DB.setCharacterRecipe(crafter.actor.fetchId(), recipe.recipeId, recipe.type);
-    await DB.execute(['UPDATE characters SET mp=1000 WHERE id=?', [crafter.actor.fetchId()]]);
+    await DB.execute(['UPDATE characters SET mp=0 WHERE id=?', [crafter.actor.fetchId()]]);
     crafter.actor.storeType = Manufacture.MANUFACTURE_MANAGE;
     assert(Manufacture.publish(crafter, [{ recipeId: recipe.recipeId, price: 50 }]));
     for (const item of invoke('GameServer/Bot/AI/BotGear').planFor({ classId: 1, level: 30 }).items)
@@ -88,8 +88,8 @@ const near = context => ({ ...context, ...DecisionEvents.nearFields(context, con
     assert.equal(Shopping.stockWorkshopTarget(customer, customer.actor,
         near(refillContext({ ...customer.coldLifeState, adena: 0 }))), null, 'an empty wallet cannot fund the order');
     crafter.actor.mp = 0;
-    assert.equal(Shopping.stockWorkshopTarget(customer, customer.actor, near(context)), null, 'a crafter without MP cannot receive the visit');
-    crafter.actor.mp = 1000;
+    assert.equal(Shopping.stockWorkshopTarget(customer, customer.actor, near(context))?.actorId, crafter.actor.fetchId(),
+        'a crafter at zero MP still receives the order');
 
     customer.coldLifeState = await Life.upsertState({ ...customer.coldLifeState,
         stats: { ...customer.coldLifeState.stats, ...context.statsPacket } }, 'funded_shot_order');
@@ -113,7 +113,9 @@ const near = context => ({ ...context, ...DecisionEvents.nearFields(context, con
     const batches = Math.ceil(leaf.amount / recipe.productCount), fee = 50 * batches, output = heldShots + recipe.productCount * batches;
     assert.equal(await sqlAmount(customer, 1463), output); assert.equal(memoryAmount(customer, 1463), output);
     assert.equal(await sqlAmount(customer, 57), cash - fee); assert.equal(await sqlAmount(crafter, 57), feeWallet + fee);
-    assert.equal(crafter.actor.mp, mp - recipe.mpCost * batches);
+    assert.equal(mp, 0);
+    assert.equal(crafter.actor.mp, mp);
+    assert.equal((await DB.execute(['SELECT mp FROM characters WHERE id=?', [crafter.actor.fetchId()]]))[0].mp, 0);
     for (const row of recipe.materials) assert.equal(await sqlAmount(customer, row.selfId), row.amount * (heldBatches - batches));
     assert.deepEqual(customer.coldLifeState.stats.equipmentPlan, equipmentPlan, 'the stock visit preserves the separate gear plan');
     assert.equal(customer.shoppingTarget, undefined);
@@ -126,7 +128,7 @@ const near = context => ({ ...context, ...DecisionEvents.nearFields(context, con
     assert.equal(customer.shoppingServicePhase, undefined);
     assert.equal(await sqlAmount(customer, 57), cash - fee); assert.equal(await sqlAmount(customer, 1463), output,
         'an invalidated visit never spends again');
-    console.log(`PASS native player shot order: price-selected workshop, compact hunting decision, physical shopping tick, ${batches} batches, ${fee} adena, exact stock/material/MP changes and budget refusal`);
+    console.log(`PASS native player shot order: price-selected workshop, compact hunting decision, physical shopping tick, ${batches} batches, ${fee} adena, exact stock/material changes, unchanged MP and budget refusal`);
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {
     for (const restore of restores.reverse()) restore();
     await DB.close(); fs.rmSync(fixture.directory, { recursive: true, force: true });

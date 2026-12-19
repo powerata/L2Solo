@@ -208,6 +208,78 @@ try {
         } finally { Tendency.roll = () => 0.49; }
     }
 
+    // A Prophet cannot open with damage. Delegate only the approved target
+    // to one autonomous fighter, without fabricating a hostile event.
+    {
+        const war = invoke('GameServer/Clan/ClanWarRuntime');
+        const between = war.between;
+        const pp = character(true, 56), neutral = character(), archer = character(true, 56);
+        const reserve = character(), enemy = character(false);
+        pp.fetchClassId = () => 17;
+        archer.fetchClassId = () => 9;
+        pp.rank = 'c';
+        enemy.x = 650;
+        for (const actor of [pp, neutral, archer, reserve]) {
+            actor.session.coldLifeState = { party: { partyId: 'pp_war', leaderId: pp.id } };
+            World.insertUser(actor.session);
+        }
+        World.insertUser(enemy.session);
+        let mutual = true;
+        war.between = actor => ({ mutual: mutual && actor !== neutral });
+        try {
+            assert(Revenge.request(pp.session, enemy, 'clan_war', ['attack'], true, now, () => 0));
+            const start = events.length;
+            const act = actor => Defense.tick(actor.session, actor, {}, ai, { now, rng: () => 0.99 });
+            act(pp); act(pp);
+            assert.strictEqual(pp.session.lastCombatDecision.action, 'hold_support_line');
+            assert(Revenge.allows(archer.session, enemy, now), 'the archer can open the approved fight');
+            assert(!Revenge.allows(archer.session, outsider, now));
+            assert(!neutral.session.pvpRevenge && !reserve.session.pvpRevenge, 'only one eligible opener');
+            assert(!pp.session.pvpRevenge.startedAt);
+            const party = archer.session.coldLifeState;
+            archer.session.coldLifeState = null;
+            assert(!Revenge.allows(archer.session, enemy, now), 'leaving the party cancels first strike');
+            archer.session.coldLifeState = party;
+            mutual = false;
+            assert(!Revenge.allows(archer.session, enemy, now), 'a truce prevents the first strike');
+            mutual = true;
+            act(archer);
+            assert.deepStrictEqual(events.slice(start).filter(e => e[0] === 'attack'), [['attack', archer.id, enemy.id]]);
+            Revenge.onAttack(archer, enemy, now);
+            assert.strictEqual(pp.session.pvpRevenge.startedAt, now);
+            assert(Revenge.allows(reserve.session, enemy, now), 'the actual attack recruits the rest of the party');
+            assert(!neutral.session.pvpRevenge);
+        } finally { war.between = between; }
+    }
+
+    // Outside a war the original vote is binding through first impact.
+    {
+        const pp = character(), abstaining = character(), fighter = character(), foe = character(false);
+        pp.fetchClassId = () => 17;
+        pp.rank = 'c';
+        for (const actor of [pp, abstaining, fighter]) {
+            actor.session.coldLifeState = { party: { partyId: 'pp_vote', leaderId: pp.id } };
+            World.insertUser(actor.session);
+        }
+        World.insertUser(foe.session);
+        let history = SocialPolicy.empty(pp.id);
+        for (const [i, type] of ['attacked', 'killed', 'killed'].entries()) history = SocialPolicy.apply(history,
+            { key: `pp-vote:${i}`, sourceId: pp.id, targetId: foe.id, type, at: now }, now).snapshot;
+        SocialMemory.accept(history);
+        const rolls = [0.99, 0.99, 0.99, 0];
+        assert(Revenge.request(pp.session, foe, 'revenge', ['attack'], true, now, () => rolls.shift() ?? 0, 0));
+        Defense.tick(pp.session, pp, {}, ai, { now, rng: () => 0.99 });
+        assert(!abstaining.session.pvpRevenge, 'a bystander cannot be selected as opener');
+        assert(Revenge.allows(fighter.session, foe, now));
+        const party = abstaining.session.coldLifeState;
+        abstaining.session.coldLifeState = null;
+        World.refreshPartyMemberships([abstaining.session]);
+        assert(!Revenge.allows(fighter.session, foe, now), 'changed roster voids the vote before impact');
+        abstaining.session.coldLifeState = party;
+        World.refreshPartyMemberships([abstaining.session]);
+        assert(!Revenge.allows(fighter.session, foe, now), 'the revoked vote stays revoked after rejoining');
+    }
+
     const botKiller = character();
     Memory.record(restored, botKiller, true, now);
     Memory.record(restored, botKiller, true, now + 1);

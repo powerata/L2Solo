@@ -11,6 +11,7 @@ const TownRespawn = invoke('GameServer/World/TownRespawn');
 const ColdTrip = invoke('GameServer/Bot/Population/ColdTrip');
 const Profit = require('./CraftProfitPolicy');
 const Production = require('./ProductionPolicy');
+const { globalMarket } = require('../../AfkTrade/BoardRules');
 const Workshops = require('./CraftWorkshopService');
 
 
@@ -23,13 +24,14 @@ function clanStationAlternative(recipeId, state, provider) {
     const goal = state?.stats?.equipmentPlan?.clanGoal;
     if (!provider || provider.workshop || !goal?.clanId || goal.orderId
         || Number(provider.characterId) === Number(state.characterId) || Production.buyersDisabled()) return null;
-    return CraftShopService.publishedStationRecipes().stationByRecipeId.get(Number(recipeId)) || null;
+    return CraftShopService.stationOffers().stationByRecipeId.get(Number(recipeId)) || null;
 }
 
 function stationForRecipe(recipeId, state = null) {
     const combination = C4DualSwordCombinations.resolveByRecipeId(recipeId);
     if (combination) return combination.station;
     const provider = state?.stats?.equipmentPlan?.craftProviders?.[recipeId];
+    if (provider?.publicStation && globalMarket()) return null;
     if (provider?.workshop) {
         const selected = Workshops.lookup(provider.characterId, recipeId, state);
         // The agreement is the dwarf and his published fee; his save revision
@@ -41,17 +43,17 @@ function stationForRecipe(recipeId, state = null) {
             publicStation: CraftShopService.isStationService(selected.state),
             recipeId: Number(recipeId), price: selected.price, entryPrice: selected.entryPrice,
             revision: Number(selected.state.simulation?.revision || 0),
-            capacityBatches: Math.min(64, Math.floor(Number(selected.state.vitals?.mp || 0) / Math.max(1, Number(selected.recipe.mpCost || 0)))) };
+            capacityBatches: 64 };
     }
     const alternative = clanStationAlternative(recipeId, state, provider);
     if (alternative) return alternative;
     if (provider && state.stats.equipmentPlan.clanGoal?.clanId
-        && (!Production.buyersDisabled() || state.stats.equipmentPlan.clanGoal.orderId)) return {
+        && (globalMarket() || !Production.buyersDisabled() || state.stats.equipmentPlan.clanGoal.orderId)) return {
         id: `clan_crafter_${provider.characterId}`, characterId: provider.characterId,
         loc: provider.loc, clan: true
     };
     if (Production.buyersDisabled()) return null;
-    return CraftShopService.publishedStationRecipes().stationByRecipeId.get(Number(recipeId)) || null;
+    return CraftShopService.stationOffers().stationByRecipeId.get(Number(recipeId)) || null;
 }
 
 function crafterAccount(station) {
@@ -319,6 +321,7 @@ async function craft(state, random = Math.random) {
     if (!crafter) return { state, crafted: false, reason: 'missing_station' };
     const crafterState = await LifeState.findByCharacterId(crafter.id);
     if (!crafterState || crafterState.phase !== 'cold') return { state, crafted: false, reason: 'station_busy' };
+    if (globalMarket() && isStationService(crafterState)) return { state, crafted: false, reason: 'station_unavailable' };
 
     let learning = false;
     if (station.clan) {
@@ -351,15 +354,14 @@ async function craft(state, random = Math.random) {
     const stationService = !station.clan && !station.workshop && isStationService(crafterState);
     if (stationService || station.publicStation) recipe = require('../../Crafting/StationRecipe').forStation(recipe);
     const crafterMp = Number(crafterState.vitals?.mp || 0);
-    if (!entry || !template || (!stationService && crafterMp < Number(recipe.mpCost || 0))) {
+    if (!entry || !template) {
         return { state, crafted: false, reason: 'station_unavailable' };
     }
 
     const componentCraft = Number(recipe.recipeId) !== Number(finalRecipe?.recipeId);
     const customerItems = await Database.fetchItems(state.characterId, 'cold_craft');
     const requestedBatch = !learning ? requiredCraftCount(finalRecipe, recipe, state) : 1;
-    const materialBatch = craftableBatchCount(customerItems, recipe, Math.min(64, requestedBatch));
-    const batchCount = station.clan || station.workshop ? Math.min(materialBatch, Math.floor(crafterMp / Math.max(1, Number(recipe.mpCost)))) : materialBatch;
+    const batchCount = craftableBatchCount(customerItems, recipe, Math.min(64, requestedBatch));
     if (!batchCount || !hasNonSupplementalMaterials(customerItems, recipe, batchCount)) {
         const reconciled = await refreshPhysicalInventory(state);
         return { state: reconciled, crafted: false, reason: 'materials_changed' };
@@ -393,9 +395,7 @@ async function craft(state, random = Math.random) {
                 stackable: !!template.etc?.stackable,
                 slot: Number(template.etc?.slot || 0)
             } : null,
-            // Public server stations are infrastructure, not ordinary players.
-            // They must remain available to the whole cold population indefinitely.
-            crafterMp: stationService ? crafterMp : crafterMp - Number(recipe.mpCost || 0) * batchCount,
+            crafterMp,
             price,
             adena: { name: 'Adena' },
             ...(plan.clanGoal?.orderId ? { clanOrder: { orderId: plan.clanGoal.orderId,
@@ -403,7 +403,7 @@ async function craft(state, random = Math.random) {
             ...(station.clan ? { clanCraft: { clanId: Number(plan.clanGoal.clanId), recipeId: recipe.recipeId,
                 learning, crafterRevision: crafterState.simulation?.revision ?? crafterState.simulationRevision ?? 0,
                 customerRevision: state.simulation?.revision ?? state.simulationRevision ?? 0,
-                mpCost: Number(recipe.mpCost) * batchCount } } : {})
+                mpCost: 0 } } : {})
         });
     } catch (error) {
         let failure = error;
@@ -451,8 +451,7 @@ async function craft(state, random = Math.random) {
     if (!station.clan && !station.workshop) await LifeState.upsertState({
         ...crafterState,
         ...(crafterCash ? { adena: crafterCash.amount, inventory: { ...(crafterState.inventory || {}),
-            57: { ...(crafterState.inventory?.[57] || {}), selfId: 57, name: 'Adena', amount: crafterCash.amount } } } : {}),
-        vitals: { ...(crafterState.vitals || {}), mp: stationService ? crafterMp : crafterMp - Number(recipe.mpCost || 0) }
+            57: { ...(crafterState.inventory?.[57] || {}), selfId: 57, name: 'Adena', amount: crafterCash.amount } } } : {})
     }, 'cold_manufacture');
     const craftReturn = state.stats?.craftReturn;
     const timestamp = Date.now();

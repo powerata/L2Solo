@@ -121,6 +121,7 @@ const HotActivation = {
 
         return loadState.then((state) => {
             if (!state) return { ok: false, reason: 'missing_state' };
+            if (require('../Economy/ProductionPolicy').inactiveStation(state.accountName)) return refused('inactive_station', state);
             const supply = require('./RaidSupplyPolicy');
             const reserved = LifeState.cachedState(state.characterId) || state;
             if (reason !== 'castle_siege' && supply.siege(reserved)) return refused('siege_supply_reserved', reserved);

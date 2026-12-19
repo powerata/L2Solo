@@ -167,7 +167,7 @@ async function craft(session, crafterId, recipeId, random = Math.random, order =
         Number(customer.fetchPrivateStoreType?.() || 0) !== 0 ||
         Number(crafter.fetchPrivateStoreType?.()) !== MANUFACTURE || recipe.type !== shop(crafter).type ||
         !knownRecipe(crafter, recipe.recipeId, recipe.type) || craftLevel(crafter, recipe.type) < recipe.level ||
-        (!publicStation && Number(crafter.fetchMp?.() || 0) < recipe.mpCost) || !distanceAllows(customer, crafter) ||
+        !distanceAllows(customer, crafter) ||
         !Number.isSafeInteger(customerId) || !Number.isSafeInteger(actorId) || activeCrafters.has(actorId)) return fail();
 
     const batches = order.batches ?? 1;
@@ -187,7 +187,6 @@ async function craft(session, crafterId, recipeId, random = Math.random, order =
         stackable: !!template.etc?.stackable,
         slot: template.etc?.slot || 0
     };
-    const crafterMp = publicStation ? Number(crafter.fetchMp()) : Number(crafter.fetchMp()) - recipe.mpCost * batches;
     const validate = () => {
         if (session.actor !== customer || crafterSession.actor !== crafter || findSession(actorId) !== crafterSession
             || order.botOrder && !(World.user?.sessions || []).includes(session)
@@ -196,9 +195,9 @@ async function craft(session, crafterId, recipeId, random = Math.random, order =
             || !shop(crafter).entries.includes(entry) || Number(entry.price) !== unitPrice
             || order.expectedPrice != null && Number(order.expectedPrice) !== unitPrice
             || !knownRecipe(crafter, recipe.recipeId, recipe.type) || craftLevel(crafter, recipe.type) < recipe.level
-            || !distanceAllows(customer, crafter) || !publicStation && Number(crafter.fetchMp()) < recipe.mpCost * batches)
+            || !distanceAllows(customer, crafter))
             throw Error('player_workshop_changed');
-        return { crafterMp: Number(crafter.fetchMp()) - (publicStation ? 0 : recipe.mpCost * batches) };
+        return { crafterMp: Number(crafter.fetchMp()) };
     };
     let committed;
     activeCrafters.add(actorId);
@@ -209,7 +208,6 @@ async function craft(session, crafterId, recipeId, random = Math.random, order =
         const result = await Database.craftForCustomer(actorId, customerId, {
             materials: consumed.map(({ item, amount }) => ({ id: item.fetchId(), selfId: item.fetchSelfId(), amount })),
             product: success ? product : null,
-            crafterMp,
             price,
             adena: { name: 'Adena' }, validate,
             economyCommand: order.economyCommand, funding: order.funding,
@@ -217,16 +215,14 @@ async function craft(session, crafterId, recipeId, random = Math.random, order =
             fundingPacket: order.botOrder ? () => session.coldLifeState?.stats?.money : null, random
         });
         committed = { ...result, committed: true, success: result.success ?? success };
-        crafter.setMp?.(result.crafterMp ?? crafterMp);
         applyMaterials(customer, consumed, result.sources);
         if (committed.success) applyItem(customer, result.product.id, result.product.amount, {
-            ...utils.crushOb(template), amount: product.amount, equipped: false, slot: product.slot
+            ...utils.crushOb(template), amount: product.amount, equipped: false, slot: product.slot, clanOwnerId: result.product.clanOwnerId || 0
         });
         applyAdena(customer, result.customerAdena);
         applyAdena(crafter, result.crafterAdena);
         customer.statusUpdateVitals?.(customer);
         crafter.statusUpdateVitals?.(crafter);
-        crafter.automation?.replenishVitals?.(crafter);
         session.dataSendToMe?.(ServerResponse.itemsList(customer.backpack.fetchItems()));
         crafterSession?.dataSendToMe?.(ServerResponse.itemsList(crafter.backpack.fetchItems()));
         session.dataSendToMe?.(ServerResponse.recipeShopItemInfo(crafter, recipe.recipeId, committed.success ? 1 : 0));

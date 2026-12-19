@@ -144,16 +144,17 @@ async function run() {
         assert.deepStrictEqual(linesAfter, [], 'a full native fill removes the exhausted line');
         assert.deepStrictEqual(shopsAfter, [], 'a full native fill removes the closed shop');
         const saleEvents = await Database.readHistory(['SELECT id, ownerId, counterpartyId, kind, selfId, itemName, amount, unitPrice, totalPrice FROM afk_trade_events WHERE shopId = ? ORDER BY id', [record.id]]);
+        const fee = invoke('GameServer/AfkTrade/BoardRules').fee(price);
         assert.deepStrictEqual(saleEvents.map(row => [row.ownerId, row.counterpartyId, row.kind, row.selfId,
             row.itemName, row.amount, row.unitPrice, row.totalPrice]),
-            [[owner, buyer.characterId, 'sale', 2, 'Long Sword', 1, price, price]],
+            [[owner, buyer.characterId, 'sale', 2, 'Long Sword', 1, price, price - fee]],
             'exactly one durable native sale records the original parties, sword, quantity and payment');
         assert(Number.isSafeInteger(saleEvents[0].id) && saleEvents[0].id > 0);
         assert.strictEqual(Native.amount(afterBuyer, 57), value.adena - price);
         assert.strictEqual(Native.amount(afterBuyer, 2), 1);
-        assert.strictEqual(Native.amount(afterSeller, 57) - Native.amount(beforeSeller, 57), price);
+        assert.strictEqual(Native.amount(afterSeller, 57) - Native.amount(beforeSeller, 57), price - fee);
         assert.strictEqual(Native.amount(beforeBuyer, 57) + Native.amount(beforeSeller, 57),
-            Native.amount(afterBuyer, 57) + Native.amount(afterSeller, 57), 'physical public payment conservation');
+            Native.amount(afterBuyer, 57) + Native.amount(afterSeller, 57) + fee, 'physical public payment conservation');
         assert.strictEqual(Native.amount(beforeBuyer, 2) + Native.amount(beforeSeller, 2),
             Native.amount(afterBuyer, 2) + Native.amount(afterSeller, 2), 'physical public Long Sword conservation');
         assert.strictEqual(Number(afterBuyer.find(row => Number(row.selfId) === 1).equipped), 0);

@@ -647,7 +647,9 @@ function restockPlan(value, options = {}) {
     const reserve = context.refillReserve;
     const unitPrice = Number(options.unitPrice ?? invoke('GameServer/Bot/Economy/StaticMerchantPricing')
         .botPurchasePrice(plan.selfId));
-    const npcPrice = Number.isFinite(unitPrice) && unitPrice > 0 ? unitPrice : 0;
+    const graded = invoke('GameServer/Bot/Economy/ProductionPolicy').GRADED_SHOTS.has(Number(plan.selfId));
+    const marketOnly = graded && require('../AfkTrade/BoardRules').globalMarket();
+    const npcPrice = !marketOnly && Number.isFinite(unitPrice) && unitPrice > 0 ? unitPrice : 0;
     const wish = options.targetAmount === undefined ? context.network?.queue?.find(row => Number(row.object?.itemId) === Number(plan.selfId)) : null;
     const fundedState = !onMain && options.targetAmount === undefined && context.statsPacket
         ? { ...state, stats: { ...state.stats, money: context.statsPacket.money } } : state;
@@ -658,8 +660,14 @@ function restockPlan(value, options = {}) {
     const allowance = allowanceAt(npcPrice);
     // A graded shot's unit price is the crafters' ask ceiling (no NPC sells it): a line
     // at it is taken.
-    const graded = invoke('GameServer/Bot/Economy/ProductionPolicy').GRADED_SHOTS.has(Number(plan.selfId));
-    const maxPrice = npcPrice > 0 ? npcPrice - (graded ? 0 : 1) : invoke('GameServer/Bot/Population/ColdEconomyDecision').economyFor(state).worth(plan.selfId);
+    let maxPrice = npcPrice > 0 ? npcPrice - (graded ? 0 : 1) : invoke('GameServer/Bot/Population/ColdEconomyDecision').economyFor(state).worth(plan.selfId);
+    // A live shopper may have a funded kit but no active cold purchase
+    // wish. Its paid-trade / craft estimate caps the real seller's price
+    // without turning that estimate into an NPC source for the remainder.
+    if (marketOnly) {
+        if (!(maxPrice > 0) || !Number.isFinite(maxPrice)) maxPrice = Number.isFinite(estimate) && estimate > 0 ? estimate : 0;
+        if (Number.isFinite(unitPrice) && unitPrice > 0) maxPrice = Math.min(maxPrice, unitPrice);
+    }
     // The players' lines cheaper than the NPC, cheapest first, then the NPC:
     // the one rule for a stack purchase (OfferQuery.fill).
     const offers = [...(options.offers || [])].sort((a, b) => Number(a.price) - Number(b.price));

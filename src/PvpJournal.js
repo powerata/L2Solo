@@ -5,6 +5,7 @@
 
 const MAX_PENDING = 5000;
 const WarCombat = require('./GameServer/Clan/ClanWarCombat');
+const Performance = require('./GameServer/Clan/ClanMemberPerformance');
 
 let pending = [];
 
@@ -33,6 +34,11 @@ const matchup = (partyIds) => partyIds.map((partyId) => (partyId ? 'party' : 'so
 function coldConflict({ key, revenge, reason, spotId, npcId, partyIds, sideSizes, outcome, fought,
     principals, combatants = principals, losingSide = null, kills = [], durationMs = 0, actions = 0, personaFor, at }) {
     const [first, second] = principals;
+    if (Performance.active && fought) for (const kill of kills) {
+        const killer = combatants.find(s => s.characterId === kill.killerId);
+        const victim = combatants.find(s => s.characterId === kill.victimId);
+        if (killer && victim) Performance.pvp(killer, victim, kill.outcome, at);
+    }
     record({
         at,
         source: 'cold',
@@ -67,6 +73,7 @@ function coldConflict({ key, revenge, reason, spotId, npcId, partyIds, sideSizes
 // the kill; outcome is PvpRules.killOutcome's; reason: the killer's part in the
 // fight and why its opener struck (`defense:unprovoked`, PvpResponsibility).
 function hotKill({ attacker, victim, outcome, attackerKarma, playerInvolved, reason = null, at }) {
+    Performance.pvp(attacker, victim, outcome, at);
     record({
         at,
         source: 'hot',

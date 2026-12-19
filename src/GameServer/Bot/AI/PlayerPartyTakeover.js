@@ -92,8 +92,11 @@ async function evaluate(playerSession, party, states) {
         return rejection('player_unavailable');
     }
     const Companion = invoke('GameServer/Bot/AI/PartyCompanionService');
-    if (Companion.membersForLeader(playerSession).length > 0) {
+    if (playerSession.playerClanParty || Companion.membersForLeader(playerSession).length > 0) {
         return rejection('player_party_not_empty');
+    }
+    if (require('../Population/HotPartyGuests').members(party).some(session => session.playerClanParty)) {
+        return rejection('party_not_available');
     }
     const ids = (party?.memberIds || []).map(Number);
     if (!['active', 'hot'].includes(party?.status)) return rejection('party_not_available');
@@ -220,6 +223,7 @@ async function perform(playerSession, target, source) {
 function request({ playerSession, target, source = 'player_request' } = {}) {
     const partyId = partyIdFor(target);
     if (!partyId) return Promise.resolve(rejection('target_not_in_autonomous_party'));
+    if (playerSession) playerSession.partyTakeoversPending = (playerSession.partyTakeoversPending || 0) + 1;
     const current = pending.get(partyId) || Promise.resolve();
     const run = current.catch(() => {}).then(() => perform(playerSession, target, source))
         .catch((error) => {
@@ -228,6 +232,7 @@ function request({ playerSession, target, source = 'player_request' } = {}) {
         });
     pending.set(partyId, run);
     return run.finally(() => {
+        if (playerSession) playerSession.partyTakeoversPending--;
         if (pending.get(partyId) === run) pending.delete(partyId);
     });
 }

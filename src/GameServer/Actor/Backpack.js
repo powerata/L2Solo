@@ -1,3 +1,4 @@
+const ClanGear = require('../Items/ClanGear');
 const SkillRankIndex = require('../Skills/SkillRankIndex');
 const BeginnerShots = require('../Items/C4BeginnerShots');
 const { ITEM: { seal: CLAN_AMBITION_SEAL } } = require('../Clan/ClanAmbitionRules');
@@ -103,7 +104,7 @@ class Backpack extends BackpackModel {
         }
 
         this.fetchItem(id, (item) => {
-            if (item.fetchPetLocked?.()) return;
+            if (ClanGear.locked(item)) return;
             const total = item.fetchAmount() - amount;
             const diagnosticBefore = diagnosticReason && DiagnosticConfig.developerDiagnostics === true && session?.accountId?.startsWith?.('bot_') ? total + amount : null;
             this.inventoryRevision = Number(this.inventoryRevision || 0) + 1;
@@ -245,6 +246,7 @@ class Backpack extends BackpackModel {
 
     updateAmount(id, amount) {
         this.fetchItem(id, (item) => {
+            if (ClanGear.isLoan(item)) return;
             if (item.fetchAmount() !== amount) this.inventoryRevision = Number(this.inventoryRevision || 0) + 1;
             item.setAmount(amount);
         });

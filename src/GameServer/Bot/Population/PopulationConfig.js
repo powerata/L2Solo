@@ -1,6 +1,8 @@
 const DEFAULTS = {
     speechLanguage: 'en',
     enabled: true,
+    globalMarket: true,
+    marketFeePercent: 5,
     staticBuyersDisabled: false,
     // Configured shot merchants remain a priced fallback when public stock
     // cannot fill the order. All buyers still compare price and travel cost.
@@ -184,6 +186,8 @@ const DEFAULTS = {
 };
 
 const ENV_KEYS = {
+    globalMarket: 'BOT_GLOBAL_MARKET',
+    marketFeePercent: 'BOT_MARKET_FEE_PERCENT',
     developerDiagnostics: 'BOT_DEVELOPER_DIAGNOSTICS',
     staticBuyersDisabled: 'BOT_STATIC_BUYERS_DISABLED',
     staticShotsDisabled: 'BOT_STATIC_SHOTS_DISABLED',
@@ -315,6 +319,7 @@ const PopulationConfig = applyOverrides(
 );
 PopulationConfig.maxPlayingPopulation = Math.max(0, Math.min(2000, Math.floor(Number(PopulationConfig.maxPlayingPopulation) || 0)));
 PopulationConfig.pvpAggression = require('../../Social/PvpAggression').normalize(PopulationConfig.pvpAggression);
+PopulationConfig.marketFeePercent = Math.min(99, Math.max(0, Math.floor(PopulationConfig.marketFeePercent)));
 // A worker's V8 heap caps (new Worker resourceLimits) from its two keys
 // (coldWorkerHeapMb/coldWorkerYoungMb, clanWorkerHeapMb/clanWorkerYoungMb): a
 // value that is not a number falls back to the key's default, floors at

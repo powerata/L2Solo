@@ -1,3 +1,4 @@
+process.env.BOT_GLOBAL_MARKET = 'false'; // Exercises town-specific reserves and merchant trips.
 const assert = require('assert');
 require('../src/Global');
 // The switch on: the crafters' shots and the reserve rows stand (off by default since T116);

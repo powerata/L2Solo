@@ -17,6 +17,7 @@
 const TendencyRoll = require('../AI/TendencyRoll');
 const ItemTemplateIndex = require('../../Item/ItemTemplateIndex');
 const { SELL, BUY, compareLines } = require('../../AfkTrade/BoardIndex');
+const BoardRules = require('../../AfkTrade/BoardRules');
 const DataCache = invoke('GameServer/DataCache');
 const NpcSellRules = invoke('GameServer/Items/NpcSellRules');
 const MarketCounters = invoke('GameServer/Bot/Economy/MarketCounters');
@@ -191,6 +192,12 @@ function bidSale(state, offer, { board, persona, timestamp = Date.now(), asks = 
     const before = saleOutcome({ ...input, units: oldUnits });
     const after = saleOutcome({ ...input, units: oldUnits + units });
     if (!before.known || !after.known) return { status: 'unknown', exit, forecast, cheaperUnits };
+    // The order covers the gross price. Only settled proceeds pay the
+    // exchange commission, with no charge on unsold stock or direct meetings.
+    if (offer.exchange) {
+        before.receipts -= BoardRules.fee(before.receipts);
+        after.receipts -= BoardRules.fee(after.receipts);
+    }
     return { status: 'ready', exit, forecast, cheaperUnits, before, after,
         gross: after.receipts + after.residualValue - before.receipts - before.residualValue };
 }
@@ -214,7 +221,7 @@ function marketFor(selfId, { board = null, ownerId = 0, town = null, units = 1, 
     truncated = source.length > observed.length;
     for (const line of observed) {
         if (line.ownerId === Number(ownerId) || Number(line.enchant || 0) !== Number(enchant)) continue;
-        if (rivals.length < RIVALS_SEEN) rivals.push({ landed: line.price + trip(line.town), units: line.count,
+        if (rivals.length < RIVALS_SEEN) rivals.push({ landed: line.price + trip(line.exchange && town ? town : line.town), units: line.count,
             origin: 'public_ask', authority: { recordId: line.recordId, lineId: line.lineId, revision: line.revision },
             selfId: id, enchant: Number(enchant), observedAt: timestamp, scope: 'board',
             availability: { from: timestamp, until: timestamp } });
@@ -237,6 +244,7 @@ function marketFor(selfId, { board = null, ownerId = 0, town = null, units = 1, 
     const npc = buyback(id);
     return {
         buyback: npc,
+        exchange: board?.exchange === true,
         keepValue: Number(keepValue) > npc ? Number(keepValue) : npc,
         known: supported && !truncated,
         applicableUnits: supported ? demand.applicableUnits : NaN,
@@ -366,10 +374,12 @@ function chooseAsk(belief, market, trader, rollKey, current = 0, askGrid = null)
             const demand = demands[d];
             const sold = Math.min(units, demand.netDemand);
             const residual = units - sold;
-            const receipts = sold * price * demand.discount;
+            const fee = market.exchange ? BoardRules.fee(sold * price) : 0;
+            const receipts = (sold * price - fee) * demand.discount;
             const residualValue = residual * keep;
             if (!Number.isFinite(receipts) || !Number.isFinite(residualValue)) continue;
-            const value = units > 0 ? (sold * rawUtility * demand.discount + residual * keepValue) / units : 0;
+            const utility = fee > 0 ? saleUtility(price - fee / sold, reference, trader.caution) : rawUtility;
+            const value = units > 0 ? (sold * utility * demand.discount + residual * keepValue) / units : 0;
             if (!best || value > best.value) {
                 best = hasDemandMeta ? {
                     price, value,
@@ -408,9 +418,11 @@ function chooseAsk(belief, market, trader, rollKey, current = 0, askGrid = null)
                 residualUnitValue: keep, delayHours: demand.delayHours, discountRate: trader.wait });
             if (!outcome.known) continue;
             const discount = Math.exp(-trader.wait * demand.delayHours);
-            const candidate = { price: current, value: units > 0 ? (outcome.sold * saleUtility(current, reference, trader.caution) * discount
+            const fee = market.exchange ? BoardRules.fee(outcome.sold * current) : 0;
+            const unit = fee > 0 ? current - fee / outcome.sold : current;
+            const candidate = { price: current, value: units > 0 ? (outcome.sold * saleUtility(unit, reference, trader.caution) * discount
                 + outcome.residual * keepValue) / units : 0,
-                money: units > 0 ? (outcome.receipts + outcome.residualValue) / units : 0,
+                money: units > 0 ? (outcome.receipts - fee * discount + outcome.residualValue) / units : 0,
                 sold: outcome.sold, residual: outcome.residual, known: true,
                 ...(hasDemandMeta ? { demandOrigin: demand.source.origin,
                     demandRevision: demand.source.authority.revision, applicableUnits: demand.applicableUnits,

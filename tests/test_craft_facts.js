@@ -16,31 +16,30 @@ assert.equal(five.output, 6);
 assert.deepEqual([...five.gross], [[202, 30], [203, 3]]);
 assert.equal(five.rows, 3, 'one visited row per recipe ingredient row');
 assert.equal(five.successProbability, 0.6);
-assert.equal(five.mp, 90);
-assert.equal(five.labourHours, 90 / 600);
+assert.equal(five.mp, 0);
+assert.equal(five.labourHours, 0);
 
-// Native draws: a cold command holds batches up to MP (100 / 30 -> 3) and 64;
+// Native draws: a cold command holds batches up to 64;
 // a hot bot crafts one batch per command; a workshop command is its capacity.
-assert.equal(Profit.craftFacts(recipe, { batches: 7, mpCapacity: 100, mpPerHour: 600 }).draws, 3);
+assert.equal(Profit.craftFacts(recipe, { batches: 7, mpCapacity: 100, mpPerHour: 600 }).draws, 1);
 assert.equal(Profit.craftFacts(recipe, { batches: 7, executor: 'hot', mpPerHour: 600 }).draws, 7);
 assert.equal(Profit.craftFacts(recipe, { batches: 7, executor: 'workshop', capacityBatches: 5 }).draws, 2);
 assert.equal(Profit.craftFacts({ ...recipe, mpCost: 0 }, { batches: 65 }).draws, 2, 'one command holds at most 64 batches');
 assert.deepEqual(Profit.craftFacts(recipe, { batches: 1, executor: 'workshop', capacityBatches: 0 }),
     { status: 'unknown', reason: 'capacity' });
-assert.deepEqual(Profit.craftFacts(recipe, { batches: 1, mpCapacity: 20, mpPerHour: 600 }),
-    { status: 'unknown', reason: 'mp_capacity' }, 'MP below one batch never crafts');
+assert.equal(Profit.craftFacts(recipe, { batches: 1, mpCapacity: 0, mpPerHour: 0 }).status, 'ready');
 
-// A workshop crafter spends his MP for the fee: no own labour; the fee is paid per batch, failure included.
+// Workshop fees are paid per batch, including failures.
 const workshop = Profit.craftFacts(recipe, { batches: 2, executor: 'workshop', capacityBatches: 4, fee: 1500 });
 assert.equal(workshop.status, 'ready');
 assert.equal(workshop.labourHours, 0);
 assert.equal(workshop.fee, 3000);
 assert.equal(workshop.feeOnFailure, true);
 
-// Unknown labour is explicit, never free; quantities stay readable.
+// No regeneration data is required for own crafting.
 const noRegen = Profit.craftFacts(recipe, { batches: 2 });
-assert.equal(noRegen.status, 'unknown');
-assert.equal(noRegen.reason, 'mp_regen');
+assert.equal(noRegen.status, 'ready');
+assert.equal(noRegen.labourHours, 0);
 assert.deepEqual([...noRegen.gross], [[202, 20], [203, 2]]);
 
 // A recipe scroll learned for this decision is consumed once, not per batch.

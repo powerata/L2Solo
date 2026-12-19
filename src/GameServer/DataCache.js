@@ -272,6 +272,11 @@ const DataCache = {
         ];
 
         DataCache.items.push(...GrandBosses.data.items);
+        // Main and worker build the same drop, spoil and acquisition views.
+        if (invoke('GameServer/Bot/Population/PopulationConfig').globalMarket === true) {
+            DataCache.npcRewards = require('./World/Generics/MarketCraftRewards')
+                .withMarketCraftRewards(DataCache.npcRewards, DataCache.items);
+        }
         DataCache.skills = invoke('GameServer/Skills/C4SkillRules').expandSourcedLevels([
             ...validateModel(path + 'Skills/Active/active'),
             ...validateModel(path + 'Skills/Passive/passive'),

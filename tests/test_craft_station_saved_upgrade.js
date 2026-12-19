@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 require('./helpers/databaseIsolation');
 const fixture = require('./helpers/isolatedSocialDatabase')('craft-station-saved-upgrade');
+process.env.BOT_GLOBAL_MARKET = 'false';
 require('../src/Global');
 fixture.assertConfigured(options.default);
 

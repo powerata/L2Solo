@@ -72,6 +72,7 @@ async function main() {
             socket: { write() {} }, actor: player, dataSendToMe: packet => clanPackets.push(packet) };
         World.insertUser(listener);
         await insert(101, 22, 0, 1);
+        await execute('UPDATE items SET clanOwnerId=71,clanLoanSlot=7 WHERE id=101');
         await deposit(102, 3);
         let equipped = await execute('SELECT * FROM items WHERE characterId = 22 AND equipped = 1');
         assert.strictEqual(equipped.length, 1);
@@ -189,6 +190,11 @@ async function main() {
             proposal: { revision: stepRevision }, options: { allowParty: true, allowLifecycle: true } }]);
         assert.strictEqual(preExchange.ok, false, 'a pre-exchange worker proposal cannot restore the returned item');
         assert.strictEqual(preExchange.reason, 'stale_revision');
+        await Database.removeCharacterFromClan(22, 0, 71);
+        assert.strictEqual((await LifeState.findByCharacterId(22)).inventory[swordId], undefined,
+            'a departing cold bot cannot keep a cached copy of the returned loan');
+        assert.strictEqual((await execute('SELECT * FROM items WHERE characterId=22 AND clanOwnerId=71')).length, 0);
+        assert((await Database.fetchClanWarehouseItems(71)).some(row => row.selfId === swordId && row.enchant === 12));
 
         // Use small explicit equipment templates to cover layout decisions.
         const originalItems = DataCache.items;
@@ -199,8 +205,8 @@ async function main() {
             fixture(990001, 'Armor.Chain', 10, 40), fixture(990002, 'Armor.Chain', 11, 30),
             fixture(990003, 'Armor.Chain', 15, 100), fixture(990004, 'Armor.Jewel', 4, 0, 20)];
         try {
-            const tank = { level: 20, classId: 4 };
-            const row = (id, selfId, slot, enchant = 0) => ({ id, selfId, slot, amount: 1, equipped: true, enchant });
+            const tank = { level: 20, classId: 4, clanId: 71 };
+            const row = (id, selfId, slot, enchant = 0) => ({ id, selfId, slot, amount: 1, equipped: true, enchant, clanOwnerId: 71 });
             const full = { id: 1000, selfId: 990003, amount: 1, enchant: 0 };
             const torso = Policy.plan(tank, [row(1,990001,10), row(2,990002,11)], full);
             assert.deepStrictEqual(torso.returned.map((item) => item.id), [1,2]);

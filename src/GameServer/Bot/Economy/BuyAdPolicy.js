@@ -29,17 +29,18 @@ function goalMoney(state, goal, escrow = 0, economy = null) {
 // with the same root priority and survival tranche as native admission.
 function retainedLines(state, lines, owned, town) {
     let money = PurchaseFunding.budget(state);
+    const backed = BoardRules.globalMarket();
     const result = [];
     for (const line of lines) {
         const previous = owned.find(row => ['buy_ad', 'shop'].includes(row.kind) && row.storeType === 3 && row.town === town
             && Number(row.selfId) === Number(line.selfId) && Number(row.enchant || 0) === Number(line.enchant || 0));
         const price = previous && withinCap(previous.price, line.purchaseCap)
             ? Number(previous.price) : Number(line.price);
-        const available = Math.min(line.intent ? Infinity : money, PurchaseFunding.spendable(state, 0,
+        const available = Math.min(line.intent && !backed ? Infinity : money, PurchaseFunding.spendable(state, 0,
             { ...(line.intent ? PurchaseFunding.intentTerms(line.intent) : { itemId: line.selfId }), survivalCost: line.survivalCost }));
         const count = Math.min(Number(line.count), Math.floor(available / price));
         if (!(count > 0)) continue;
-        if (!line.intent) money -= count * price;
+        if (backed || !line.intent) money -= count * price;
         result.push({ ...line, price, count,
             ...(line.intent ? { intent: { ...line.intent, amount: count, price } } : {}) });
     }

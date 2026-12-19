@@ -4,6 +4,7 @@ const path = require('node:path');
 const { Worker, isMainThread, parentPort, workerData } = require('node:worker_threads');
 require('./helpers/databaseIsolation');
 const fixture = isMainThread ? require('./helpers/isolatedSocialDatabase')('b-grade-craft-progression') : null;
+process.env.BOT_GLOBAL_MARKET = 'false';
 if (isMainThread) require('../src/Global');
 else require(workerData.workerPath);
 if (!isMainThread) invoke('GameServer/Bot/Economy/BotMarketPricing').useNpcOfferSnapshot(workerData.npcPriceRows);

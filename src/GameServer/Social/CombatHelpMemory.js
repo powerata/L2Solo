@@ -10,6 +10,7 @@ function record(helper, target, result, before, at = Date.now()) {
     return recordHelp(helper, target, type, at);
 }
 function recordHelp(helper, target, type, at) {
+    require('../Clan/ClanMemberPerformance').aid(helper, target, at);
     const grateful = remember(helper, target, type, at);
     const offended = recordOpponentAid(helper, target, at);
     return grateful || offended;
@@ -86,6 +87,7 @@ function recordDefeat(helper, threat, at = Date.now()) {
         || !Policy.injured(victim.fetchHp?.(), victim.fetchMaxHp?.())
         || !(Math.hypot(character.fetchLocX?.() - victim.fetchLocX?.(), character.fetchLocY?.() - victim.fetchLocY?.(),
             character.fetchLocZ?.() - victim.fetchLocZ?.()) <= 1800)) return false;
+    require('../Clan/ClanMemberPerformance').aid(character, victim, at);
     return remember(character, victim, 'helped_in_combat', at);
 }
 module.exports = { record, recordPeriodic, recordDamage, recordDefeat, threatSnapshot };

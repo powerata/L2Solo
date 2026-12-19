@@ -15,13 +15,21 @@ const expectedIds = [
     5354, 5364, 5366, 5368, 5370, 5380, 5382, 5392, 5394, 5404, 5406, 5416, 5418, 5420, 5422, 5424,
     5426, 5428, 5430, 5432, 5438, 5439, 5441, 5445, 5447, 5453, 5458, 5459, 5461, 5465, 5468, 5469,
     5471, 6847, 6849, 6851, 6853, 6855, 6857, 6859, 6861, 6863, 6865, 6867, 6869, 6871, 6873, 6875,
-    6877, 6879, 6881, 6883, 6884, 6885, 6887, 6889, 6890, 6891, 6892, 6893, 6895, 6897, 6899, 7580
+    6877, 6879, 6881, 6883, 6884, 6885, 6887, 6891, 6892, 6893, 6895, 6897, 6899, 7580
 ];
 
 assert.deepStrictEqual(recipeScrolls.map((item) => item.selfId), expectedIds,
     'the file must hold exactly the previously undefined B, A and S recipe scrolls');
 
 DataCache.init();
+const allRecipes = Object.values(C4RecipeItems.loadRecipeItems());
+assert.ok(allRecipes.length > 500 && allRecipes.every(recipe => recipe.mpCost === 0),
+    'every recipe must be usable without MP');
+for (const removed of [6368, 6593, 6594, 6595, 6692, 6889, 6890]) {
+    assert.ok(!DataCache.items.some(item => item.selfId === removed), `removed bow item ${removed}`);
+}
+assert.strictEqual(DataCache.items.find(item => item.selfId === 7575).template.name, 'Draconic Bow');
+assert.ok(C4RecipeItems.resolve(7580) && C4RecipeItems.resolve(7581));
 const loaded = recipeScrolls.map((scroll) => DataCache.items.filter((item) => item.selfId === scroll.selfId));
 assert.ok(loaded.every((copies) => copies.length === 1), 'every recipe scroll must be loaded exactly once');
 

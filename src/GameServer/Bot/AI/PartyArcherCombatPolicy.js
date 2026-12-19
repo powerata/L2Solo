@@ -64,7 +64,8 @@ function reviewAutoAttack(session, bot, target, options = {}) {
             raidSafety.isProtectedRaidEntity(target) && raidSafety.hasControlledRaidMinion(target)
         )
     };
-    const decision = invoke('GameServer/Bot/AI/BotCombatUtility').select(bot, target, 'archer', policy);
+    const selector = policy.pvp ? require('./BotPvpPolicy') : invoke('GameServer/Bot/AI/BotCombatUtility');
+    const decision = selector.select(bot, target, 'archer', policy);
     if (!decision || distance(bot, target) > decision.range) return false;
     // Native auto-attacks never yield an idle following tick. Release them
     // only for an available shot; the caller then uses normal combat dispatch.

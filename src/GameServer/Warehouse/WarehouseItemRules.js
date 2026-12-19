@@ -1,5 +1,6 @@
+const ClanGear = require('../Items/ClanGear');
 function canDeposit(item) {
-    return !item.fetchEquipped?.() && !item.fetchPetLocked?.() && !require('../Siege/CastleServices').isRegalia(item.fetchSelfId?.())
+    return !item.fetchEquipped?.() && !ClanGear.locked(item) && !require('../Siege/CastleServices').isRegalia(item.fetchSelfId?.())
         && item.fetchKind?.() !== 'Other.Quest'
         && Number(item.fetchClass2?.()) !== 3;
 }

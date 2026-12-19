@@ -46,15 +46,14 @@ async function learn(c, itemId, recipeId) {
 async function craft(c, recipeId, n = 1) {
     const recipe = Recipes.resolveByRecipeId(recipeId), packet = Buffer.alloc(5);
     packet.writeInt32LE(recipeId, 1);
+    c.session.actor.setMp(0);
+    await Database.execute(['UPDATE characters SET mp = 0 WHERE id = ?', [c.id]]);
     for (let i = 0; i < n; i++) {
-        // Regeneration between crafts replenishes the actor; the craft packet spends real MP.
-        c.session.actor.setMp(c.session.actor.fetchMaxMp());
-        await Database.execute(['UPDATE characters SET mp = ? WHERE id = ?', [c.session.actor.fetchMp(), c.id]]);
-        const before = await c.amount(recipe.productId), mp = c.session.actor.fetchMp();
+        const before = await c.amount(recipe.productId);
         assert.equal(await Make(c.session, packet), true);
         assert.equal(await c.amount(recipe.productId), before + recipe.productCount);
-        assert.equal(c.session.actor.fetchMp(), mp - recipe.mpCost);
-        assert.equal((await c.world.character(c.id)).mp, mp - recipe.mpCost);
+        assert.equal(c.session.actor.fetchMp(), 0);
+        assert.equal((await c.world.character(c.id)).mp, 0);
         c.session.actor.automation.abortAll(c.session.actor, { notifyClient: false });
     }
 }
@@ -128,11 +127,9 @@ async function guildsman(c, { artisan = false, weak = false, stopAtRecipe = fals
     await c.reopen(); await c.click(216, 'handin', 7210); assert.equal(c.cond(216), 6);
     for (const [item, n] of [[1880, 7], [1865, 70], [1458, 70]]) await Service.giveItem(c.session, item, n);
     await realActor(c);
-    const packet = Buffer.alloc(5); packet.writeInt32LE(315, 1);
-    c.session.actor.setMp(0);
-    assert.equal(await Make(c.session, packet), false);
-    assert.equal(await c.amount(3139), 0); assert.equal(await c.amount(3134), 7);
-    await craft(c, 315, 6);
+    await craft(c, 315);
+    assert.equal(await c.amount(3139), 1); assert.equal(await c.amount(3134), 6);
+    await craft(c, 315, 5);
     assert.equal(await c.event(216, 'bribes', 7103), false, 'seven rings are required');
     await craft(c, 315); await c.click(216, weak ? 'virtues' : 'bribes', 7103);
     const after = await c.world.character(c.id);

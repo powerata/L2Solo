@@ -1,4 +1,6 @@
 'use strict';
+// This fixture pins the original station grants and unsupported C4 items.
+process.env.BOT_GLOBAL_MARKET = 'false';
 const assert = require('node:assert/strict');
 require('./helpers/isolatedSocialDatabase')('item-source-catalog');
 require('../src/Global');

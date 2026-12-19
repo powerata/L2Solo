@@ -79,6 +79,10 @@ class ItemModel {
         return this.model.characterId ?? 0;
     }
 
+    fetchClanOwnerId() {
+        return Number(this.model.clanOwnerId) || 0;
+    }
+
     fetchAmount() {
         return this.model.amount ?? 1;
     }

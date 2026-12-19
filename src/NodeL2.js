@@ -68,6 +68,8 @@ function writeFinalState() {
         } while (CharacterWriteQueue.pendingCount() > 0 && ++round < FINAL_FLUSH_ROUNDS);
         const unsaved = CharacterWriteQueue.pendingCount();
         if (unsaved > 0) utils.infoWarn('DB', 'exit leaves buffered state of %d characters unsaved', unsaved);
+        try { await invoke('GameServer/Clan/ClanMemberPerformance').stop(); }
+        catch (error) { utils.infoWarn('DB', 'final clan performance flush failed: %s', error.message); }
         try { await Database.close(); }
         catch (error) { utils.infoWarn('DB', 'graceful SQLite close failed: %s', error.message); }
     })();
@@ -229,6 +231,7 @@ async function startServer() {
             utils.infoSuccess('DB', 'reclaimed unused SQLite space pages=%d bytes=%d', result.freePages, result.reclaimedBytes);
         }
     }).then(() => ClanService.init()).then(async () => {
+        await invoke('GameServer/Clan/ClanMemberPerformance').start();
         GeodataEngine.init();
         invoke('GameServer/Geodata/NpcInteractionGeometry').init();
         await World.init();

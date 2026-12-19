@@ -64,7 +64,7 @@ function freesSpace(state, leaf) {
         if (left > 0) {
             let removed = 0;
             inventory[input.selfId] = { ...item, amount: left,
-                ...(item.instances ? { instances: item.instances.filter(row => row.equipped || removed++ >= amount) } : {}) };
+                ...(item.instances ? { instances: item.instances.filter(row => row.equipped || row.clanOwnerId || removed++ >= amount) } : {}) };
         }
         else delete inventory[input.selfId];
     }

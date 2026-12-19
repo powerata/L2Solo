@@ -12,6 +12,7 @@ const LifeEvents = invoke('GameServer/Bot/Population/BotLifeEvents');
 const CraftShopService = invoke('GameServer/Bot/Economy/CraftShopService');
 const PurchaseFunding = invoke('GameServer/Bot/Economy/PurchaseFunding');
 const WealthDecision = require('./WealthCraftDecision');
+const { deliveryTown } = require('./ProductionSalePolicy');
 const Commit = require('./EconomyCommit');
 const { personalOfferAllowed } = require('../Population/PartyAdmission');
 const Price = require('./PriceDecision');
@@ -22,14 +23,12 @@ const Sources = () => { ColdOccupationSources.initialise(); return ColdOccupatio
 
 // Spending asks the build's own question (WealthDecision.stepStands) on the one recipe,
 // batch count and exit the worker chose, with the build's reads as they stand now.
-const mpChanged = (state, recipe, batches) => Number(state.vitals?.mp || 0) < Number(recipe.mpCost || 0) * batches;
 function recheck(state, step = {}, knownRecipes = Workshops.cachedRecipes(state.characterId), refusal = null) {
     const why = {}, no = reason => { if (refusal) Object.assign(refusal, { reason, recipeId: Number(step.recipeId) }); return null; };
     const recipe = Recipes.resolveByRecipeId(Number(step.recipeId)), batches = Number(step.batches || 1);
     const packet = state.stats?.money;
     if (!recipe || !CraftShopService.canCraft(state, recipe) || !Number.isSafeInteger(batches)
         || batches < 1 || batches > 64 || !Array.isArray(packet) || !(Packet.hourAdena(packet) > 0) || !(Packet.moneyPrice(packet) > 0)) return no('recipe_state');
-    if (mpChanged(state, recipe, batches)) return no('mp_changed');
     const prepared = Policy.drain(Sources().prepare(state, { board: AfkTrade.boardIndex(), timestamp: Date.now(), targetRecipe: recipe,
         stock: step.ownReserve > 0 ? { itemId: Number(recipe.productId), target: Number(step.ownReserve) } : null }));
     if (!prepared) return no('no_plan');
@@ -118,16 +117,13 @@ async function rejectedWork(current, accepted, why, recipeId) {
 // recipe, its inputs or product moved since the decision, or a unit its reserves keep
 // (economy_material_protected). An outcome, not a fault: every own craft (wealth, shot)
 // marks the recipe refused until the next town look (rejectAccepted).
-const CRAFT_REFUSALS = new Set(['craft_recipe_changed', 'craft_recipe_materials_changed', 'craft_product_changed',
+const CRAFT_REFUSALS = new Set(['craft_recipe_changed', 'craft_skill_changed', 'craft_recipe_materials_changed', 'craft_product_changed',
     'craft_product_template_changed', 'craft_material_identity_changed', 'craft material changed',
     'economy_material_protected']);
 const craftRefused = error => CRAFT_REFUSALS.has(error?.message);
 // refusal: { reason, recipeId, kind: the craft's name in the count, wealth by default }.
 async function rejectAccepted(state, accepted = state, refusal = null) {
     const current = LifeState.cachedState(state.characterId) || state;
-    // Short of MP is no fault of the decision: the step waits for the mana and is
-    // counted (a craft planned before a fight that spent it).
-    if (refusal?.reason === 'mp_changed') { DecisionEvents.refused(`${refusal.kind || 'wealth'}:mp_changed`); return current; }
     const next = await rejectedWork(current, accepted, `${refusal?.kind || 'wealth'}:${refusal?.reason || 'source'}`, refusal?.recipeId);
     return next === current ? current : await LifeState.upsertState(next, 'wealth_craft_source_rejected') || current;
 }
@@ -140,14 +136,11 @@ async function execute(state, opportunity, options = {}) {
     }
     const recipe = opportunity.recipe;
     const batches = Math.min(64, Math.max(1, Number(opportunity.batches || 1)));
-    if (!Number.isSafeInteger(batches) || mpChanged(state, recipe, batches)) {
-        DecisionEvents.refused('wealth:mp_changed');
-        return { state, crafted: false, reason: 'mp_changed' };
-    }
+    if (!Number.isSafeInteger(batches)) return { state, crafted: false, reason: 'invalid_batches' };
     if (opportunity.basket.owned.length) {
         const physical = await Database.fetchItems(state.characterId, 'wealth_craft_physical');
         if (opportunity.basket.owned.some((stock) => physical
-            .filter((item) => Number(item.selfId) === Number(stock.selfId) && !item.equipped)
+            .filter((item) => Number(item.selfId) === Number(stock.selfId) && !item.equipped && !item.clanOwnerId)
             .reduce((count, item) => count + Number(item.amount || 0), 0) < Number(stock.count))) {
             return { state: await rejectAccepted(state, state, { reason: 'owned_materials_changed', recipeId: recipe.recipeId }), crafted: false, reason: 'owned_materials_changed' };
         }
@@ -197,7 +190,7 @@ async function execute(state, opportunity, options = {}) {
     }
 
     if (opportunity.exit.type === 'afk' && (!personalOfferAllowed(opportunity.exit.offer, current)
-        || current.currentRegion === opportunity.exit.offer.town && !AfkTrade.offers(recipe.productId, AfkTrade.BUY,
+        || current.currentRegion === deliveryTown(current, opportunity.exit.offer) && !AfkTrade.offers(recipe.productId, AfkTrade.BUY,
         { characterId: current.characterId }).some((offer) => (
         Number(offer.recordId) === Number(opportunity.exit.offer.recordId)
             && Number(offer.lineId) === Number(opportunity.exit.offer.lineId)
@@ -218,7 +211,6 @@ async function execute(state, opportunity, options = {}) {
         slot: Number(opportunity.template.etc?.slot || 0)
     };
     let success = false, units = 0;
-    let remainingMp = Number(current.vitals?.mp || 0);
     let admission = null;
     try {
         admission = await Commit.admit(current, Commit.KINDS.craft);
@@ -230,7 +222,6 @@ async function execute(state, opportunity, options = {}) {
         if (crafted?.coldLifeRow) current = Commit.acceptRow(crafted.coldLifeRow);
         success = crafted?.success === true;
         units = Number(crafted?.units || 0);
-        remainingMp = Number(crafted?.mp ?? current.vitals?.mp);
     } catch (error) {
         const failed = withOutcome(craftRefused(error) ? await rejectedWork(LifeState.cachedState(current.characterId) || current, state, 'wealth:craft_failed', recipe.recipeId) : current, opportunity, 'craft_rejected',
             { spent, error: String(error?.message || error) });
@@ -238,9 +229,7 @@ async function execute(state, opportunity, options = {}) {
             crafted: false, reason: 'craft_rejected' };
     } finally { if (admission) Commit.finish(current.characterId, admission.command); }
 
-    current = await refreshCraftedInventory({ ...current, vitals: {
-        ...(current.vitals || {}), mp: remainingMp
-    } }, recipe);
+    current = await refreshCraftedInventory(current, recipe);
     current = await LifeState.upsertState(withOutcome(current, opportunity, success ? 'crafted' : 'failed_roll',
         { spent }), 'wealth_craft_resolved') || current;
     if (!success) {
@@ -255,7 +244,7 @@ async function execute(state, opportunity, options = {}) {
     let sold = false;
     let revenue = 0;
     const exit = opportunity.exit;
-    if (exit.type === 'afk' && current.activity === 'shopping' && current.currentRegion === exit.offer.town) {
+    if (exit.type === 'afk' && current.activity === 'shopping' && current.currentRegion === deliveryTown(current, exit.offer)) {
         // A buy ad is answered in its town; elsewhere the product waits
         // for the bot's sale, which goes there when it pays (MarketPricing.disposition).
         const offer = AfkTrade.offers(recipe.productId, AfkTrade.BUY, { characterId: current.characterId })
@@ -277,7 +266,7 @@ async function execute(state, opportunity, options = {}) {
                 const done = AfkTrade.committedTrade(trade, current.characterId);
                 if (done.committed) {
                     const actualUnits = Number(trade.amount ?? trade.units ?? 0);
-                    revenue = Number(trade.totalPrice ?? trade.received ?? 0);
+                    revenue = Number(trade.received ?? (Number(trade.totalPrice || 0) - Number(trade.fee || 0)));
                     sold = actualUnits >= units;
                     current = done.state || current;
                     if (done.hot) return { state: current, crafted: true, sold, spent, revenue, reason: 'bot_went_hot' };
@@ -305,7 +294,7 @@ function opportunities(state, { hourAdena, worth, timestamp = Date.now() } = {})
     if (!eligible(state)) return [];
     const known = state.stats?.workshop?.entries || [];
     const opportunity = chooseOpportunity(state, known, { hourAdena, hunt: { perHour: hourAdena }, worth, timestamp, insideContext: true,
-        ...invoke('GameServer/Bot/Population/ColdOccupationSources').craftLabour(state, timestamp) });
+        ...invoke('GameServer/Bot/Population/ColdOccupationSources').craftLabour(state) });
     return opportunity ? [{ ...opportunity, value: opportunity.expectedProfit, activity: 'crafting' }] : [];
 }
 

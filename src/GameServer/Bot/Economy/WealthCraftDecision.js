@@ -1,4 +1,5 @@
 'use strict';
+const ClanGear = require('../../Items/ClanGear');
 // Pure worker decisions. Monetary/physical settlement remains on main.
 const Policy = require('./WealthCraftPolicy');
 const Profit = require('./CraftProfitPolicy');
@@ -15,8 +16,9 @@ function exitValue(...args) { return require('../Population/ColdOccupationSource
 function exitsFor(state, recipe, template, trip, options, existingOutput) {
     const result = [];
     for (const offer of options.offersFor?.(recipe.productId, 3, state.characterId) || []) {
+        const town = require('./ProductionSalePolicy').deliveryTown(state, offer);
         const exit = { type: 'afk', conditional: !!offer.conditional, price: Number(offer.price), count: Number(offer.count), offer,
-            town: offer.town, trip: trip(offer.town), tripDetails: trip.details?.(offer.town), repeatable: false };
+            town, trip: trip(town), tripDetails: trip.details?.(town), repeatable: false };
         result.push(require('./PriceDecision').prospectiveExit(state, exit, { board: options.board, timestamp: options.timestamp }));
     }
     if (options.board) result.push(...Policy.drain(require('./ProductionSalePolicy').exits(state, recipe, {
@@ -42,7 +44,8 @@ function eligible(state, { ownLines = [], now = Date.now() } = {}) {
     return true;
 }
 function freeAmount(state, item, reserved = {}) {
-    return freeUnits(state, item, reserved, item.equippedCount, item.starterMobLootAmount);
+    const worn = Number(item.equippedCount || (item.equipped ? item.amount ?? 1 : 0));
+    return freeUnits(state, item, reserved, worn + ClanGear.looseLoans(item), item.starterMobLootAmount);
 }
 // freeAmount of an item by id (none in the bag: 0), against the bot's reserves (reserved:
 // ItemDisposition.reservedEquipmentAmounts, read here when not given): what a craft or a

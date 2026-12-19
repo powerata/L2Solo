@@ -2,12 +2,14 @@ const { speech: botText } = require('./BotSpeechLanguage');
 const Memory = invoke('GameServer/Social/InteractionMemoryRuntime');
 const Policy = require('../../Social/RevengePolicy');
 const { hotStanding } = require('../../Social/PvpAggression');
+const Territory = require('../../Clan/ClanTerritory');
 const Threats = invoke('GameServer/Bot/AI/BotPvpThreats');
 const Risk = invoke('GameServer/Bot/AI/BotPvpRisk');
 const Arena = invoke('GameServer/World/ArenaCombatRules');
 const Voice = invoke('GameServer/Bot/AI/BotChatVoice');
 const Budget = invoke('GameServer/Bot/AI/BotPvpChat');
 const Participation = invoke('GameServer/Bot/AI/BotConflictParticipation');
+const PvpPolicy = require('./BotPvpPolicy');
 
 const EnemyMet = require('../Population/EnemyMet');
 const Situations = require('../Situations');
@@ -51,10 +53,23 @@ function allows(session, target, now = Date.now()) {
     const objective = session?.pvpRevenge;
     if (!objective || objective.target !== target || objective.expiresAt <= now || !eligible(session, target) ||
         Threats.distance(session.actor, target) > Threats.PARTY_RADIUS) return false;
+    if (!objective.startedAt && objective.opener === session) {
+        // The borrowed first strike lasts only as long as the original order.
+        // Both the planner and the native impact check pass through here.
+        const initiator = objective.initiator;
+        return initiator !== session && initiator.pvpRevenge === objective && initiator.pvpDefense?.action === 'fight'
+            && allows(initiator, target, now) && Risk.sameParty(session, initiator)
+            && Threats.distance(session.actor, initiator.actor) <= Threats.PARTY_RADIUS
+            && canOpen(session, objective, now);
+    }
     if (objective.reason === 'clan_war') return invoke('GameServer/Clan/ClanWarRuntime').between(session.actor, target).mutual;
+    if (objective.reason === 'territory' && !Territory.allowed(objective.territory, session.actor, target, now,
+        { started: !!objective.startedAt })) return false;
     if (objective.reason === 'continued_encounter') {
         const e = session.pvpEncounter, ownId = Number(session.actor.fetchId()), targetId = Number(target.fetchId());
         const side = e?.sides.find(s => s.memberIds.includes(ownId));
+        if (e?.reason === 'territory' && side === e.sides[0]
+            && !Territory.allowed(e.territory, session.actor, target, now, { started: true })) return false;
         return e?.expiresAt > now && (e.reason !== 'clan_war' || invoke('GameServer/Clan/ClanWarRuntime').between(session.actor, target).mutual)
             && side && e.sides.some(s => s !== side && s.memberIds.includes(targetId))
             && ['initiator', 'target', 'support'].includes(new Map(e.roles).get(ownId));
@@ -129,6 +144,31 @@ function warAlly(member, initiator, target) {
         && Threats.distance(initiator.actor, member.actor) <= Threats.PARTY_RADIUS;
 }
 
+function canOpen(member, objective, now) {
+    const { reason, target, participation } = objective;
+    if (!Participation.autonomous(member) || member.followPlayerSession || member.staticService ||
+        member.pvpEncounter || PvpPolicy.supportOnly(member.actor)) return false;
+    if (reason === 'clan_war') return invoke('GameServer/Clan/ClanWarRuntime').between(member.actor, target).mutual;
+    if (!participation || !Participation.supports(participation, member) || hotStanding(member.actor).karma > 0) return false;
+    return reason !== 'territory' || Territory.allowed(objective.territory, member.actor, target, now);
+}
+
+// A support initiator can warn the enemy without having a useful hostile
+// spell. Wake just one approved attacker. Only onAttack starts the episode.
+function assignOpener(session, target, members, now) {
+    const objective = session.pvpRevenge;
+    if (!objective || objective.initiator !== session || objective.target !== target || objective.startedAt ||
+        objective.reason === 'continued_encounter' || objective.opener?.pvpRevenge === objective) return;
+    const opener = members.find(member => member !== session && canOpen(member, objective, now)
+        && eligible(member, target) && Threats.distance(member.actor, target) <= Threats.PARTY_RADIUS
+        && Participation.available(member, now) && Threats.visible(member.actor, target));
+    if (!opener) return;
+    objective.opener = opener;
+    opener.pvpRevenge = objective;
+    opener.nextPvpChatAt = Math.max(Number(opener.nextPvpChatAt || 0), objective.expiresAt);
+    invoke('GameServer/Bot/BotAI').promoteForPlayerInteraction(opener, 'party_pvp_attack');
+}
+
 function request(session, target, reason, lines, attack = true, now = Date.now(), rng = Math.random, revengeRoll = null) {
     if (session.pendingPvpProvocation || session.pvpDefense || session.pvpRevenge || !eligible(session, target)) return false;
     // A war fight takes no participation vote: the clan's war decides who joins (warAlly).
@@ -150,6 +190,42 @@ function ready(session, reason) {
         && !session.pendingPvpProvocation && ['hunting', 'resting', 'following'].includes(session.plan)
         && (reason !== 'clan_war' || require('../../Clan/ClanWarConfig').enabled && !session.followPlayerSession && !session.pvpEncounter)
         && invoke('GameServer/Effects/EffectRestrictions').canUseBasicAction(session.actor);
+}
+// A guard uses an ordinary first strike. The only speech is the unaffiliated
+// visitor's warning; if the area's speech budget is spent, try later.
+function territory(session, target, order, warn, now) {
+    const refused = { ok: false };
+    if (!ready(session, 'clan_war') || session.spotRelocation || !eligible(session, target)
+        || !Territory.allowed(order, session.actor, target, now, { warning: warn })
+        || !stillWanted(session, { target }, now) || Threats.context(session, now).threats.length
+        || !require('../../Social/PvpAggression').normalize(require('../Population/PopulationConfig').pvpAggression)) return refused;
+    const key = decisionKey(session, target, 'territory', now);
+    const participation = Participation.prepare(session, target, now, seeded(String(key)));
+    if (participation?.blocked || participation?.deescalated) return refused;
+    const allyAllowed = member => Number(member.actor.fetchClanId?.()) === order.clanId
+        && Participation.supports(participation, member) && Participation.available(member, now);
+    const risk = Risk.defenseDecision(session, [target], { key, allyAllowed });
+    if (risk.action !== 'fight' || risk.verdict === 'weaker' || Threats.protectedTarget(session, target, now)) return refused;
+    if (warn) {
+        if (!session.dataSendToOthers || !Budget.canSend(session, 'territory', now)) return refused;
+        const name = String(target.fetchName?.() || '').replace(/[\x00-\x1f]/g, '').slice(0, 24);
+        const text = botText("{0}, our clan holds this camp. Leave now or we attack.", name);
+        session.dataSendToOthers(invoke('GameServer/Network/Response').speak(session.actor, { kind: 0, text }), session.actor);
+        Budget.record(session, 'territory', now);
+        session.nextPvpChatAt = now + ENCOUNTER_MS;
+        const visitor = target.session;
+        if (ready(visitor, 'clan_war') && !visitor.hotBackgroundPartyId && !visitor.coldLifeState?.party?.partyId
+            && Risk.defenseDecision(visitor, [session.actor], { key }).action === 'flee') {
+            require('./DecisionEvents').raiseDecision(visitor, 'contest_lost', {
+                payload: { spotId: order.spotId, reason: 'territory' } });
+        }
+        return { ok: true, warned: true };
+    }
+    session.pvpRevenge = { target, initiator: session, reason: 'territory', territory: order,
+        expiresAt: now + ENCOUNTER_MS, participation };
+    session.nextPvpChatAt = Math.max(Number(session.nextPvpChatAt || 0), now + ENCOUNTER_MS);
+    invoke('GameServer/Bot/BotAI').promoteForPlayerInteraction(session, 'territory');
+    return { ok: true, pvp: true };
 }
 const LINES = {
     revenge: name => [botText("{0}, we still have a score to settle.", name), botText("I remember what you did, {0}.", name),
@@ -220,11 +296,12 @@ function onAttack(attacker, target, now = Date.now(), rng = Math.random) {
     let objective = session.pvpRevenge;
     if (!objective && session.pvpDefense) return; // self-defense already shares aggressors
     if (objective && !allows(session, target, now)) return;
+    if (objective?.opener) delete objective.opener;
     const party = Threats.members(session);
     if (objective?.reason === 'clan_war') {
         objective.startedAt ||= now;
         objective.expiresAt = now + ENCOUNTER_MS;
-            for (const member of party) if (member !== session && warAlly(member, session, target)) {
+        for (const member of party) if (member !== session && warAlly(member, session, target)) {
             member.pvpRevenge = { ...objective, initiator: session };
         }
         return;
@@ -245,6 +322,7 @@ function onAttack(attacker, target, now = Date.now(), rng = Math.random) {
     }
     objective.expiresAt = now + ENCOUNTER_MS;
     for (const member of party) {
+        if (objective.reason === 'territory' && !Territory.allowed(objective.territory, member.actor, target, now, { started: true })) continue;
         if (!String(member.accountId || '').startsWith('bot_') || member === session ||
             !Participation.supports(objective.participation, member) || member.staticService || member.arenaEphemeral ||
             (member.pvpRevenge !== objective && objective.participation && !Participation.available(member, now)) ||
@@ -259,4 +337,4 @@ function onAttack(attacker, target, now = Date.now(), rng = Math.random) {
     }
 }
 
-module.exports = { decisionKey, request, flushPending, meet, fromSpot, playerSeen, onAttack, allows, eligible, ENCOUNTER_MS, NOTICE_RADIUS };
+module.exports = { decisionKey, request, flushPending, meet, territory, fromSpot, playerSeen, assignOpener, onAttack, allows, eligible, ENCOUNTER_MS, NOTICE_RADIUS };

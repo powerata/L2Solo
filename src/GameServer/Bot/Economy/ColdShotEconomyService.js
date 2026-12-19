@@ -21,6 +21,8 @@ const OfferQuery = require('./OfferQuery');
 const Basket = require('./WealthCraftPolicy');
 const ShotFunding = require('./ShotProductionFunding');
 const Production = require('./ProductionPolicy');
+const { deliveryTown } = require('./ProductionSalePolicy');
+const { globalMarket } = require('../../AfkTrade/BoardRules');
 // The one purchase path (a trip to the seller's town), loaded on use.
 const ColdMarket = () => invoke('GameServer/Bot/Economy/ColdMarketService');
 
@@ -35,11 +37,13 @@ const active = new Set();
 // Recheck only the published physical quantity, exit and crystal source. The
 // shared immutable NPC adjacency is initialised once; dynamic reads touch at
 // most five indexed raw rows for each selected ingredient.
-function recheck(state, selected, { physicalOnly = false } = {}) {
+function recheck(state, selected) {
     const recipe = Recipes.resolveByRecipeId(Number(selected?.recipeId)), batches = Number(selected?.batches);
     const packet = state.stats?.money;
     if (!recipe || !SHOT_RECIPE_IDS.includes(Number(recipe.recipeId)) || !CraftShopService.canCraft(state, recipe)
         || !Number.isSafeInteger(batches) || batches < 1 || batches > 64
+        // A saved command with projected future batches needs a new funding decision.
+        || selected.horizonBatches !== undefined && selected.horizonBatches !== batches
         || !Array.isArray(packet) || !(Packet.hourAdena(packet) > 0) || !(Packet.moneyPrice(packet) > 0)) return null;
     const Source = require('../Population/ColdOccupationSources'); Source.initialise();
     const board = AfkTrade.boardIndex(), Fields = require('../../AfkTrade/BoardIndex');
@@ -111,6 +115,7 @@ function recheck(state, selected, { physicalOnly = false } = {}) {
             { ownerId: state.characterId, price: exit.price, count: exit.count });
         if (limit) return null;
         exit.cheaperUnits = cheaperUnits;
+        exit.town = deliveryTown(state, exit.offer);
         exit.trip = trip(exit.town); exit.tripDetails = trip.details?.(exit.town);
         exit = Price.prospectiveExit(state, exit, { board });
         const output = ownStock.get(Number(recipe.productId));
@@ -124,14 +129,14 @@ function recheck(state, selected, { physicalOnly = false } = {}) {
     // call; none in the field (a crafter buys only where it stands, ColdMarketService.acquire).
     const here = state.activity === 'shopping' ? state.currentRegion : null;
     const purchase = (id, amount, query = {}) => {
-        if (!here || id === gearId && sourceCode === -3 && hintedTown !== here) return null;
+        if (!here || id === gearId && sourceCode === -3 && hintedTown !== here && !globalMarket()) return null;
         const npcOffers = query.npc === true && Production.allowsNpcShot(id) ? Source.npcOffersFor(id) : [];
         const best = OfferQuery.cheapestTown(board, id, { amount, cost: trip, excludeOwner: state.characterId,
             quoteDepth: Price.QUOTE_DEPTH, towns: [here], npcOffers,
             accept: line => !Number(line.enchant || 0) && OfferQuery.admits(line, state) });
         return best?.whole ? { ...best, tripDetails: trip.details?.(best.town), selfId: Number(id) } : null;
     };
-    let gear = null;
+    let gear = null, dualQuote = null;
     if (hint && gearId > 0) {
         const template = ItemIndex.find(DataCache.items, gearId), crystals = Number(template?.etc?.cristals || 0);
         if (sourceCode === 0) {
@@ -140,9 +145,10 @@ function recheck(state, selected, { physicalOnly = false } = {}) {
                 : board.records.get(Number(hint[2]))?.find(row => Number(row.lineId) === Number(hint[3]));
             if (!line || line.storeType !== AfkTrade.SELL || line.ownerId === Number(state.characterId) || line.selfId !== gearId
                 || !compact && line.price !== Number(hint[4]) || line.revision !== Number(hint[5]) || Number(line.enchant || 0)) return null;
-            gear = { ...Fields.offerFields(line), selfId: gearId, crystals, source: 'afk', ownerId: line.ownerId,
-                offer: Fields.offerFields(line), sourcePlan: { selfId: gearId, town: line.town, count: 1,
-                    cost: Number(line.price), landed: Number(line.price) + trip(line.town), npc: 0,
+            const town = deliveryTown(state, line);
+            gear = { ...Fields.offerFields(line), town, selfId: gearId, crystals, source: 'afk', ownerId: line.ownerId,
+                offer: Fields.offerFields(line), sourcePlan: { selfId: gearId, town, count: 1,
+                    cost: Number(line.price), landed: Number(line.price) + trip(town), npc: 0,
                     lines: [{ line, count: 1, price: Number(line.price) }] } };
         } else if (sourceCode === -2) {
             const quote = Source.npcOffersFor(gearId).find(row => row.town === hintedTown && Number(row.price) === Number(hint[4]));
@@ -150,6 +156,11 @@ function recheck(state, selected, { physicalOnly = false } = {}) {
             gear = { ...quote, selfId: gearId, crystals, source: 'npc', ownerId: 0,
                 sourcePlan: { selfId: gearId, town: quote.town, count: 1, cost: Number(quote.price),
                     landed: Number(quote.price) + trip(quote.town), npc: 1, npcPrice: Number(quote.price), lines: [] } };
+        } else if (Policy.isDualCode(sourceCode)) {
+            if (!globalMarket() || !here || !neededIds.has(CRYSTAL_BY_RANK.c)) return null;
+            dualQuote = require('./DualCrystalSupply').best(state);
+            if (!dualQuote || dualQuote.selfId !== gearId || dualQuote.town !== hintedTown
+                || Policy.dualCode(dualQuote.mode) !== sourceCode || dualQuote.price !== Number(hint[4])) return null;
         } else if (sourceCode === -1 && !(ownStock.get(gearId)?.count > 0)) return null;
         else if (sourceCode > 0 && (!scrap || Number(scrap.productId) !== gearId)) return null;
         else if (sourceCode === -3 && !hintedTown) return null;
@@ -160,13 +171,14 @@ function recheck(state, selected, { physicalOnly = false } = {}) {
         ? { ...personal, target: Math.max(Number(personal.target || 0), Number(selected.ownReserve)) } : null;
     if (stock) ownStock.get(Number(recipe.productId)).count = Math.max(0,
         Number(state.inventory?.[recipe.productId]?.amount || 0) + Number(state.acceptedIncoming?.[recipe.productId] || 0) - stock.target);
-    const options = { ownStock, ownLines, stock, physicalOnly, ownIncludesIncoming: true, knownRecipes: scrap ? [{ recipeId: scrap.recipeId }] : [],
+    const options = { ownStock, ownLines, stock, dualQuote, ownIncludesIncoming: true, knownRecipes: scrap ? [{ recipeId: scrap.recipeId }] : [],
         itemTemplate: id => ItemIndex.find(DataCache.items, Number(id)), gearRowsFor: () => gear ? [gear] : [],
         prepareTrip: function* (town) { yield 'trip'; return trip.details?.(town) || { known: false }; },
         preparePurchase: function* (owner, id, amount, query) { yield 'quote'; return purchase(id, amount, query); },
         prepareExits: function* () { yield 'exit'; return [exit]; } };
     const candidate = require('./WealthCraftPolicy').drain(Policy.recipeShotSearch(state, recipe, context, options));
     if (!candidate || Number(candidate.gear?.selfId || 0) !== gearId && gearId > 0) return null;
+    if (dualQuote && candidate.gear?.source !== 'dual') return null;
     return candidate;
 }
 
@@ -174,23 +186,6 @@ function marketSnapshot(now = Date.now(), ownState = null) {
     Workshops.init();
     const index = ShotMarketIndex.native();
     return { ...index.marketSnapshot(now, ownState), offersFor: (...args) => index.offersFor(...args) };
-}
-
-function recheckSeries(state, first, selected) {
-    const count = selected.horizonBatches;
-    if (count === undefined) return first;
-    if (!Number.isSafeInteger(count) || count < Number(selected.batches) || count > 64) return null;
-    if (count === Number(selected.batches)) return first;
-    const Horizon = require('./ShotProductionHorizon');
-    const projected = Horizon.projectState(state, first.recipe, first.context);
-    if (!projected) return null;
-    const series = recheck(projected, { ...selected, batches: count, horizonBatches: undefined });
-    if (!series || !Horizon.sameSource(first.gear, series.gear)) return null;
-    for (const purchase of first.basket.purchases) {
-        if (series.basket.purchases.some(row => row.selfId === purchase.selfId && row.town !== purchase.town)) return null;
-    }
-    const valued = Horizon.value(series, state, first, first.context);
-    return valued && require('./ShotProductionFunding').canFund(state, valued, first.context) ? valued : null;
 }
 
 function noteBuyer(state) { ShotMarketIndex.native().update(state); }
@@ -210,15 +205,15 @@ const recipeDemandStats = (state, wanted) => ({ ...(state.stats || {}), shotReci
 async function obtainRecipe(state, selected, now) {
     const { recipe, route } = selected;
     const hourAdena = invoke('GameServer/Bot/AI/BotHuntEfficiency').hourValue(state, now).perHour;
-    if (!((selected.production || route)?.profit > 0)) return state;
+    if (!(route?.profit > 0)) return state;
     const itemId = Number(recipe.recipeItemId);
     const valueHours = Number(selected.recipeDecision?.best?.valueHours ?? route.valueHours ?? route.profit / hourAdena);
     const funding = selected.recipeDecision?.best?.funding || { valueHours };
     const maxSpend = Math.floor(Math.min(PurchaseFunding.spendable(state, 0, funding),
         Number(selected.recipeDecision?.best?.purchaseCap ?? Infinity)));
     const wanted = state.stats?.shotRecipeDemand;
-    const plannedBatches = Number(selected.production?.batches || route.batches);
-    const inputCash = Number((selected.production || route).valuation?.cashNow);
+    const plannedBatches = Number(route.batches);
+    const inputCash = Number(route.valuation?.cashNow);
     if (!Number.isFinite(inputCash) || inputCash < 0) return state;
     if (!wanted || Number(wanted.itemId) !== itemId
         || Number(wanted.recipeId) !== Number(recipe.recipeId) || Number(wanted.batches) !== plannedBatches
@@ -240,10 +235,11 @@ async function obtainRecipe(state, selected, now) {
     if (!offer) return state;
     try {
         // The recipe is bought here or not at all (one purchase path: no crafter errand).
+        const town = deliveryTown(state, offer);
         const bought = await ColdMarket().acquire(state, itemId, 1, { money: maxSpend, maxPrice: maxSpend,
-            ...funding, npc: false, purpose: 'recipe', timestamp: now, quoteDepth: 5, towns: [offer.town],
-            sourcePlan: { selfId: itemId, town: offer.town, cost: Number(offer.price),
-                landed: Number(offer.price) + Number(route.context.trip?.(offer.town) || 0),
+            ...funding, npc: false, purpose: 'recipe', timestamp: now, quoteDepth: 5, towns: [town],
+            sourcePlan: { selfId: itemId, town, cost: Number(offer.price),
+                landed: Number(offer.price) + Number(route.context.trip?.(town) || 0),
                 npc: 0, lines: [{ line: offer, count: 1, price: Number(offer.price) }] } });
         if (!bought.bought || bought.hot) return bought.state;
         const learned = await LifeState.learnCraftableRecipes(bought.state, { recipeIds: [Number(recipe.recipeId)] }) || bought.state;
@@ -306,6 +302,27 @@ async function obtainCrystals(state, candidate, batches) {
     if (!gear) return { state, ready: false };
     if (gear.source === 'crystals') return buyMaterial(state, candidate.crystalId, needed, gear.price, false, candidate.r,
         candidate.basket.purchases.find(row => row.selfId === candidate.crystalId));
+    if (gear.source === 'dual') {
+        if (state.activity !== 'shopping' || state.currentRegion !== gear.town
+            || candidate.valuation.cashNow > PurchaseFunding.spendable(state, 0, { free: true })) return { state, ready: false };
+        // The native improvement spends the price of both new swords, forges
+        // the pair and breaks it in one transaction. No worn blade is offered.
+        let result;
+        try {
+            result = await Database.applyBotImprovement(state.characterId,
+                { ...gear, amount: 1, funding: { free: true, r: candidate.r } }, { coldState: state });
+        } catch (error) {
+            if (!['improvement_source_changed', 'improvement_missing_materials', 'invalid_bot_dual_crystals']
+                .includes(error.message)) throw error;
+            return { state: await refusedCraft(state, candidate), ready: false };
+        }
+        if (!result?.coldLifeRow) throw Error('improvement_missing_native_snapshot');
+        state = LifeState.acceptLifecycleRow(result.coldLifeRow, 'shot_dual_crystals');
+        const dualStock = { crystalId: gear.crystalId, unitPrice: gear.price / gear.crystals, remaining: gear.crystals };
+        state = await persist({ ...state, stats: { ...state.stats, shotCraft: { ...state.stats.shotCraft, dualStock } } },
+            'shot_dual_stock');
+        return { state, ready: Wealth.freeOf(state, candidate.crystalId) >= needed };
+    }
     const [skill] = await Database.fetchSkill(state.characterId, 248);
     if (Number(skill?.level || 0) < CRYSTAL_SKILL_LEVEL[candidate.rank]) return { state, ready: false };
     const ownedRows = await Database.fetchItems(state.characterId, 'cold_shot_crystals_owned');
@@ -333,7 +350,7 @@ async function obtainCrystals(state, candidate, batches) {
         state = next.state;
         const materials = materialRows(await Database.fetchItems(state.characterId, 'cold_shot_crystals_gear'), gear.recipe);
         if (hotState(state)) return { state: hotState(state), ready: false, hot: true };
-        if (!materials || Number(state.vitals?.mp || 0) < Number(gear.recipe.mpCost)) return { state, ready: false };
+        if (!materials) return { state, ready: false };
         const template = require('../../Item/ItemTemplateIndex').find(DataCache.items, gear.selfId);
         let admitted = null, result;
         try {
@@ -342,8 +359,7 @@ async function obtainCrystals(state, candidate, batches) {
             result = await Database.craftInventoryItems(state.characterId, { materials, coldState: state,
                 recipeId: Number(gear.recipe.recipeId), batches: 1, economyCommand: admitted.command,
                 product: { selfId: gear.selfId, name: template.template.name, amount: 1, stackable: false, slot: template.etc.slot } });
-            state = await acceptMutation(result, { ...consumeMaterials(state, gear.recipe.materials),
-                vitals: { ...state.vitals, mp: Number(result.mp) } }, 'shot_scrap_crafted');
+            state = await acceptMutation(result, consumeMaterials(state, gear.recipe.materials), 'shot_scrap_crafted');
         } catch (error) {
             if (!WealthCraft.craftRefused(error)) throw error;
             return { state: await refusedCraft(state, candidate), ready: false };
@@ -381,24 +397,22 @@ async function craft(state, candidate, index, now) {
     if (hotState(state)) return hotState(state);
     const productPerBatch = Number(candidate.recipe.productCount);
     const orePerBatch = Number(candidate.ore.amount);
-    const mpPerBatch = Number(candidate.recipe.mpCost || 0);
     const batches = Math.min(Policy.batchCount(state, candidate), Number(candidate.maxBatches ?? 64));
     if (batches <= 0) return state;
-    const series = candidate.series || null;
     const held = state.stats?.shotCraft?.preparing;
     const gearTarget = Number(state.stats?.equipmentPlan?.target?.selfId || 0);
     // The piece of gear the crystals come from (bought, crafted or owned) is the kit's
     // too: held from sale until it is crystallized (ItemDisposition.productionInputAmounts).
-    const crystalGear = candidate.gear && candidate.gear.source !== 'crystals' ? Number(candidate.gear.selfId) : 0;
+    const crystalGear = candidate.gear && !['crystals', 'dual'].includes(candidate.gear.source) ? Number(candidate.gear.selfId) : 0;
     if (Number(held?.recipeId) !== Number(candidate.recipe.recipeId)
         || Number(held?.batches) !== batches || Number(held?.gearTarget) !== gearTarget
         || Number(held?.crystalGear || 0) !== crystalGear
         || !held?.gearInputs || Number(held?.at) + 30 * 60 * 1000 <= now
-        || JSON.stringify(state.stats?.shotCraft?.series || null) !== JSON.stringify(series)) {
+        || state.stats?.shotCraft?.series) {
         const gearInputs = Number(held?.gearTarget) === gearTarget && held?.gearInputs
             && Number(held.at) + 30 * 60 * 1000 > now ? held.gearInputs : ItemDisposition.collectedEquipmentInputs(state);
         // Its own preparation: no situation of its own (own outputs are not inputs).
-        state = await persist({ ...state, stats: { ...state.stats, shotCraft: { ...state.stats?.shotCraft, series,
+        state = await persist({ ...state, stats: { ...state.stats, shotCraft: { ...state.stats?.shotCraft, series: null,
             preparing: { recipeId: Number(candidate.recipe.recipeId), productId: Number(candidate.recipe.productId),
                 batches, gearTarget, gearInputs, ...(crystalGear ? { crystalGear } : {}), at: now } } } }, 'shot_craft_preparing');
     }
@@ -424,21 +438,33 @@ async function craft(state, candidate, index, now) {
                 amount: productPerBatch * batches, stackable: true, slot: 0 },
             recipeId: Number(candidate.recipe.recipeId), batches, economyCommand: admitted.command, coldState: state
         });
-        state = await acceptMutation(crafted, { ...consumeMaterials(state, batchRecipe.materials), vitals: {
-            ...(state.vitals || {}), mp: Number(crafted.mp)
-        } }, 'shot_craft_inventory');
+        state = await acceptMutation(crafted, consumeMaterials(state, batchRecipe.materials), 'shot_craft_inventory');
     } catch (error) {
         if (!WealthCraft.craftRefused(error)) throw error;
         return refusedCraft(state, candidate);
     } finally { if (admitted) Commit.finish(state.characterId, admitted.command); }
     if (crafted.success !== true) return state;
     const craftedUnits = Number(crafted.units || 0);
+    const bulk = state.stats?.shotCraft?.dualStock;
+    const remaining = bulk && Math.min(Number(state.inventory?.[bulk.crystalId]?.amount || 0),
+        bulk.remaining - (candidate.crystalId === bulk.crystalId && candidate.gear?.source !== 'dual'
+            ? batches * candidate.requiredCrystals : 0));
+    // Reserve at most the next physical command against a still-open order.
+    // The existing reservation reader subtracts stock and releases withdrawn
+    // bids. Do not book the next command's proceeds in this one.
+    const pending = remaining > 0 && candidate.crystalId === bulk.crystalId && batches === 64
+        && candidate.exit.type === 'afk' && !candidate.exit.conditional
+        && Number(candidate.exit.count) > craftedUnits;
+    const series = pending && { at: now, recipeId: Number(candidate.recipe.recipeId),
+        batches: Math.min(64, Math.ceil((candidate.exit.count - craftedUnits) / candidate.recipe.productCount)),
+        exit: Policy.selectionFor(candidate).exit };
     const saved = await persist({ ...state, stats: { ...(state.stats || {}),
         shotCraft: { recipeId: Number(candidate.recipe.recipeId), productId: Number(candidate.recipe.productId),
+            ...(remaining > 0 ? { dualStock: { ...bulk, remaining } } : {}),
+            ...(series ? { series } : {}),
             amount: craftedUnits, expectedProfit: candidate.profit,
             unitPrice: candidate.salePrice, town: candidate.exit.town,
-            saleKind: candidate.exit.type, at: now,
-            ...(series?.batches > batches ? { series: { ...series,batches:series.batches-batches } } : {}) }
+            saleKind: candidate.exit.type, at: now }
     } }, 'shot_craft_completed') || state;
     await LifeEvents.record(saved.characterId, 'shot_craft', `${saved.name} crafted ${craftedUnits} ${candidate.output.template?.name || 'shots'}`, {
         recipeId: Number(candidate.recipe.recipeId), productId: Number(candidate.recipe.productId),
@@ -458,7 +484,11 @@ async function review(state, now = Date.now(), options = {}) {
         // Gone for its restock, or another errand waits: no craft now.
         if (state.activity === 'traveling' || ColdMarket().pendingErrand(state, now)) return { state };
         const decision = invoke('GameServer/Bot/Population/ColdSimulationCoordinator').economyDecisions.decided(state);
-        const step = Policy.unpackStep(decision?.shot);
+        const forge = state.stats?.shotCraft?.forge;
+        const arrived = forge?.started && state.activity === 'shopping' && state.currentRegion === forge.town;
+        const expired = forge && require('../Population/CombinedErrandPolicy').lapsed(forge.at, now);
+        const step = Policy.unpackStep(decision?.shot || (arrived && !expired ? forge.step : null));
+        if (expired || arrived) state = await saveForge(state, null);
         if (state.stats?.shotCraft?.series && (!craftsShots(state) || step?.wealth
             || !require('./ShotProductionHorizon').retainedBatches(state,AfkTrade.boardIndex(),now)))
             state = await dropSeries(state);
@@ -502,6 +532,28 @@ async function dropRecipeDemand(state, keepItemId = 0) {
     return await persist({ ...state, stats: recipeDemandStats(state, null) }, 'shot_recipe_demand_dropped') || state;
 }
 
+function saveForge(state, forge) {
+    return persist({ ...state, stats: { ...state.stats, shotCraft: { ...state.stats?.shotCraft, forge } } }, 'shot_forge_plan');
+}
+
+// Only continue a completed town visit. The smith never leaves a party,
+// another errand, a clan order or a fight to stock commercial ingredients.
+function acquisitionTravel(state, now = Date.now()) {
+    const forge = state.stats?.shotCraft?.forge;
+    if (!forge || forge.started || state.currentRegion === forge.town || state.activity !== 'shopping'
+        || state.stats?.partyMarketReturn || state.stats?.tradeMeeting || state.stats?.equipmentPlan?.clanGoal
+        || state.stats?.clanPartyObjective || state.stats?.partyRequest || state.stats?.pveEncounter || state.stats?.pvpEncounter
+        || !Policy.eligible(state, now) || require('../Population/CombinedErrandPolicy').lapsed(forge.at, now)) return null;
+    const selected = Policy.unpackStep(forge.step)?.craft;
+    if (!selected || !Policy.isDualCode(selected.gear?.[1])) return null;
+    const candidate = recheck(state, selected);
+    if (!candidate || candidate.gear?.town !== forge.town) return null;
+    const travel = require('./BotImprovementService').acquisitionTravel(state,
+        { activity: 'improving', improvement: candidate.gear }, now);
+    if (!travel) return null;
+    return { ...travel, stats: { ...travel.stats, shotCraft: { ...state.stats.shotCraft, forge: { ...forge, started: true } } } };
+}
+
 async function execute(state, step, now = Date.now()) {
     // An unavailable preparation is not a decision to abandon procurement.
     if (step?.unknown) return state;
@@ -521,9 +573,7 @@ async function execute(state, step, now = Date.now()) {
     if (Array.isArray(selected.gear) && Number(selected.gear[1]) > 0
         && !(await Database.execute(['SELECT recipeId FROM character_recipes WHERE characterId=? AND recipeId=? LIMIT 1',
             [Number(state.characterId), Number(selected.gear[1])]])).length) return state;
-    const hasSeries = Number.isSafeInteger(selected.horizonBatches) && selected.horizonBatches > selected.batches
-        && selected.horizonBatches <= 64;
-    const candidate = recheck(state, selected, { physicalOnly: hasSeries });
+    const candidate = recheck(state, selected);
     // In the field a crafter crafts from its bag only (recheck buys nothing there): a craft
     // that needs a purchase (an input, crystals, gear to crystallize, the recipe) waits for
     // its town visit, where it buys; as a C4 crafter shops in town.
@@ -536,12 +586,6 @@ async function execute(state, step, now = Date.now()) {
         const dropped = step?.recipeTarget ? await dropRecipeDemand(state) : state;
         return WealthCraft.rejectAccepted(dropped, dropped, { kind: 'shot', reason: 'no_basket', recipeId });
     }
-    const production = recheckSeries(state, candidate, selected);
-    if (!production) {
-        if (!inTown) return state;
-        state = await dropSeries(state);
-        return step?.recipeTarget ? dropRecipeDemand(state) : state;
-    }
     if (step?.recipeTarget) {
         if (known || !inTown && !(Number(state.inventory?.[recipe.recipeItemId]?.amount || 0) > 0)) return state;
         const board = AfkTrade.boardIndex(), scrollId = Number(recipe.recipeItemId);
@@ -550,27 +594,28 @@ async function execute(state, step, now = Date.now()) {
         const ask = asks.find(line => line.ownerId !== Number(state.characterId) && !Number(line.enchant || 0)) || null;
         for (let at = 0; at < Math.min(5, bids.length); at++) if (bids[at].ownerId !== Number(state.characterId)
             && (!sale || bids[at].price > sale.price)) sale = bids[at];
-        const decision = ShotFunding.recipePaths(state, recipe, { route: production, sale, allowSeeking: true,
+        const trip = ask && candidate.context.trip.details?.(deliveryTown(state, ask));
+        const decision = ShotFunding.recipePaths(state, recipe, { route: candidate, sale, allowSeeking: true,
             acquisition: ask ? { available: true, price: Number(ask.price),
-                hours: Number(candidate.context.trip.details?.(ask.town)?.hours || 0),
-                fees: Number(candidate.context.trip.details?.(ask.town)?.fees || 0) } : null, context: candidate.context });
+                hours: Number(trip?.hours || 0), fees: Number(trip?.fees || 0) } : null, context: candidate.context });
         if (!['learn', 'acquire', 'seek'].includes(decision.best.kind)) return dropRecipeDemand(state);
-        return obtainRecipe(state, { recipe, route: candidate, production, recipeDecision: decision,
+        return obtainRecipe(state, { recipe, route: candidate, recipeDecision: decision,
             owned: Number(state.inventory?.[scrollId]?.amount || 0) > 0, scrollQuote: ask }, now);
     }
     if (step?.craft) {
         if (!inTown && candidate.basket.cashCost + candidate.basket.actualCashFees > 0) return state;
-        const funding = ShotFunding.investment(production, candidate.context);
-        const certificate = Policy.selectionFor(production);
-        return known && funding ? craft(state, { ...candidate, r: funding.terms.r,
-            ...(production.batches > candidate.batches ? { series: { recipeId,batches:production.batches,at:now,
-                exit:certificate.exit,ownReserve:Number(certificate.ownReserve || 0) } } : {}),
+        if (known && candidate.gear?.source === 'dual' && state.currentRegion !== candidate.gear.town) {
+            const packed = Policy.packStep({ craft: selected });
+            if (state.stats?.shotCraft?.forge?.started) return state;
+            return saveForge(state, { step: packed, at: now, town: candidate.gear.town });
+        }
+        return known ? craft(state, { ...candidate,
             maxBatches: Number(step.craft.batches) }, null, now) : state;
     }
     return state;
 }
 
-module.exports = { review, marketSnapshot, craftCandidate, recipeTarget,
-    fundedDemand, scrapCraftRoutes, hasShotSurplus, SHOT_RECIPE_IDS, craft, obtainRecipe, execute, recheck, recheckSeries,
+module.exports = { review, acquisitionTravel, marketSnapshot, craftCandidate, recipeTarget,
+    fundedDemand, scrapCraftRoutes, hasShotSurplus, SHOT_RECIPE_IDS, craft, obtainRecipe, execute, recheck,
     _resetForTests() { active.clear(); }
 };

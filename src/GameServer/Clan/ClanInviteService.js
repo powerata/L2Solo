@@ -48,6 +48,21 @@ function refreshAppearance(session) {
     session.dataSendToOthers(ServerResponse.relationChanged(session.actor), session.actor);
 }
 
+function notifyJoined(session, actor, clan, member) {
+    if (session?.actor === actor && actor) {
+        session.dataSendToMe(ServerResponse.joinPledge(clan.id));
+        session.dataSendToMe(ServerResponse.pledgeShowMemberListAll(ClanService.refreshOnlineMembers(clan), actor));
+        session.dataSendToMe(ServerResponse.pledgeShowInfoUpdate(clan));
+        refreshAppearance(session);
+    }
+
+    broadcastClan(clan, (memberSession) => (
+        memberSession === session
+            ? ServerResponse.pledgeShowInfoUpdate(clan)
+            : ServerResponse.pledgeShowMemberListAdd(member)
+    ));
+}
+
 function accept(session, options = {}) {
     const allowedToJoin = !session.playerAutopilot || (session.autopilotPermissions?.joinClan && !session.characterLeaving);
     const answer = allowedToJoin && (options.answer === undefined ? 1 : Number(options.answer));
@@ -88,21 +103,7 @@ function accept(session, options = {}) {
             return result;
         }
         const current = session.actor === actor;
-        if (current) {
-            session.dataSendToMe(ServerResponse.joinPledge(clan.id));
-            session.dataSendToMe(ServerResponse.pledgeShowMemberListAll(
-                ClanService.refreshOnlineMembers(clan),
-                actor
-            ));
-            session.dataSendToMe(ServerResponse.pledgeShowInfoUpdate(clan));
-            refreshAppearance(session);
-        }
-
-        broadcastClan(clan, (memberSession) => (
-            memberSession === session
-                ? ServerResponse.pledgeShowInfoUpdate(clan)
-                : ServerResponse.pledgeShowMemberListAdd(result.member)
-        ));
+        notifyJoined(session, actor, clan, result.member);
 
         if (current && options.automated && isBotSession(session)) {
             const BotManager = invoke('GameServer/Bot/BotManager');
@@ -123,6 +124,7 @@ function accept(session, options = {}) {
 
 module.exports = {
     accept,
+    notifyJoined,
     notifyRejection,
     isBotSession
 };

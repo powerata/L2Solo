@@ -1163,12 +1163,6 @@ const ITEM_SKILLS = {
         "name": "Angel Slayer - Haste",
         "kind": "Weapon"
     },
-    "6594": {
-        "skillId": 3567,
-        "level": 1,
-        "name": "Shining Bow - Focus",
-        "kind": "Weapon"
-    },
     "6596": {
         "skillId": 3569,
         "level": 1,

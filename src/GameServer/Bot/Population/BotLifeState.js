@@ -1,4 +1,5 @@
 const FailureLog = require('../../../FailureLog');
+const ClanGear = require('../../Items/ClanGear');
 const ClanMembershipPolicy = require('../../Clan/ClanMembershipPolicy');
 const LifeStateCache = require('./LifeStateCache');
 const ColdClock = require('./ColdClock');
@@ -26,7 +27,7 @@ const NativeWriteCheckpoint = require('./NativeWriteCheckpoint');
 const Uptime = require('./Uptime');
 const EconomyCommit = require('../Economy/EconomyCommit');
 const SavedStats = require('../SavedStats');
-let ProductionPolicyModule = null;
+const ProductionPolicy = require('../Economy/ProductionPolicy');
 
 const TABLE = 'bot_life_state';
 const BotClassProgression = invoke('GameServer/Bot/BotClassProgression');
@@ -312,10 +313,12 @@ function inventorySummaryFromItems(items = []) {
         const currentEnchant = Number(item.fetchEnchantLevel ? item.fetchEnchantLevel() : item.enchant || 0) || 0;
         if (!stackable) {
             const current = summary[key];
+            const clanOwnerId = ClanGear.owner(item);
             const instances = [
                 ...(current?.instances || []),
                 {
                     id: Number(item.fetchId ? item.fetchId() : item.id) || null,
+                    ...(clanOwnerId > 0 ? { clanOwnerId } : {}),
                     amount,
                     enchant: currentEnchant,
                     equipped,
@@ -1397,6 +1400,7 @@ function hydrateCache() {
         []
     ]).then(async (rows) => {
         for (const row of rows) {
+            if (ProductionPolicy.inactiveStation(row.accountName)) continue;
             let state = normalize(row);
             const storedHennas = state.stats.hennas;
             state.stats.hennas = [null,null,null];
@@ -1430,7 +1434,7 @@ function hydrateCache() {
         const ordered = [...classMigrationCandidates].sort((a, b) => a[1] - b[1]);
         classMigrationCandidates.clear();
         for (const [id, at] of ordered) classMigrationCandidates.set(id, at);
-        return rows.length;
+        return cache.size;
     });
 }
 
@@ -2215,6 +2219,7 @@ const BotLifeState = {
     },
 
     acceptLifecycleRow(row) {
+        if (ProductionPolicy.inactiveStation(row.accountName)) return null;
         const snapshot = normalize(row);
         const current = cache.get(snapshot.characterId);
         if (Number(current?.simulation?.revision || 0) > Number(snapshot.simulation?.revision || 0)) return current;
@@ -2486,6 +2491,7 @@ const BotLifeState = {
             [id]
         ]).then((rows) => {
             if (!rows[0]) return null;
+            if (ProductionPolicy.inactiveStation(rows[0].accountName)) return null;
             const state = normalize(rows[0]);
             cache.set(state.characterId, state);
             return state;
@@ -2504,6 +2510,7 @@ const BotLifeState = {
             [lookup]
         ]).then((rows) => {
             if (!rows[0]) return null;
+            if (ProductionPolicy.inactiveStation(rows[0].accountName)) return null;
             const state = normalize(rows[0]);
             cache.set(state.characterId, state);
             return state;
@@ -3786,14 +3793,14 @@ const BotLifeState = {
         candidates.forEach((candidate) => {
             const selfId = Number(candidate.selfId || 0);
             const existing = inventory[String(selfId)];
-            if (!existing || selfId === 57 || Disposition.isGradeCrystal(candidate)
+            if (!existing || selfId === 57 || Disposition.isMarketOnly(candidate)
                 || invoke('GameServer/Items/C4BeginnerShots').isRestricted(selfId)) return;
             const free = Math.min(Disposition.saleFreeAmount(state, existing, reserved), Arrows.isArrow(candidate)
                 ? Number(Arrows.saleAmounts({ ...state, inventory }).get(selfId) || 0) : Infinity);
             const equippedCount = Math.max(0, Number(existing?.equippedCount ?? (existing?.equipped ? 1 : 0)));
             const selectedIds = Array.isArray(candidate.objectIds) ? new Set(candidate.objectIds.map(Number)) : null;
             const instances = Array.isArray(existing.instances) && existing.instances.length
-                ? existing.instances.filter(instance => !instance.equipped
+                ? existing.instances.filter(instance => !instance.equipped && !instance.clanOwnerId
                     && Number(instance.enchant || 0) === Number(candidate.enchant || 0)
                     && (!selectedIds || selectedIds.has(Number(instance.id)))) : null;
             const amount = Math.min(
@@ -3971,8 +3978,17 @@ const BotLifeState = {
             const wanted = state.stats?.shotRecipeDemand;
             const shot = wanted && invoke('GameServer/Items/C4RecipeItems').resolveByRecipeId(Number(wanted.recipeId));
             if (shot && Number(shot.recipeItemId) === Number(wanted.itemId)
-                && (ProductionPolicyModule ||= require('../Economy/ProductionPolicy')).GRADED_SHOTS.has(Number(shot.productId))) {
+                && ProductionPolicy.GRADED_SHOTS.has(Number(shot.productId))) {
                 recipeIds = [...new Set([...recipeIds, Number(shot.recipeId)])];
+            }
+            // A resource or shot scroll may have dropped in the field or
+            // reached its required skill since the dwarf put it aside.
+            const library = require('../Economy/CrafterRecipeLibrary');
+            if (library.isCrafter(state)) {
+                for (const recipe of library.recipes()) {
+                    if (state.inventory?.[recipe.recipeItemId]?.amount > 0 && library.canCollect(state, recipe))
+                        recipeIds.push(recipe.recipeId);
+                }
             }
         }
         if (!recipeIds.length) return Promise.resolve(state);

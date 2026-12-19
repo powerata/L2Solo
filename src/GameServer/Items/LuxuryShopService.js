@@ -1,3 +1,4 @@
+const ClanGear = require('./ClanGear');
 const Catalog = require('../World/Generics/NpcExchangeShopLists');
 const NpcIndex = require('../World/NpcObjectIndex');
 const ItemTemplateIndex = require('../Item/ItemTemplateIndex');
@@ -56,7 +57,7 @@ async function exchange(session, listId, entryId, amount) {
         for (const row of rows) {
             const item = actor.backpack.fetchItemRaw(row.id);
             if (!item || item.fetchSelfId() !== row.selfId || item.fetchAmount() !== row.amount
-                || item.fetchEquipped() || item.fetchPetLocked?.()
+                || item.fetchEquipped() || ClanGear.locked(item)
                 || (dualSwordSmith && item.fetchEnchantLevel() !== 0)) throw Error('multisell_materials_changed');
         }
         if (consumed) {

@@ -73,7 +73,8 @@ async function progressRecord(clan, strategy, inputs, timestamp) {
     const recent = new Set(achievements.recent || []);
     let upgrades = Number(achievements.upgrades || 0);
     for (const target of strategy.target?.upgrades || []) {
-        if (!Policy.equipped(clan.members.find(member => Number(member.characterId ?? member.id) === target.memberId), target)) continue;
+        if (!Policy.equipped((inputs.equipmentMembers || clan.members)
+            .find(member => Number(member.characterId ?? member.id) === target.memberId), target)) continue;
         const key = Policy.upgradeKey(target);
         if (!recent.has(key)) { recent.add(key); upgrades++; }
     }
@@ -102,7 +103,10 @@ async function review(clan, options = {}) {
     if (!cfg && !previous && !options.force) return { ok: true, managed: false };
     const timestamp = options.now ?? Date.now();
     for (const [id, entry] of pending) if (timestamp - entry.createdAt > 60000) pending.delete(id);
-    const inputs = options.inputs || await inputsFor(clan);
+    const inputs = { ...(options.inputs || await inputsFor(clan)) };
+    if (clan.members.some(member => member.isPlayer)) {
+        inputs.equipmentMembers = (await require('./ClanPlayerEquipment').withPlayers(clan)).members;
+    }
     if (previous) {
         const next = await progressRecord(clan, previous, inputs, timestamp);
         if (JSON.stringify(next) !== JSON.stringify(previous)) {
@@ -138,11 +142,12 @@ async function review(clan, options = {}) {
         // Reuse the existing bounded native planner only at a strategic choice,
         // rather than hydrate routes on every cheap review.
         if (!options.inputs && clan.level >= 3) {
-            const discovery = { ...clan, state: { ...clan.state, strategy: null } };
+            const discovery = { ...clan, members: inputs.equipmentMembers || clan.members, state: { ...clan.state, strategy: null } };
             const planning = await Equipment.planningForClan(discovery, clan.state.goal?.type === 'equipment'
                 ? clan.state.goal : clan.state.productionGoal, options);
             await Equipment.validatePlanning(clan, planning);
             inputs.plans = planning.plans;
+            inputs.priorities = planning.priorities;
             snap = Policy.snapshot(clan, inputs);
         }
         if (cfg && !inFlight.has(Number(clan.id)) && snap.candidates.length > 1) {

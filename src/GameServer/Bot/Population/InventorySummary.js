@@ -35,12 +35,13 @@ function completeInstances(item = {}) {
         ? [...new Set(item.equippedSlots.map(Number).filter((slot) => slot > 0))].slice(0, amount)
         : rawInstances.filter((instance) => instance.equipped && Number(instance.slot) > 0)
             .map((instance) => Number(instance.slot)).slice(0, amount);
-    // When selling surplus, keep worn copies even if they are not first in
-    // instance order. Preserve the slot of each surviving equipped copy.
+    // Keep borrowed and worn copies before loose personal surplus. A loan
+    // remains bound even when a better personal copy takes over its slot.
     const instances = rawInstances.map((instance) => ({
         ...instance, enchant: Math.max(0, Number(instance.enchant ?? item.enchant ?? 0) || 0)
     }))
-        .sort((a, b) => Number(b.equipped && slots.includes(Number(b.slot)))
+        .sort((a, b) => (rawInstances.length > amount ? Number(!!b.clanOwnerId) - Number(!!a.clanOwnerId) : 0)
+            || Number(b.equipped && slots.includes(Number(b.slot)))
             - Number(a.equipped && slots.includes(Number(a.slot))))
         .slice(0, amount);
     while (instances.length < amount) instances.push({ id: null, amount: 1, enchant: 0, equipped: false, slot: 0 });

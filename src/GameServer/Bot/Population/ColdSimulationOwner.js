@@ -6,6 +6,7 @@ const InventorySummary = invoke('GameServer/Bot/Population/InventorySummary');
 const BotErrands = require('./BotErrands');
 const SavedStats = require('../SavedStats');
 const LifeState = invoke('GameServer/Bot/Population/BotLifeState');
+const Performance = require('../../Clan/ClanMemberPerformance');
 
 const SIMPLE_ACTIVITIES = new Set(['hunting', 'resting', 'traveling', 'dead']);
 const LEGACY_PLAN_STRATEGIES = new Set(['market', 'craft']);
@@ -208,7 +209,7 @@ function commitBatch(entries = [], options = {}) {
         }
         const canonicalInventory = InventorySummary.canonicalize(nextState.inventory);
         const canonicalState = { ...nextState, inventory: canonicalInventory };
-        states.set(Number(nextState.characterId), canonicalState);
+        states.set(Number(nextState.characterId), { state: canonicalState, evidence: entry.proposal?.result });
         // What the step did to the bag comes with the proposal (InventorySummary
         // bagChange): the physical items are rewritten only when it moved, and
         // a proposal without the flag rewrites them. The physical writer needs
@@ -260,9 +261,10 @@ function commitBatch(entries = [], options = {}) {
         results.forEach((result) => {
             DiagnosticConfig.developerDiagnostics && Metrics().recordColdOwnerCommit(result, Date.now() - startedAt);
             if (result.ok) {
-                const state = states.get(Number(result.characterId));
+                const { state, evidence } = states.get(Number(result.characterId));
                 const kept = LifeState.cachedState(result.characterId);
                 reflect(result, withPersistedStats(state, result));
+                Performance.cold(kept, state, evidence, timestamp);
                 // The cache entry this commit's own state built (a newer clan SP
                 // grant keeps the old one): the commit ack's identity test
                 // (ColdSimulationCoordinator ackNumbers).

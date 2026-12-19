@@ -46,7 +46,7 @@ async function run() {
     const crafted = await Database.craftInventoryItems(1, args);
     Commit.finish(1, command);
     assert.equal(crafted.success, true);
-    assert.equal(Number(crafted.mp), 100 - recipe.mpCost);
+    assert.equal(Number(crafted.mp), 100, 'the receipt reports unchanged cold MP');
     assert.equal(await amount(1, recipe.productId), recipe.productCount);
     await Database.close();
     Database.init();
@@ -163,11 +163,11 @@ async function run() {
     assert.deepEqual(Database.boardSettlementOwners(), [], 'nothing waits on the board');
     assert.equal(Number((await current(2)).inventory[1870]?.amount || 0), 2, 'its stored bag holds the coal');
     assert.equal((await Database.fetchCharacterRecipes(2)).filter(row => row.recipeId === recipe.recipeId).length, 1);
-    const uncertain = Object.values(Recipes.loadRecipeItems()).find(row => row.type === 'dwarven' && row.successRate < 100 && row.mpCost > 0);
+    const uncertain = Object.values(Recipes.loadRecipeItems()).find(row => row.type === 'dwarven' && row.successRate < 100);
     assert(uncertain, 'native catalog supplies a probabilistic recipe');
     await Database.setCharacterRecipe(2, uncertain.recipeId, uncertain.type);
     const failedState = await current(2);
-    await Life.upsertState({ ...failedState, vitals: { ...failedState.vitals, mp: uncertain.mpCost * 3, maxMp: uncertain.mpCost * 3 } }, 'failure_inputs');
+    await Life.upsertState({ ...failedState, vitals: { ...failedState.vitals, mp: 0 } }, 'failure_inputs');
     const failureMaterials = [];
     for (const material of uncertain.materials) {
         const result = await Database.setItem(2, { selfId: material.selfId, name: 'Failure material', amount: material.amount * 3 });
@@ -187,6 +187,7 @@ async function run() {
     assert.equal(failure.success, false);
     assert.equal(draws, 1, 'one native multi-batch command has one outcome draw');
     assert.equal(failure.mp, 0);
+    assert.equal((await current(2)).vitals.mp, 0);
     assert.equal(await amount(2, uncertain.productId), beforeOutput);
     const failedRetry = await step(2, Commit.KINDS.craft, failing.command);
     const replayFailure = await Database.craftInventoryItems(2, { ...failedArgs, economyCommand: failedRetry.command });
@@ -213,8 +214,7 @@ async function run() {
     await assert.rejects(Database.purchaseNpcInventoryItem(1, { selfId: 1864, amount: 1, unitPrice: 1,
         economyCommand: recovered.command, funding: { r: 1 } }), /owner_changed/);
     Commit.finish(1, recovered.command);
-    // A near crafter spends its live MP: the characters row holds vitals saved at
-    // level-up only, so a stale row below the cost does not refuse the craft.
+    // A hot actor and a saved character can have different MP. Neither is rewritten.
     await seed(3, 'bot_e2_near');
     await Database.setSkill({ selfId: 172, name: 'Create Item', level: 9 }, 3);
     await Database.setCharacterRecipe(3, recipe.recipeId, recipe.type);
@@ -229,10 +229,11 @@ async function run() {
     const nearStep = await step(3, Commit.KINDS.craft);
     const nearCraft = await Database.craftInventoryItems(3, { materials: nearMaterials, recipeId: recipe.recipeId,
         product: { selfId: recipe.productId, name: 'Product', amount: recipe.productCount, stackable: true },
-        economyCommand: nearStep.command, liveMp: () => recipe.mpCost + 7 });
+        economyCommand: nearStep.command, liveMp: () => 7 });
     Commit.finish(3, nearStep.command);
-    assert.equal(nearCraft.success, true, 'a near crafter with the live MP crafts whatever its saved row says');
-    assert.equal(Number(nearCraft.mp), 7, 'the craft spends the live MP');
+    assert.equal(nearCraft.success, true);
+    assert.equal(Number(nearCraft.mp), 7, 'the receipt reports unchanged live MP');
+    assert.equal((await Database.execute(['SELECT mp FROM characters WHERE id = 3']))[0].mp, 0);
     assert.equal(await amount(3, recipe.productId), recipe.productCount);
     assert.equal(Commit.size(), 0);
     console.log('Native economy completion: craft/MP, NPC, closed AFK fill replay, partial refunds, protected leaf and handoff passed');

@@ -7,6 +7,7 @@ const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'production-chain-'));
 const priorConfig = process.env.L2NODE_CONFIG_FILE;
 process.env.L2NODE_CONFIG_FILE = path.join(directory, 'test.ini');
 fs.writeFileSync(process.env.L2NODE_CONFIG_FILE, `[Database]\npath=${directory}/world.sqlite\nhistoryPath=${directory}/history.sqlite\n`);
+process.env.BOT_GLOBAL_MARKET = 'false';
 require('../src/Global');
 const Database = invoke('Database');
 const Data = invoke('GameServer/DataCache');
@@ -62,15 +63,16 @@ async function run() {
     console.log('PASS two default-off switches, NG grocers, D+ no bot fallback and player pricing');
 
     const recipe = Recipes.resolveByRecipeId(1);
-    assert.equal(Profit.margin(recipe, 10, 100, { hourAdena: null, mpPerHour: 3000 }), null);
-    const margin = Profit.margin({ ...recipe, successRate: 60 }, 10, 100, { hourAdena: 10000, mpPerHour: 3000 });
+    assert.equal(Profit.margin(recipe, 10, 100).profit, recipe.productCount * 10 - 100,
+        'local cash margin does not need a recovery clock');
+    const margin = Profit.margin({ ...recipe, successRate: 60 }, 10, 100, { hourAdena: 10000 });
     assert.equal(margin.expectedRevenue, recipe.productCount * 10 * 0.6);
-    assert.equal(margin.labour, recipe.mpCost / 3000 * 10000);
+    assert.equal(margin.labour, 0);
     assert.equal(Profit.materials([ore(1458, 1)], { materials: [ore(1458, 1), ore(1458, 1)] }), null);
     assert.equal(Craft.hasMaterials({ inventory: {} }, { materials: [ore(1458, 1)] }), false);
     const empty = await Craft.supplementMaterials(999999, [], { materials: [ore(1458, 1)] });
     assert.deepEqual(empty, { items: [], supplemented: [] });
-    console.log('PASS shared labour/success profit and every material required');
+    console.log('PASS expected profit after failure risk and every material required');
     }
     Config.staticBuyersDisabled = true; Config.staticShotsDisabled = true;
     const recipe = Recipes.resolveByRecipeId(1);
@@ -108,9 +110,9 @@ async function run() {
     assert.equal(held(after[1].items, 1864), 0); assert.equal(held(after[1].items, 1869), 0);
     assert.equal(held(before[1].items, 57) - held(after[1].items, 57), quote.price);
     assert.equal(held(after[0].items, 57) - held(before[0].items, 57), quote.price);
-    assert.equal(Number(after[0].character.mp), Number(before[0].character.mp) - recipe.mpCost);
+    assert.equal(Number(after[0].character.mp), Number(before[0].character.mp));
     assert.equal(Life.cachedState(crafter.characterId).stats.production.customers, 1);
-    console.log('PASS native workshop material/fee/MP transaction and producer status');
+    console.log('PASS native workshop material and fee transaction with unchanged MP and producer status');
 
     const refused = await seed([cash(100000), ore(1864, 4)]);
     const unchanged = await images([crafter.characterId, refused.characterId]);
@@ -151,7 +153,7 @@ async function run() {
     const shotRecipe = Recipes.resolveByRecipeId(20);
     const candidate = Shots.craftCandidate(crafter, shotRecipe, index);
     if (!candidate) console.log('CHAIN INPUT', { signals: index.shotDemand.get(1463), gear: index.gear.get('d')?.slice(0, 2),
-        hour: Profit.contextFor(crafter).hourAdena, mpPerHour: Profit.contextFor(crafter).mpPerHour, orePrice: index.npcPrice.get(1785) });
+        hour: Profit.contextFor(crafter).hourAdena, orePrice: index.npcPrice.get(1785) });
     assert(candidate, 'actual funded demand, real gear and NPC ore create a profitable native route');
     assert(candidate.gear, 'crystals are obtained from a real route');
     const craftedState = await Shots.craft(crafter, candidate, index, Date.now());

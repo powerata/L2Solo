@@ -48,7 +48,7 @@ const waitFor = async (predicate, label) => {
         await Life.upsertState({ characterId: crafter, name: 'BoardCrafter', phase: 'cold', activity: 'shopping',
             level: 70, loc: point, currentRegion: 'Giran', adena: 10000000,
             inventory: Life.inventorySummaryFromItems(await Database.fetchItems(crafter)),
-            vitals: { hp: 1000, maxHp: 1000, mp: 100000, maxMp: 100000 },
+            vitals: { hp: 1000, maxHp: 1000, mp: 0, maxMp: 100000 },
             stats: { classId: 57, workshop: { title: 'Board workshop', entries: [success, failure]
                 .map(recipe => ({ recipeId: recipe.recipeId, price: fee })) } }, timing: {} }, 'board_craft_fixture');
         const [row] = await Database.execute(['SELECT * FROM characters WHERE id=?', [customer]]);
@@ -74,6 +74,7 @@ const waitFor = async (predicate, label) => {
             const link = /action="bypass -h (board answer workshop [^"]+)"><font[^>]*>Craft<\/font>/.exec(html());
             assert(link, html()); await click(link[1]);
             assert(html().includes('Confirm craft'), html());
+            assert(html().includes('No MP required.'), html());
             return /action="bypass -h (board craft [^"]+)"/.exec(html())[1];
         };
         const balance = async () => ({ customer: await fixture.amount(customer, 57), crafter: await fixture.amount(crafter, 57),
@@ -90,7 +91,8 @@ const waitFor = async (predicate, label) => {
         assert(html().includes('Craft completed'), html());
         const after = await balance();
         assert.equal(after.customer, before.customer - fee); assert.equal(after.crafter, before.crafter + fee);
-        assert.equal(Life.cachedState(crafter).vitals.mp, 100000 - success.mpCost);
+        assert.equal(Life.cachedState(crafter).vitals.mp, 0);
+        assert.equal(after.mp, before.mp);
         for (const [id, count] of Profit.requirements(success)) {
             assert.equal(await fixture.amount(customer, id), required.get(id) - count);
         }
@@ -110,6 +112,8 @@ const waitFor = async (predicate, label) => {
         await click(failCommand);
         assert(html().includes('Crafting failed'), html());
         const afterFailure = await balance();
+        assert.equal(Life.cachedState(crafter).vitals.mp, 0);
+        assert.equal(afterFailure.mp, beforeFailure.mp);
         assert.equal(afterFailure.customer, beforeFailure.customer - fee); assert.equal(afterFailure.crafter, beforeFailure.crafter + fee);
         for (const [id, count] of Profit.requirements(failure)) {
             const prior = beforeFailure.items.filter(row => row.selfId === id).reduce((n, row) => n + row.amount, 0);

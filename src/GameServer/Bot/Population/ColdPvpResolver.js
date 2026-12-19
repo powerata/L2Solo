@@ -9,6 +9,7 @@ const Aggression = require('../../Social/PvpAggression');
 const Visible = require('../../Social/VisibleStrength');
 const Tendency = require('../AI/TendencyRoll');
 const Roles = invoke('GameServer/Bot/AI/BotRoles');
+const PvpPolicy = require('../AI/BotPvpPolicy');
 const DeathExperience = invoke('GameServer/Progression/DeathExperience');
 const { MAX_ACTIONS, INITIAL_MS: MAX_DURATION_MS } = require('./PvpEncounterBudget');
 const PvpRules = invoke('GameServer/PvpRules');
@@ -63,7 +64,7 @@ function resolve({ sides, roles, timestamp, rng, personaFor, step = null, openin
         .filter(state => state.vitals?.hp > 0 && (state.characterId === side.principal.characterId || roles.get(state.characterId) === 'support'))
         .map(state => {
             const profile = Profile.fightProfile(state, timestamp);
-            return { state, side: index, profile, id: state.characterId,
+            return { state, side: index, profile, attackProfile: PvpPolicy.coldProfile(profile), id: state.characterId,
                 vitals: { hp: clamp(state.vitals.hp, 0, profile.maxHp), maxHp: profile.maxHp,
                     mp: clamp(state.vitals.mp, 0, profile.maxMp), maxMp: profile.maxMp },
                 cp: step ? clamp(Number(state.stats?.coldCombat?.cp ?? profile.cp), 0, profile.maxCp) : profile.cp,
@@ -109,14 +110,21 @@ function resolve({ sides, roles, timestamp, rng, personaFor, step = null, openin
             < Aggression.retreatHp(0.15 + caution * 0.2, Config.pvpAggression)) {
             losingSide = next.side; outcome = 'retreated'; break;
         }
-        actions++;
         combat.expireCharges(next, timestamp + time);
         const allies = fighters.filter(f => f.side === next.side);
-        const heal = combat.chooseHeal(next.profile, allies, next.vitals.mp, next.cooldowns, timestamp + time, next);
-        const policy = { pvp: true, party: sides[next.side].members.length > 1, hp: next.vitals.hp };
+        const patients = Roles.isPartyCasterSupport(next.profile) ? allies : [next];
+        const heal = combat.chooseHeal(next.profile, patients, next.vitals.mp, next.cooldowns, timestamp + time, next);
+        const policy = { pvp: true, party: allies.some(f => f !== next && f.vitals.hp > 0), hp: next.vitals.hp };
+        // A support with no patient waits for the next window. No fake
+        // weapon hit, flag, MP payment or hostile memory while waiting.
+        if (!heal && policy.party && PvpPolicy.supportOnly(next.profile)) {
+            next.readyAt = time + 1000;
+            continue;
+        }
+        actions++;
         const preparation = heal ? null : combat.chooseChargeSkill(next.profile, next.vitals.mp,
             next.cooldowns, timestamp + time, next.charges, policy);
-        const selected = heal || preparation ? null : combat.chooseSkill(next.profile, next.vitals.hp, next.vitals.mp,
+        const selected = heal || preparation ? null : combat.chooseSkill(next.attackProfile, next.vitals.hp, next.vitals.mp,
             next.cooldowns, timestamp + time, next.charges, rng, policy);
         const skill = heal?.skill || preparation || selected?.skill;
         const delay = combat.actionDelayMs(next.profile, skill);

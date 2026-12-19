@@ -1,3 +1,4 @@
+const ClanGear = require('./ClanGear');
 const SCROLLS = invoke('GameServer/Items/C4EnchantScrolls');
 
 const DEFAULTS = Object.freeze({
@@ -52,6 +53,7 @@ function enchantLevelOf(item) {
 }
 
 function validTarget(item, scroll) {
+    if (ClanGear.isLoan(item)) return false;
     const category = categoryOf(item);
     if (!category || !scroll || scroll.target !== (category === 'weapon' ? 'weapon' : 'armor')) return false;
     if (gradeOf(item) !== String(scroll.grade || '').toUpperCase()) return false;

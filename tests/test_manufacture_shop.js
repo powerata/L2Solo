@@ -86,7 +86,7 @@ async function run() {
         { selfId: 57, template: { name: 'Adena' }, etc: { stackable: true } }
     ];
 
-    const crafter = actor(100, [item(30, 57, 50)], { storeType: 5, mp: 50 });
+    const crafter = actor(100, [item(30, 57, 50)], { storeType: 5, mp: 0 });
     const customer = actor(200, [item(10, 1864, 4), item(11, 1869, 2), item(12, 57, 1000)]);
     const crafterSession = session(crafter);
     const customerSession = session(customer);
@@ -109,13 +109,15 @@ async function run() {
     assert.strictEqual(customerSession.packets.at(-1).readInt32LE(17), -1, 'Make-info must report pending C4 status');
 
     assert.strictEqual(await ManufactureShop.craft(customerSession, 100, 1, () => 0), true, 'A nearby customer with materials and Adena must craft through the dwarf');
-    assert.strictEqual(crafter.fetchMp(), 20, 'Dwarf MP must be charged for a manufacture order');
-    assert.strictEqual(crafter.fetchReplenishes(), 1, 'A manufacture order must restart normal MP regeneration for a standing crafter');
+    assert.strictEqual(crafter.fetchMp(), 0, 'A player workshop accepts orders at zero MP');
+    assert.strictEqual(crafter.fetchReplenishes(), 0, 'Crafting does not trigger MP regeneration');
     assert.strictEqual(customer.backpack.fetchItems().find((entry) => entry.fetchSelfId() === 57).fetchAmount(), 900, 'Customer must pay the advertised fee');
     assert.strictEqual(crafter.backpack.fetchItems().find((entry) => entry.fetchSelfId() === 57).fetchAmount(), 150, 'Dwarf must receive the advertised fee');
     assert.strictEqual(customer.backpack.fetchItems().find((entry) => entry.fetchId() === 1017)?.fetchAmount(), 500, 'Customer must receive the crafted product');
     assert.strictEqual(persisted[0].price, 100, 'The durable exchange must include the advertised fee');
     assert.strictEqual(customerSession.packets.at(-1)[0], 0xda, 'Manufacture result must use C4 RecipeShopItemInfo');
+    assert.strictEqual(customerSession.packets.at(-1).readInt32LE(9), 0, 'C4 shows the actual crafter MP');
+    assert.strictEqual(customerSession.packets.at(-1).readInt32LE(13), 100);
     assert.strictEqual(customerSession.packets.at(-1).readInt32LE(17), 1, 'Successful manufacture must report status 1');
 
     const stationCrafter = actor(101, [item(31, 57, 50)], { storeType: 5, mp: 1 });
@@ -127,7 +129,7 @@ async function run() {
     ManufactureShop.shop(stationCrafter).entries = [{ recipeId: 1, price: 100 }];
     assert.strictEqual(await ManufactureShop.craft(stationCustomerSession, 101, 1, () => 0), true, 'A public craft station must accept orders even when its displayed MP is low');
     assert.strictEqual(stationCrafter.fetchMp(), 1, 'A public craft station must retain its MP after a customer order');
-    assert.strictEqual(persisted.at(-1).crafterMp, 1, 'A public craft station must persist unchanged MP for the order');
+    assert.strictEqual(stationCustomerSession.packets.at(-1).readInt32LE(9), 1, 'The station reports its unchanged MP');
 
     const packet = Buffer.alloc(13);
     packet[0] = 0xb6;

@@ -99,7 +99,7 @@ async function run() {
     Shots._resetForTests();
     const noMp = await nativeReview(tired);
     assert(!noMp.crafted);
-    assert.strictEqual(JSON.stringify(await DB.fetchItems(tired.characterId)), before, 'zero MP cannot trigger a scrap purchase');
+    assert.strictEqual(JSON.stringify(await DB.fetchItems(tired.characterId)), before, 'an unprofitable purchase is rejected even when crafting is free of MP costs');
 
     // Its wallet stands above its kit reserve (D shots for the 9 h to the first
     // weight step: ~1.16M at the list price), so the gear route below is affordable.
@@ -152,7 +152,7 @@ async function run() {
     assert.strictEqual(Life.snapshot(crafter.characterId).adena, partial.life.adena);
     const materialRows = Profit.materials(await DB.fetchItems(crafter.characterId), recipe);
     const product = Cache.items.find(item => item.selfId === recipe.productId);
-    const execution = { materials: materialRows, coldState: inputs, mp: inputs.vitals.mp - recipe.mpCost,
+    const execution = { materials: materialRows, coldState: inputs, mp: inputs.vitals.mp,
         product: { selfId: recipe.productId, name: product.template.name, amount: recipe.productCount, stackable: true } };
     DB.craftInventoryItems = async () => { throw new Error('injected craft failure'); };
     await assert.rejects(DB.craftInventoryItems(crafter.characterId, execution), /injected craft failure/);
@@ -166,7 +166,7 @@ async function run() {
     const success = { state: Life.acceptLifecycleRow(crafted.coldLifeRow) };
     assert.strictEqual(success.state.inventory[recipe.productId].amount,
         partial.inventory[recipe.productId].amount + recipe.productCount, 'the authored one-batch output is conserved');
-    assert.strictEqual(success.state.vitals.mp, inputs.vitals.mp - recipe.mpCost);
+    assert.strictEqual(success.state.vitals.mp, inputs.vitals.mp);
     await balances(crafter.characterId);
     // Demand for shots is their deals on the board (group E): buyers took
     // D shots near the crafter's price over the last hour. A shop opens at a
@@ -236,7 +236,8 @@ async function run() {
     // The far seller's price waits on the board for its own commit.
     const [owed] = await DB.execute(['SELECT SUM(amount) AS amount FROM board_settlements WHERE ownerId = ? AND selfId = 57', [seller.characterId]]);
     assert.deepStrictEqual(boughtBook.settlementOwners, [seller.characterId]);
-    assert.strictEqual(sellerAfterBook.life.adena + Number(owed.amount), sellerBeforeBook.life.adena + 30000);
+    assert.strictEqual(sellerAfterBook.life.adena + Number(owed.amount), sellerBeforeBook.life.adena + 30000
+        - require('../src/GameServer/AfkTrade/BoardRules').fee(30000));
     console.log('PHYSICAL_BOOK_TRADE', JSON.stringify({ buyerBefore: beforeBook.adena,
         buyerAfter: buyerAfterBook.life.adena, sellerBefore: sellerBeforeBook.life.adena,
         sellerAfter: sellerAfterBook.life.adena, learnedRecipes: await DB.fetchCharacterRecipes(recipeBuyer.characterId) }));

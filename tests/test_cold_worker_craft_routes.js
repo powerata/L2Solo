@@ -2,6 +2,8 @@ const assert = require('assert');
 const path = require('path');
 const { Worker } = require('worker_threads');
 
+// This fixture exercises the optional Giran crafting stations.
+process.env.BOT_GLOBAL_MARKET = 'false';
 require('../src/Global');
 const Geodata = require('../src/GameServer/Geodata/GeodataEngine');
 

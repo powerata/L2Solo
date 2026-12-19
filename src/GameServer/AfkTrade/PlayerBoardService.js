@@ -1,14 +1,15 @@
 'use strict';
 
-// Server contract for the player board. Each answer resolves the current
-// canonical record; a displayed quote never becomes a remote purchase.
+// Each answer resolves the canonical record. Only backed offers settle via
+// the exchange, after the player confirms the current quantity and price.
 const { SELL, BUY } = require('./BoardIndex');
 const Karma = require('../Karma');
 const SHOP_RANGE = 200;
 const WORKSHOP_RANGE = 1200;
 const TRADE_TYPES = Object.freeze(['all', 'meeting', 'shop']);
-const matchesType = (line, type = 'all') => type === 'all' || (type === 'meeting' ? line.custodyPolicy === 1
-    : type === 'shop' && line.kind === 'shop' && line.custodyPolicy !== 1);
+const matchesType = (line, type = 'all', exchange = false) => line.custodyPolicy === 1
+    ? type === 'meeting' || type === 'all' && !exchange
+    : type === 'all' || type === 'shop' && line.kind === 'shop';
 
 function location(actor) {
     return { locX: Number(actor.fetchLocX()), locY: Number(actor.fetchLocY()), locZ: Number(actor.fetchLocZ()) };
@@ -43,9 +44,11 @@ function meetingFailure(error, playerId, line, phase) {
 }
 
 function create({ afk = () => invoke('GameServer/AfkTrade/AfkTradeService'),
+    globalMarket = require('./BoardRules').globalMarket,
     workshops = () => invoke('GameServer/Bot/Economy/CraftWorkshopService'),
     life = () => invoke('GameServer/Bot/Population/BotLifeState'),
     database = () => invoke('Database'), meetings = () => require('./TradeMeetingService'), response = () => invoke('GameServer/Network/Response') } = {}) {
+    const exchange = require('./PlayerBoardExchange').create({ afk, database, meetings, human, enabled: globalMarket });
     const reachable = line => {
         if (line.custodyPolicy !== 1 || line.town === Karma.TOWN_NAME) return true;
         const state = life().cachedState(line.ownerId);
@@ -75,10 +78,12 @@ function create({ afk = () => invoke('GameServer/AfkTrade/AfkTradeService'),
         if (options.kind === 'workshop') return [...new Set([...workshopOffers(session, options)].map(row => row.entry.selfId))];
         if (!afk().isBoardReady()) return [];
         const board = afk().boardIndex();
+        const global = globalMarket(), excludeOwner = global ? Number(session.actor.fetchId()) : null;
         const ids = [...board.itemIds(options.side, options.town)];
         return ids.filter(id => {
             for (const line of board.lines(id, options.side, options.town)) {
-                if (matchesType(line, options.tradeType) && available(line)) return true;
+                if (line.ownerId === excludeOwner || options.town && line.town && line.town !== options.town) continue;
+                if (matchesType(line, options.tradeType, global) && available(line)) return true;
             }
             return false;
         });
@@ -99,6 +104,7 @@ function create({ afk = () => invoke('GameServer/AfkTrade/AfkTradeService'),
             const service = afk();
             if (!service.isBoardReady()) return { available: false, entries: [], next: null };
             const board = service.boardIndex();
+            const global = globalMarket();
             const sides = [SELL, BUY].includes(Number(options.side)) ? [Number(options.side)] : [SELL, BUY];
             let resume = !options.cursor?.side;
             outer: for (const side of sides) {
@@ -107,13 +113,14 @@ function create({ afk = () => invoke('GameServer/AfkTrade/AfkTradeService'),
                 const cursor = !options.cursor?.side || side === Number(options.cursor.side) ? options.cursor : null;
                 for (const row of board.page(side, { town: options.town || null, selfId: Number(options.selfId) || 0, cursor })) {
                     const line = row.line;
-                    if (line.ownerId === playerId || !matchesType(line, options.tradeType) || !available(line)) continue;
+                    if (line.ownerId === playerId || !matchesType(line, options.tradeType, global) || !available(line)) continue;
                     const offer = service.offerOf(line);
                     if (!offer) continue;
                     if (!push({ id: line.recordId, kind: line.kind, side: line.storeType, ownerId: line.ownerId,
                         ownerName: offer.sourceName, town: line.town, lineId: line.lineId, selfId: line.selfId,
                         itemName: offer.itemName, enchant: line.enchant, count: line.count, price: line.price,
-                        revision: line.revision, conditional: line.custodyPolicy === 1 }, { ...row.cursor, side })) break outer;
+                        revision: line.revision, conditional: line.custodyPolicy === 1,
+                        exchange: line.custodyPolicy !== 1 && global }, { ...row.cursor, side })) break outer;
                 }
             }
         }
@@ -164,7 +171,7 @@ function create({ afk = () => invoke('GameServer/AfkTrade/AfkTradeService'),
         }
         const consent = session.playerBoardPreparation;
         let saved;
-        if (request.confirmed === true && consent && consent.id === request.id && consent.lineId === request.lineId
+        if (request.confirmed === true && consent && !consent.exchange && consent.id === request.id && consent.lineId === request.lineId
             && consent.amount === Number(request.amount ?? 1) && consent.price === Number(request.price)
             && consent.revision === request.revision) {
             saved = await meetings().receipt?.(consent.preparationId, playerId);
@@ -207,7 +214,7 @@ function create({ afk = () => invoke('GameServer/AfkTrade/AfkTradeService'),
             if (!Number.isSafeInteger(amount) || amount <= 0 || amount > line.count) return { ok: false, reason: 'record_changed' };
             if (request.confirmed === true) {
                 const prepared = session.playerBoardPreparation;
-                if (!prepared || prepared.id !== line.recordId || prepared.lineId !== line.lineId || prepared.amount !== amount
+                if (!prepared || prepared.exchange || prepared.id !== line.recordId || prepared.lineId !== line.lineId || prepared.amount !== amount
                     || prepared.price !== line.price || prepared.revision !== line.revision) return { ok: false, reason: 'record_changed' };
                 try {
                     if (saved?.outcome !== 'preparing') await meetings().prepareTrade(playerId, offer.store, line.selfId, amount,
@@ -225,7 +232,7 @@ function create({ afk = () => invoke('GameServer/AfkTrade/AfkTradeService'),
                     return meetingFailure(error, playerId, line, 'acceptance');
                 }
             }
-            if (session.playerBoardPreparation) meetings().discard(session.playerBoardPreparation.preparationId);
+            if (session.playerBoardPreparation?.preparationId) meetings().discard(session.playerBoardPreparation.preparationId);
             session.playerBoardPreparation = undefined;
             try {
                 const prepared = await meetings().prepareTrade(playerId, offer.store, line.selfId, amount,
@@ -242,6 +249,7 @@ function create({ afk = () => invoke('GameServer/AfkTrade/AfkTradeService'),
                 return meetingFailure(error, playerId, line, 'preview');
             }
         }
+        if (globalMarket()) return exchange.trade(session, request, line, offer);
         const merchant = offer.projection?.actor;
         if (!merchant) {
             const owner = life().cachedState(line.ownerId);
@@ -261,11 +269,11 @@ function create({ afk = () => invoke('GameServer/AfkTrade/AfkTradeService'),
     }
     async function cancel(session) {
         if (!human(session)) return { ok: false, reason: 'player_unavailable' };
-        if (session.playerBoardPreparation) meetings().discard(session.playerBoardPreparation.preparationId);
+        if (session.playerBoardPreparation?.preparationId) meetings().discard(session.playerBoardPreparation.preparationId);
         session.playerBoardPreparation = undefined;
         return meetings().cancel(Number(session.actor.fetchId()));
     }
-    return { entries, itemIds, answer, cancel };
+    return { entries, itemIds, answer, cancel, exchange };
 }
 
 const service = create();

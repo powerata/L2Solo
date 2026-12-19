@@ -21,7 +21,7 @@ for (const recipe of SA.recipes) {
 function weaponOf(state, goal) {
     const recipe = recipes.get(goal?.[1]);
     if (!recipe) return null;
-    const weapon = state.inventory?.[recipe.sourceId]?.instances?.find(row => row.id === goal[0] && row.equipped);
+    const weapon = state.inventory?.[recipe.sourceId]?.instances?.find(row => row.id === goal[0] && row.equipped && !row.clanOwnerId);
     return weapon && { ...weapon, selfId: recipe.sourceId };
 }
 
@@ -46,7 +46,7 @@ function choose(state, held) {
     for (const row of Object.values(state.inventory || {})) {
         const choices = byWeapon.get(row.selfId);
         if (!choices || !row.equipped) continue;
-        const weapon = row.instances?.find(item => item.equipped && item.id > 0);
+        const weapon = row.instances?.find(item => item.equipped && item.id > 0 && !item.clanOwnerId);
         const grade = items.find(data.items, row.selfId)?.etc?.rank;
         if (!weapon || !['c', 'b'].includes(grade) || replacing(state.stats?.equipmentPlan, weapon.slot)) continue;
         const metadata = crystals.crystals[held?.selfId];

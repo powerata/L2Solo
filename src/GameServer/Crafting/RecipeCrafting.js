@@ -61,6 +61,7 @@ function applyCommittedCraft(actor, consumed, product, template, result) {
         existing.setAmount(result.product.amount);
     } else {
         actor.backpack.items.push(new Item(result.product.id, {
+            clanOwnerId: result.product.clanOwnerId || 0,
             ...utils.crushOb(template),
             amount: product.amount,
             equipped: false,
@@ -80,14 +81,12 @@ async function craftSelf(session, recipeId, random = Math.random, options = {}) 
     if (!options.economyCommand && (!hasLearnedRecipe(actor, recipe) || Number(craftLevelFor(actor, recipe) || 0) < recipe.level)) {
         return fail(session, recipe);
     }
-    if (!options.economyCommand && Number(actor.fetchMp?.() || 0) < recipe.mpCost) return fail(session, recipe);
 
     const consumed = materialPlan(actor.backpack, recipe.materials);
     if (!consumed && !options.economyCommand) return fail(session, recipe);
 
     const template = productTemplate(recipe);
     if (!template) return fail(session, recipe);
-    const mp = Number(actor.fetchMp?.() || 0) - recipe.mpCost;
     const product = {
         selfId: recipe.productId,
         name: template.template?.name || '',
@@ -113,10 +112,9 @@ async function craftSelf(session, recipeId, random = Math.random, options = {}) 
         const drawn = bot ? true : recipe.successRate >= 100 || (Number(random()) * 100) < recipe.successRate;
         const result = await Database.craftInventoryItems(actorId, {
             materials: (consumed || []).map(({ item, amount }) => ({ id: item.fetchId(), selfId: item.fetchSelfId(), amount })),
-            product: drawn ? product : null, mp, economyCommand: command,
+            product: drawn ? product : null, economyCommand: command,
             recipeId: bot ? recipe.recipeId : 0, random,
-            // The hot body owns its vitals: its MP now, read after validate in the transaction.
-            liveMp: bot ? () => Number(actor.fetchMp?.() || 0) : null,
+            liveMp: () => Number(actor.fetchMp?.() || 0),
             validate: bot ? () => {
                 const registered = invoke('GameServer/World/World').registeredActorById(actorId);
                 if (registered?.session !== session || registered?.actor !== actor || session.actor !== actor
@@ -131,14 +129,12 @@ async function craftSelf(session, recipeId, random = Math.random, options = {}) 
             const rows = await Database.fetchItems(actorId, 'recipe_craft_self');
             actor.backpack.items = rows.map(row => {
                 const data = ItemTemplateIndex.find(DataCache.items, Number(row.selfId));
-                return new Item(row.id, { ...utils.crushOb(data || {}), amount: row.amount,
+                return new Item(row.id, { ...utils.crushOb(data || {}), amount: row.amount, clanOwnerId: row.clanOwnerId || 0,
                     enchant: row.enchant, equipped: !!row.equipped, slot: row.slot });
             });
         } else if (success) applyCommittedCraft(actor, consumed, product, template, result);
         else applyCommittedMaterials(actor, consumed, result.sources);
-        if (!result.replayed) actor.setMp?.(Number(result.mp ?? mp));
         actor.statusUpdateVitals?.(actor);
-        actor.automation?.replenishVitals?.(actor);
         session.dataSendToMe?.(ServerResponse.itemsList(actor.backpack.fetchItems()));
         sendMakeInfo(session, recipe, success ? 1 : 0);
         return success;

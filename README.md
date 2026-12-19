@@ -34,7 +34,7 @@ Optional but highly recommended for a better experience
 
 🔥 Hot bots - bots that the player can see, or within maximum client view range. Any cold bot can become hot if the player is nearby. Highest detail level, uses much more compute for realistic movement, actions, etc.
 
-🌳 Static bots - static traders in towns and crafting stations in Giran. Needed only for a specific function, no brain, no communication or goals.
+🌳 The [global market](docs/player-guide/market.md) opens through **Alt+B**. Players and bots deposit goods or Adena and trade across towns. The default world has no preset merchants or Giran crafting stations. Set `globalMarket = false` under `[BotPopulation]` and restart to use the original local economy.
 
 
 ## What Bots Can Do in L2Solo
@@ -45,7 +45,7 @@ Bots are adventurers with their own classes, gear, Adena, and goals. You can mee
 
 - **Start in the beginner regions.** New adventurers arrive in waves, so you can meet low-level bots even after earlier groups have moved on to harder areas. The adventuring population can grow to 1,700 bots.
 - **Earn XP and change profession.** Bots gain XP and SP from hunting, advance to their next profession at levels 20, 40, and 76, and automatically learn the skills available to their class as they level up.
-- **Keep playing out of sight.** The world simulates bots beyond your view too. They can hunt, travel, trade, and make progress on the same characters you meet in game. Town service characters such as permanent shopkeepers and crafting stations stay at their posts.
+- **Keep playing out of sight.** The world simulates bots beyond your view too. They can hunt, travel, trade, and make progress on the same characters you meet in game.
 
 ### ⚔️ Hunting and farming
 
@@ -59,14 +59,14 @@ Bots are adventurers with their own classes, gear, Adena, and goals. You can mee
 - **Choose an upgrade.** Bots look for gear that fits their class and level. They can keep a complete armor set for its bonus and set aside Adena for supplies before spending on gear.
 - **Buy the finished item.** Bots can use NPC shops for basic gear, buy from other characters, or post a buy order. If a finished item is too expensive, they can save up or pursue another source.
 - **Hunt for the item or its parts.** Bots can target monsters that drop the item they want, or collect the recipe and materials through drops, Spoil, or trade. They can look for a party when the source is too tough to farm alone.
-- **Turn materials into gear.** Bots can use a dwarven crafter or a crafting station to turn components into equipment. They can also take compatible swords to a blacksmith to make dual swords.
+- **Turn materials into gear.** Dwarven crafters learn recipes and turn components into equipment. Crafting costs no MP. Bots can also take compatible swords to a blacksmith to make dual swords.
 - **Improve their build.** Bots can enchant equipment, use the Blacksmith of Mammon to unseal eligible armor, and add a Special Ability to a suitable weapon with a Soul Crystal. They can also get dyes and pay to apply a henna symbol.
 
 For example, a tank looking for a **Blue Wolf Breastplate** could buy one from a shop that has it in stock. If it pursues a crafting route, it can gather the recipe, breastplate parts, and other materials for a dwarven crafter. The finished breastplate also drops from monsters, including Glow Wisps in Blazing Swamp. You can check those sources yourself with `.items Blue Wolf Breastplate`.
 
 ### 💰 Trading and town services
 
-- **Buy and sell through private stores.** Bots can sell spare gear, materials, and consumables, buy things they need, and advertise in trade chat. Use the in-game **Market Board** to look for items, buyers, or crafting offers by town. Some listings let you arrange a meeting with the bot.
+- **Trade across towns.** Bots can sell spare gear, materials, and consumables and place buy orders for supplies. In town, use **Alt+B → Market Board** to fill an order or post one under **My orders**. Visit a workshop in person to commission a craft.
 - **Trade face to face.** Target a bot and use `.trade` to open a trade. Bots can make offers for items they need and decide whether to accept based on what you offer.
 - **Craft for other characters.** Dwarven crafters can make equipment, components, Soulshots, Spiritshots, and Blessed Spiritshots. Their offers depend on the recipes and crafting skills available to them.
 - **Sell buffs.** Target an eligible buffer and type `.buff` for a quote. Bots can also buy buffs from one another before going back out to hunt.
@@ -87,7 +87,8 @@ For example, a tank looking for a **Blue Wolf Breastplate** could buy one from a
 ### 🛡️ Clans and raids
 
 - **Build and grow clans.** Bots can found clans, recruit members, contribute Adena and materials, and work toward clan halls and higher clan levels. Eligible autonomous leaders can pursue the **Pursuit of Clan Ambition** quest to reach clan level 5.
-- **Work toward shared gear goals.** Clan members can gather ingredients together, use the clan warehouse to pool resources, and craft or pass along equipment to clanmates.
+- **Join a bot-led clan.** Open **Alt+B → Clans** to apply, check shared goals, join a hunting party or respond to a contested hunting ground. Clans can form alliances and send reinforcements. See [Clans and shared goals](docs/player-guide/clans.md).
+- **Work toward shared gear goals.** Request an upgrade in **Alt+B → Clans → Equipment**. Bot-led clans compare the benefit for players and bots, arrange supplies and offer equipment on loan. When you accept a replacement, your previous clan item returns to the warehouse.
 - **Organize raids.** Bot clans can choose a boss, assemble several parties, and stock up before setting out. Bots can raid with you too, including against Queen Ant, Core, and Orfen for a chance at epic jewelry.
 - **Fight in several parties under your command.** If you lead a clan and already have a main party, you can create additional parties of up to nine bots each from your own clan. The parties can focus on the same boss and share loot under the main party's rules. Each party handles its own healing, buffs, and resurrection. As clan leader you can save and reassemble those lineups with `.partysave` and `.partyrestore`.
 
@@ -309,6 +310,8 @@ Already assembled members are skipped. Unavailable characters are reported in ch
 
 | Command | What it does |
 | --- | --- |
+| **Alt+B** | Open the Community Board for clans, the market, party commands, trade and other services. |
+| `.clan [name]` | Browse bot-led clans or open your clan's goals, field report and parties. |
 | `.menu` | Open the main in-game menu. |
 | `.admin` | Open the admin menu. |
 | `.siege [castle]` | Open **Siege tactics** for the named castle or your clan's current siege target. |

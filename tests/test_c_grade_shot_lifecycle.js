@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const { useRate } = require('./helpers/progressionRate');
 require('./helpers/databaseIsolation');
 const fixture = require('./helpers/isolatedSocialDatabase')('c-grade-shot-lifecycle');
+process.env.BOT_GLOBAL_MARKET = 'false';
 require('../src/Global');
 fixture.assertConfigured(options.default);
 useRate('x50');
@@ -106,8 +107,8 @@ async function sell(state, id, price, count = 1) {
             assert(investment, `recipe ${recipeId}: finite public interest funds the scroll and inputs`);
             assert.equal(investment.route.exit.type, 'listing');
             assert.equal(Wealth.recipePaths(state, recipe, { route: investment.route,
-                acquisition: { available: true, price: recipeCost }, context: investment.route.context }).best.kind, 'hold',
-            'ordinary craft funding still rejects this smaller finite return');
+                acquisition: { available: true, price: recipeCost }, context: investment.route.context }).best.kind, 'acquire',
+            'one physical order covers the scroll without future MP');
             const boardRows = () => owners.flatMap(id => Afk.ownerRecords(id)).map(r => [r.id, rowOf(r)]);
             const plan = (known, rows = boardRows()) => probe({ ...state, persona: Persona.of(state) }, {
                 timestamp: now, recipeEarning: true, recipes: { recipeBook: Codec.pack(known), knownShotRecipes: known },
@@ -212,7 +213,7 @@ async function sell(state, id, price, count = 1) {
             assert.equal(held(made, 1459), 53 - lot.batches * recipe.materials.find(m => m.selfId === 1459).amount);
             assert.equal(held(made, 2495), 0); assert.equal(held(made, ore.selfId), 0);
             assert.equal(held(made, 57), cashBefore - inputCost);
-            assert.equal(state.vitals.mp, 424 - lot.batches * recipe.mpCost);
+            assert.equal(state.vitals.mp, 424);
             const timestamp = Date.now();
             const economy = Economy.forState(state, { timestamp, routeRows: preparedRoutes(state) });
             // Fix this visit's tendency roll while native market facts still
@@ -259,7 +260,7 @@ async function sell(state, id, price, count = 1) {
             {selfId:1805,amount:1}],{classId:57,level:49,name:'SeriesInvestor'});
         await Persona.ensure(investor);
         await Database.setSkill({selfId:248,name:'Crystallize',level:2,passive:false},investor.characterId);
-        investor = await Life.upsertState({...investor,vitals:{...investor.vitals,mp:80,maxMp:500},
+        investor = await Life.upsertState({...investor,vitals:{...investor.vitals,mp:0,maxMp:500},
             stats:{...investor.stats,money:[1000000,.000001,0,0]}},'series_investment_fixture');
         const rows = () => [supplier.characterId,buyer.characterId].flatMap(id=>Afk.ownerRecords(id))
             .map(row=>[row.id,rowOf(row)]);
@@ -267,50 +268,31 @@ async function sell(state, id, price, count = 1) {
             {timestamp:now,recipeEarning:true,recipes:{recipeBook:Codec.pack(known),knownShotRecipes:known},
                 boardRows:rows()})).selected));
         const learn = await ask([]);
-        assert.equal(learn?.recipeTarget,21,'a profitable series funds learning despite the first-command loss');
+        assert.equal(learn?.recipeTarget,21,'a profitable physical order funds learning');
         investor = await Shots.execute(investor,learn,now);
         assert((await Database.fetchCharacterRecipes(investor.characterId)).some(row=>row.recipeId===21));
         const action = await ask([21]);
         assert.equal(action?.craft?.recipeId,21);
-        assert.equal(action.craft.batches,1,'the investment executes only the actual MP command');
-        assert(action.craft.horizonBatches>action.craft.batches);
-        assert.equal(Shots.recheck(investor,action.craft),null,'the first command does not stand as an isolated profitable purchase');
-        const physical = Shots.recheck(investor,action.craft,{physicalOnly:true});
-        assert(physical && physical.valueHours<0);
-        const series = Shots.recheckSeries(investor,physical,action.craft);
-        assert(series && series.valueHours>0 && series.horizon.readyHours<=.5);
+        assert.equal(action.craft.batches,53,'one shield supplies the affordable batches');
+        assert.equal(action.craft.horizonBatches,undefined);
+        const physical = Shots.recheck(investor,action.craft);
+        assert(physical && physical.valueHours>0);
         const beforeCash = held(await Database.fetchItems(investor.characterId),57);
         investor = await Shots.execute(investor,action,now+1);
         const bag = await Database.fetchItems(investor.characterId);
-        assert.equal(held(bag,1464),recipe.productCount,'native craft never executes the future MP batches');
-        assert.equal(held(bag,1459),52,'the one gear purchase keeps crystals for subsequent commands');
+        assert.equal(held(bag,1464),recipe.productCount*action.craft.batches);
+        assert.equal(held(bag,1459),0,'only the crystals actually supplied by the shield are spent');
+        assert.equal(held(bag,1785),100000-recipe.materials.find(m=>m.selfId===1785).amount*action.craft.batches);
         assert.equal(held(bag,57),beforeCash-379500);
-        assert.equal(investor.vitals.mp,10);
-        const Disposition = invoke('GameServer/Bot/Economy/ItemDisposition');
-        const remaining = action.craft.horizonBatches-1;
-        assert.equal(Disposition.productionInputAmounts(investor)[1459],remaining,
-            'only the crystals for the remaining accepted series survive market cleanup');
-        const crystalBuyer = await seed([cash(1000000)],{name:'SurplusCrystalConsumer'});
-        await Afk.publishBot(crystalBuyer.characterId,{kind:'shop',storeType:Afk.BUY,town:'Giran',
-            lines:[{selfId:1459,count:52,price:1500,stackable:true}]});
-        const saleCount = Disposition.saleCandidates(investor,{unlimited:true})
-            .find(row=>row.selfId===1459)?.count || 0;
-        assert(saleCount<=52-remaining,'public crystal demand cannot liquidate inputs promised to the shot series');
-        const sale = BotMarket.saleDecision(investor,{now:Date.now(),
-            economy:Economy.forState(investor,{routeRows:preparedRoutes(investor)}),decisionPoint:'series-crystal-retention'});
-        assert((sale.listings.find(row=>row.selfId===1459)?.count || 0)<=52-remaining,
-            'native listing retains future shot inputs and can list only the surplus');
-        assert.equal(Disposition.productionInputAmounts(investor,now+31*60000)[1459],undefined,
-            'a series cannot reserve materials beyond its finite planning window');
+        assert.equal(investor.vitals.mp,0);
+        assert.equal(investor.stats.shotCraft.series ?? null,null,'there is no pending MP reservation');
         await Afk.closeBotRecord(buyer.characterId,order.id);
-        assert.equal(Disposition.productionInputAmounts(investor)[1459],undefined,
-            'withdrawn shot demand releases the future crystal stock immediately');
-        assert.equal(Shots.recheckSeries(investor,physical,action.craft),null,
-            'withdrawn series demand cannot authorize another purchase');
+        assert.equal(Shots.recheck(investor,action.craft),null,
+            'withdrawn demand cannot authorize a repeated purchase');
         investor = await Shots.execute(investor,action,now+2);
-        assert.equal(investor.stats.shotCraft.series,null,'the rejected continuation clears its saved series');
-        console.log('PASS native shot investment: negative first command, funded series, real MP, retained inputs, expiry and demand withdrawal');
-
+        assert.equal(held(await Database.fetchItems(investor.characterId),57),beforeCash-379500);
+        console.log('PASS native shot investment with one real gear purchase at zero MP');
+        const Disposition = invoke('GameServer/Bot/Economy/ItemDisposition');
         // A crafter buys its craft's inputs only in the town it stands in (no errand): the
         // shield it bought to crystallize for a shot craft is its kit's (ItemDisposition.kitGear)
         // until the kit goes. It is not worn, nor offered for sale, also when another copy is

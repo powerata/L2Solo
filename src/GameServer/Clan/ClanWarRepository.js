@@ -74,7 +74,8 @@ function create({ one, all, write, enqueue, inTransaction, withCharacterFlushes,
                     const ids = JSON.parse(party.memberIdsJson);
                     if (operation.status !== 'returning' && !ids.every(id => one('SELECT clanId FROM characters WHERE id=?', [id])?.clanId === operation.clanId)
                         || !one("SELECT clanId FROM clan_simulation_clans WHERE clanId=? AND mode='autonomous'", [operation.clanId])) return { ok: false, reason: 'roster_changed' };
-                    if (operation.status !== 'returning' && !Rules.relation(row(operation.clanId, operation.enemyClanId), row(operation.enemyClanId, operation.clanId)).mutual) return { ok: false, reason: 'war_changed' };
+                    if (operation.status !== 'returning' && !require('./ClanWarPolicy').guard(operation)
+                        && !Rules.relation(row(operation.clanId, operation.enemyClanId), row(operation.enemyClanId, operation.clanId)).mutual) return { ok: false, reason: 'war_changed' };
                 }
                 stats.warOperation = operation;
                 write('UPDATE bot_background_parties SET statsJson=?,spotId=?,revision=revision+1,nextResolveAt=?,updatedAt=? WHERE partyId=?',

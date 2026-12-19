@@ -100,7 +100,7 @@ const Opcodes = {
         table[0xc2] = ClientRequest.macro;
         table[0xcd] = ClientRequest.showMap;
 
-        table[0x57] = session => invoke('GameServer/AfkTrade/PlayerBoardWindow').open(session); // Board
+        table[0x57] = session => invoke('GameServer/World/Generics/CommunityBoard').open(session);
         table[0x9d] = ClientRequest.skillCoolTime;
         table[0xb9] = ClientRequest.recommend;
         table[0x4a] = () => {}; // StartRotating

@@ -139,6 +139,7 @@ const SERVER_PACKET_NAMES = {
     0x64: 'SystemMessage',
     0x6c: 'PledgeCrest',
     0x6d: 'SkillDurationBar',
+    0x6e: 'ShowBoard',
     0x6f: 'ChooseInventoryItem',
     0x76: 'MagicSkillLaunched',
     0x7e: 'LogoutSuccess',

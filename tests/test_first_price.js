@@ -63,11 +63,10 @@ const notDropped = DataCache.items.find((item) => Number(item.template?.price) >
         .some((group) => (group.items || []).some((entry) => Number(entry.selfId) === Number(item.selfId))));
 assert.strictEqual(FirstPrice.firstPrice(57, { spots }), null, 'adena has no price');
 
-// No hunting source (group E): crafted = materials + labour; a crystal from
+// No hunting source (group E): crafted = materials; a crystal from
 // the cheapest gear per crystal; a no-grade shot at the NPC price; anything
 // else at the NPC buy-back. Inside the NPC walls.
 const Recipes = invoke('GameServer/Items/C4RecipeItems');
-const Resolver = invoke('GameServer/Bot/Population/BackgroundResolver');
 const CraftShop = invoke('GameServer/Bot/Economy/CraftShopService');
 const BotMarketPricing = invoke('GameServer/Bot/Economy/BotMarketPricing');
 const shotD = Recipes.resolveByProductId(1463);
@@ -82,19 +81,21 @@ near(crafted.materials, materials / shotD.productCount, 'materials at the NPC pr
 const crafterLevel = [...Array(80).keys()].map((i) => i + 1)
     .find((level) => CraftShop.craftLevelFor({ classId: level >= 40 ? 57 : level >= 20 ? 56 : 53, level }) >= shotD.level);
 assert.strictEqual(crafted.crafterLevel, crafterLevel, 'the lowest dwarf able to craft it');
-const restMs = Resolver.estimateRestMs({ level: crafterLevel, stats: { classId: crafterLevel >= 40 ? 57 : crafterLevel >= 20 ? 56 : 53 } },
-    { hp: 1000, maxHp: 1000, mp: 0, maxMp: 10000 }, { requireMana: true });
-const craftHours = shotD.mpCost / (10000 / (restMs / 1000)) / 3600;
-near(crafted.labour, craftHours * Efficiency.hourValue({ level: crafterLevel, stats: {} }).perHour / shotD.productCount,
-    'labour = the craft time (MP over seated regeneration) at the crafter\'s hour');
+assert.strictEqual(crafted.labour, 0, 'a craft has no recovery cost');
 const shotBase = Number(DataCache.items.find((item) => Number(item.selfId) === 1463).template.price);
 // No NPC sells a D shot: its price has the NPC buy-back as the floor and no ceiling (E91).
 assert.strictEqual(crafted.price, Math.max(NpcSellRules.npcBuyPrice(shotBase),
-    Math.round(crafted.materials + crafted.labour)), 'crafted price above the NPC buy-back, no NPC ceiling');
+    Math.round(crafted.materials)), 'crafted price above the NPC buy-back, no NPC ceiling');
 // A crystal: Saber (743 D crystals) drops from monster 65 on the table's spot.
 const sabers = [{ id: 'S', avgLevel: 18, density: 30, npcEntries: [{ selfId: 65, name: 'x', level: 18, count: 1 }] }];
 const saber = FirstPrice.firstPrice(123, { spots: sabers });
 const crystal = FirstPrice.firstPrice(1458, { spots: sabers });
+if (invoke('GameServer/Bot/Population/PopulationConfig').globalMarket) {
+    const dual = FirstPrice.firstPrice(1459, { spots: [] });
+    assert.strictEqual(dual.source, 'crystal');
+    assert.strictEqual(dual.gearId, 2523);
+    assert.strictEqual(dual.price, Math.round(1989900 / 784), 'a smith can replace C crystals without a C drop');
+}
 const crystalBase = Number(DataCache.items.find((item) => Number(item.selfId) === 1458).template.price);
 assert.strictEqual(crystal.source, 'crystal');
 assert.strictEqual(crystal.price, Math.max(NpcSellRules.npcBuyPrice(crystalBase), Math.round(saber.price / 743)),

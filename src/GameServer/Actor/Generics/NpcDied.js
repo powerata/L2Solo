@@ -175,6 +175,8 @@ function npcDied(session, actor, npc) {
         session = ownerSession;
     }
 
+    // Removing the corpse clears the monster's current aggro target.
+    const combatTarget = npc.combatTarget;
     World.removeNpc(session, npc);
     if (typeof actor?.fetchKind === 'function' && actor.fetchIsSummon?.() !== true) {
         // ConfuseMob's killer is an NPC, not the player whose session relayed
@@ -253,6 +255,7 @@ function npcDied(session, actor, npc) {
         const recorded = invoke('GameServer/Bot/Population/BotLifeState').recordNearFight(reward.session, saved, { won: true });
         reward.session.coldLifeState = { ...recorded, stats: { ...recorded.stats, ...life } };
     });
+    killEffect('kill.clan_performance', () => require('../../Clan/ClanMemberPerformance').hunt(rewards, session.actor, Date.now(), combatTarget));
     killEffect('kill.shared_memory', () => invoke('GameServer/Social/SharedHuntMemory').recordHot(rewards, npc));
 }
 

@@ -471,6 +471,7 @@ function endVisit(current) {
 // to its role, each grade within its hourly allowance, and the shots it crafts at the
 // cheapest store price. Returns the state.
 async function crafterStock(state) {
+    if (require('../../AfkTrade/BoardRules').globalMarket()) return state;
     const Stock = require('./CrafterStock');
     let current = state;
     if (!Stock.roleOf(current)) return current;
@@ -1196,10 +1197,22 @@ const ColdMarketService = {
             const context = invoke('GameServer/Bot/Economy/EconomyContext').keptKit(current);
             const kit = withdrawal ? invoke('GameServer/Clan/ClanConsumableSupply').refillKit(context, shotRefillTarget) : undefined;
             const targetAmount = require('./TownShotLoad').limitRestock(current, plan, context, kit);
-            const restock = ShotStock.restockPlan(current, { plan, unitPrice, kit, context, targetAmount });
+            // With no graded NPC stock the quote has to include the actual
+            // sellers. A missing offer leaves a shortfall for the next visit.
+            const offers = [];
+            if (require('../../AfkTrade/BoardRules').globalMarket() && require('./ProductionPolicy').GRADED_SHOTS.has(plan.selfId)) {
+                const trade = invoke('GameServer/AfkTrade/AfkTradeService');
+                for (const line of trade.boardIndex().lines(plan.selfId, trade.SELL, current.currentRegion)) {
+                    if (line.ownerId === Number(current.characterId) || !OfferQuery.admits(line, current)) continue;
+                    offers.push({ price: line.price, count: OfferQuery.takeableUnits(line, current) });
+                    if (offers.length === PriceDecision.QUOTE_DEPTH) break;
+                }
+            }
+            const restock = ShotStock.restockPlan(current, { plan, unitPrice, kit, context, targetAmount, offers });
             if (restock.needed && restock.amount > 0) {
                 const purchase = planPurchase(current, plan.selfId, restock.targetAmount - restock.currentAmount, {
-                    towns: [current.currentRegion], money: restock.cost, purpose: 'shots'
+                    towns: [current.currentRegion], money: restock.cost, purpose: 'shots',
+                    ...(offers.length ? { maxPrice: restock.shops.at(-1)?.price, npc: false } : {})
                 });
                 if (purchase) {
                     // a sale visit ends on a pending shot deal like on any other
@@ -1229,7 +1242,7 @@ const ColdMarketService = {
             const scrolls = invoke('GameServer/Bot/Economy/ColdSafeEnchantService').scrollPurchase(current,
                 id => Number.isFinite(cheapest(id)) ? cheapest(id) : 0);
             const purchase = scrolls && planPurchase(current, scrolls.selfId, scrolls.amount, { towns: [current.currentRegion],
-                money: scrolls.money, npc: false, purpose: 'enchant', side: Number.MAX_SAFE_INTEGER });
+                money: scrolls.money, maxPrice: scrolls.maxPrice, npc: false, purpose: 'enchant', side: Number.MAX_SAFE_INTEGER });
             if (purchase?.lines?.length) {
                 if (options.saleVisit) {
                     const ended = endVisit(current);

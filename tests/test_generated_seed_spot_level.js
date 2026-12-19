@@ -1,4 +1,5 @@
 'use strict';
+process.env.BOT_GLOBAL_MARKET = 'false'; // Requires the legacy craft service seeder.
 // A seeded bot without a planned spot (a craft service's character) is
 // created near a spot near its level by the spots' level mix
 // (SpotProfiles.spotsNearLevel), never on low ground that holds one spawn of

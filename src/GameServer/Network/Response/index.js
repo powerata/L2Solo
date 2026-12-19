@@ -1,4 +1,5 @@
 module.exports = {
+    showBoard: require('./ShowBoard'),
     beginRotation: require('./BeginRotation'),
     stopRotation: require('./StopRotation'),
     skillCoolTime: require('./SkillCoolTime'),

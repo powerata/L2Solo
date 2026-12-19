@@ -263,4 +263,4 @@ function selectionPlansFromHuntingSpot() {
     companionSupplyErrand();
     await clanWorkerPlanning();
     console.log('Bot market nearest town checks passed');
-})().catch((error) => { console.error(error); process.exitCode = 1; }).finally(() => { Database.close(); require('node:fs').rmSync(isolated.directory, { recursive: true, force: true }); });
+})().catch((error) => { console.error(error); process.exitCode = 1; }).finally(async () => { await Database.close(); require('node:fs').rmSync(isolated.directory, { recursive: true, force: true }); });

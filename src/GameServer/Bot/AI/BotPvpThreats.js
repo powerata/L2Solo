@@ -1,9 +1,11 @@
 const Risk = invoke('GameServer/Bot/AI/BotPvpRisk');
 const Arena = invoke('GameServer/World/ArenaCombatRules');
+const Policy = require('./BotPvpPolicy');
 
 const MEMORY_MS = 15000;
 const PARTY_RADIUS = 1800;
 const MAX_AGGRESSORS = 32;
+const held = ['sleep', 'fear'];
 
 const id = actor => Number(actor?.fetchId?.() || 0);
 const alive = actor => !!actor && actor.fetchIsOnline?.() !== false && !actor.isDead?.() && !actor.state?.fetchDead?.();
@@ -29,31 +31,62 @@ function character(source) {
     return ownerId ? index().actor(ownerId) : null;
 }
 
-function protectedTarget(session, target, now = Date.now()) {
-    const Effects = invoke('GameServer/Effects/EffectStore');
-    if (Effects.list(target).some(effect => ['sleep', 'fear'].includes(effect.key) || ['sleep', 'fear'].includes(effect.category))) return true;
-    // A companion party keeps its coordinator when the human leader dies.
-    // Its living casters still own pending reservations stored on that session.
-    return members(session, { includeDead: true }).some(member => ['sleep', 'fear'].some(effect =>
-        Number(member.pvpControlClaims?.get(`${id(target)}:${effect}`) || 0) > now));
+function castingControl(member, target, effects) {
+    const cast = member.actor?.attack?.activeCast;
+    return cast?.target === target && member.actor.state?.fetchCasts?.()
+        && effects.includes(cast.skill?.fetchSemantic?.()?.effect);
 }
 
+function protectedTarget(session, target, now = Date.now(), party = null, effects = null) {
+    const active = effects || invoke('GameServer/Effects/EffectStore').activeDebuffs(target);
+    if (active.some(effect => held.includes(effect.key) || held.includes(effect.category))) return true;
+    // A companion party keeps its coordinator when the human leader dies.
+    // Its living casters still own pending reservations stored on that session.
+    return (party || members(session, { includeDead: true })).some(member =>
+        castingControl(member, target, held) || held.some(effect =>
+            Number(member.pvpControlClaims?.get(`${id(target)}:${effect}`) || 0) > now));
+}
+
+function visible(origin, target) {
+    return !origin?.fetchLocX || !target.fetchLocX || invoke('GameServer/Geodata/GeodataEngine').hasLineOfSight(
+        origin.fetchLocX(), origin.fetchLocY(), origin.fetchLocZ?.() || 0,
+        target.fetchLocX(), target.fetchLocY(), target.fetchLocZ?.() || 0);
+}
+
+// Target choice uses a common origin and broad distance bands. Never read
+// enemy vitals, inventory or level to decide whom to assist.
 function focus(session, context, now = Date.now()) {
-    const available = context.threats.filter(entry => !protectedTarget(session, entry.actor, now));
-    const Roles = invoke('GameServer/Bot/AI/BotRoles');
-    const endangered = new Set((context.members || []).filter(member => {
-        const actor = member.actor;
-        return alive(actor) && ['healer','buffer'].includes(Roles.inferRole(actor))
-            && Number(actor.fetchHp?.()) / Math.max(1,Number(actor.fetchMaxHp?.())) < 0.5;
-    }).map(member => id(member.actor)));
-    // Use only already-authorized aggressors and their current target. A stale
-    // victimId cannot pull the party away from a useful shared focus.
-    const protectorTarget = available.find(entry => endangered.has(Number(entry.actor.fetchDestId?.())))?.actor;
-    const prior = context.owner.pvpFocus;
-    const previous = prior?.availableCount === available.length && now - Number(prior?.at || 0) < 2000
-        ? available.find(entry => id(entry.actor) === prior?.id)?.actor : null;
-    const target = protectorTarget || previous || available[0]?.actor || null;
-    context.owner.pvpFocus = target ? { id: id(target), at: previous === target ? prior.at : now, availableCount: available.length } : null;
+    const { owner, members: nearby = [], threats } = context;
+    const party = members(session, { includeDead: true });
+    const origin = nearby.includes(owner) ? owner.actor : session.actor;
+    const endangered = new Set(nearby.filter(({ actor }) => alive(actor) && Policy.supportOnly(actor)
+        && actor.fetchHp?.() < actor.fetchMaxHp?.() * 0.5).map(member => id(member.actor)));
+    const prior = owner.pvpFocus;
+    const target = pickVisible(session, threats, party, endangered, origin, prior, now);
+    owner.pvpFocus = target ? { id: id(target), at: prior?.id === id(target) ? prior.at : now } : null;
+    if (origin === session.actor || (target && visible(session.actor, target))) return target;
+    // A wall can split the party's view. A local fallback must never steal
+    // the group's assist, add a new aggressor or break coordinated sleep.
+    return pickVisible(session, threats, party, endangered, session.actor, null, now);
+}
+
+function pickVisible(session, threats, party, endangered, origin, prior, now) {
+    let target = null, best = -Infinity;
+    for (const { actor } of threats) {
+        if (protectedTarget(session, actor, now, party)) continue;
+        const range = origin?.fetchLocX && actor.fetchLocX ? distance(origin, actor) : 0;
+        const close = range <= 900;
+        const cast = actor.attack?.activeCast;
+        const defending = endangered.has(Number(actor.fetchDestId?.()));
+        let score = range <= 300 ? 45 : close ? 35 : range <= 1200 ? 10 : 0;
+        if (close && defending) score += 100;
+        if (close && cast) score += invoke('GameServer/Bot/AI/BotSkillCapabilities').isHealSkill(cast.skill) ? 35 : 15;
+        if (close && id(actor) === prior?.id && now - prior.at < 2000) score += 20;
+        if (score < best || (score === best && id(actor) >= id(target))) continue;
+        if (range > 0 && !visible(origin, actor)) continue;
+        best = score;
+        target = actor;
+    }
     return target;
 }
 
@@ -126,8 +159,7 @@ function context(session, now = Date.now(), { observeOnly = false } = {}) {
     if (revengeTarget && invoke('GameServer/Bot/AI/BotRevenge').allows(session, revengeTarget, now)) {
         found.set(id(revengeTarget), { actor: revengeTarget, at: now, proactive: true });
     }
-    const threats = [...found.values()].map(entry => ({ ...entry, power: Risk.combatStrength(entry.actor).power }))
-        .sort((a, b) => a.power - b.power || id(a.actor) - id(b.actor));
+    const threats = [...found.values()];
     const leaderId = Number(session.coldLifeState?.party?.leaderId || 0);
     const owner = session.partyCompanion === true ? session.followPlayerSession
         : party.find(member => id(member.actor) === leaderId) || [...party].sort((a, b) => id(a.actor) - id(b.actor))[0] || session;
@@ -141,4 +173,4 @@ function canDefendWhileChaotic(session, target, now = Date.now()) {
         distance(session.actor, target) <= PARTY_RADIUS;
 }
 
-module.exports = { record, context, members, character, alive, distance, inPeace, focus, protectedTarget, canDefendWhileChaotic, MEMORY_MS, PARTY_RADIUS };
+module.exports = { record, context, members, character, alive, distance, inPeace, visible, focus, protectedTarget, castingControl, canDefendWhileChaotic, MEMORY_MS, PARTY_RADIUS };

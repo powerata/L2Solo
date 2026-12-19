@@ -19,14 +19,17 @@ const ColdPvpResolver = require('./ColdPvpResolver');
 const RelationshipContext = require('../../Social/RelationshipContext');
 const CombatHelpPolicy = require('../../Social/CombatHelpPolicy');
 const ClanSocialEvidence = require('../../Clan/ClanSocialEvidence');
+const Territory = require('../../Clan/ClanTerritory');
 
 async function apply({ event, life, owner, memory, parties, personaFor, participantAllowed,
     contestContextAllowed, onState, now, waitMs, pvpEnabled = () => false,
     incrementalPvp = false, resume = null, onEncounter = () => {}, rng = seeded(event.key) }) {
     if (!parties) return { ok: false, reason: 'party_conflicts_unavailable' };
     const timestamp = now();
-    const war = (resume?.reason || event.action) === 'clan_war';
-    const revenge = war || (resume?.reason || event.action) === 'revenge';
+    const reason = resume?.reason || event.action;
+    const war = reason === 'clan_war', guard = reason === 'territory';
+    const territory = resume?.territory || event.territory;
+    const revenge = war || guard || reason === 'revenge';
     const sides = [];
     for (const participant of [event.actor, event.peer]) {
         const principal = life.cachedState(participant.id);
@@ -47,9 +50,23 @@ async function apply({ event, life, owner, memory, parties, personaFor, particip
     }
     const states = sides.flatMap(side => side.members);
     if (new Set(states.map(s => s.characterId)).size !== states.length || states.length > 18) return { ok: false, reason: 'overlapping_sides' };
+    const clan = s => Number(s.stats?.clanId ?? s.clanId ?? 0);
+    const Alliance = require('../../Clan/BotAlliance');
+    if (sides[0].members.some(a => clan(a) && sides[1].members.some(b => Alliance.allied(clan(a), clan(b))))) {
+        return { ok: false, reason: 'encounter_separated_or_protected' };
+    }
     const nearby = (a, b) => Math.hypot(a.loc.locX - b.loc.locX, a.loc.locY - b.loc.locY) <= 1800
         && Math.abs(a.loc.locZ - b.loc.locZ) <= 500;
     const revengeAllowed = () => {
+        if (guard) {
+            if (!Territory.allowed(territory, sides[0].principal, sides[1].principal, timestamp,
+                { warning: !!event.warn, started: !!resume }) || territory.spotId !== event.spotId) return false;
+            if (!sides.every(side => side.members.every(s => nearby(s, side.principal)))) return false;
+            if (!resume && (!states.every(s => EnemyMet.available(s, timestamp))
+                || sides[0].members.some(s => s.stats?.karma > 0))) return false;
+            return sides[0].members.every(s => clan(s) === territory.clanId)
+                && sides[1].members.every(s => clan(s) !== territory.clanId);
+        }
         if (war) return memory.assess({ id: sides[0].principal.characterId }, { id: sides[1].principal.characterId }, {}, timestamp).war?.mutual === true;
         if (!revenge || resume) return true;
         const [a, b] = sides.map(s => s.principal);
@@ -75,6 +92,23 @@ async function apply({ event, life, owner, memory, parties, personaFor, particip
             s.characterId === side.principal.characterId ? i === 0 ? 'initiator' : 'target'
                 : memory.assess({ id: s.characterId }, { id: sides[1 - i].principal.characterId }, {}, timestamp).war?.mutual ? 'support' : 'stand_aside']))), deescalated: false }
             : select(sides, memory, personaFor, rng, timestamp);
+    if (guard && !resume) {
+        const involved = side => side.members.filter(s => s === side.principal || roles.get(s.characterId) === 'support');
+        const defenders = involved(sides[0]), visitors = involved(sides[1]);
+        if (deescalated || !pvpEnabled() || !ColdPvpResolver.allowed(sides)
+            || !require('../../Social/PvpAggression').normalize(require('./PopulationConfig').pvpAggression)
+            || ColdPvpResolver.clearlyWeaker(defenders, visitors, timestamp)) return { ok: false, reason: 'territory_declined' };
+        if (event.warn) {
+            // A weaker solo visitor can take the same way out as a lost
+            // contest. This wakes its usual route, without a hit or grievance.
+            const visitor = sides[1].principal;
+            if (!sides[1].party && ColdPvpResolver.clearlyWeaker(visitors, defenders, timestamp)) {
+                await require('../AI/DecisionEvents').raiseFar(visitor.characterId,
+                    [{ name: 'contest_lost', payload: { spotId: event.spotId, reason: 'territory' } }], 'territory_warning');
+            }
+            return { ok: true, warned: true };
+        }
+    }
     const step = incrementalPvp ? { resuming: !!resume, seen: resume?.seen || [],
         until: timestamp, expiresAt: resume?.expiresAt || timestamp + EncounterBudget.INITIAL_MS,
         maxActions: Math.max(0, EncounterBudget.MAX_ACTIONS - (resume?.actions || 0)) } : null;
@@ -104,7 +138,7 @@ async function apply({ event, life, owner, memory, parties, personaFor, particip
         actions: (resume?.actions || 0) + pvp.actions,
         extensions: Number(resume?.extensions || 0),
         materialized: resume?.materialized === true,
-        ...(revenge ? { reason: war ? 'clan_war' : 'revenge' } : {}),
+        ...(revenge ? { reason } : {}), ...(guard ? { territory } : {}),
         spotId: event.spotId, npcId: event.npcId,
         sides: encounterSides, pvpParticipants,
         roles: [...roles], seen: [...(resume?.seen || [])], willing }, pvp, timestamp) : null;
@@ -173,7 +207,8 @@ async function apply({ event, life, owner, memory, parties, personaFor, particip
             relation.sourceClanId !== undefined ? { clanId: relation.sourceClanId } : states.find(s => s.characterId === e.sourceId),
             relation.targetClanId !== undefined ? { clanId: relation.targetClanId } : states.find(s => s.characterId === e.targetId), event.key,
             positive ? 'cooperation' : e.type === 'mob_contested' ? 'aggression'
-                : aggressor ? revenge ? 'aggression' : 'provoked' : 'defense', positive || e.type === 'aided_opponent');
+                : aggressor ? revenge ? 'aggression' : 'provoked' : 'defense', positive || e.type === 'aided_opponent',
+            guard ? territory : null);
     }
     const warState = war ? memory.assess({ id: sides[0].principal.characterId }, { id: sides[1].principal.characterId }, {}, timestamp) : null;
     const kills = pvp?.started ? pvp.fighters.flatMap(f => f.kills.map(k => ({ ...k, killerId: f.id }))) : [];

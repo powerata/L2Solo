@@ -1331,6 +1331,10 @@ const PopulationService = {
             run: () => this.clanWars?.pulse() });
 
         if (ClanSimulationConfig.enabled !== false) {
+            registry.register({ name: 'clan_alliances', intervalMs: 5000, offsetMs: 55000,
+                run: () => this.started && require('../../Clan/BotAlliance').tick(Date.now()) });
+            registry.register({ name: 'clan_invitations', intervalMs: 30000, offsetMs: 20000,
+                run: () => this.started && require('../../Clan/PlayerClan').tick(Date.now()) });
             const clanIntervalMs = Math.max(1000, Number(ClanSimulationConfig.resolveIntervalMs) || 60000);
             const clanContinuationMs = Math.max(
                 Math.max(50, Number(Config.backgroundJobTickMs) || 250),
@@ -3166,6 +3170,8 @@ const PopulationService = {
                 const continuation = improvement.acquisitionTravel(restockedState,
                     ColdSimulationCoordinator.economyDecisions.activity(restockedState));
                 if (continuation) return LifeState.upsertState(continuation, 'equipment_improvement_travel');
+                const forge = ColdShotEconomyService.acquisitionTravel(restockedState);
+                if (forge) return LifeState.upsertState(forge, 'shot_forge_travel');
                 // A paid-for C piece waits for a fresh worker command in town.
                 // Returning to the field here loses the purchase -> break ->
                 // exchange handoff when the purchase retired the previous card.
@@ -3190,6 +3196,12 @@ const PopulationService = {
                     restockedState = await improvement.reviewColdCrystalVisit(restockedState);
                 } catch (error) {
                     FailureLog.note('population.soul_crystal_visit', error);
+                    restockedState = LifeState.cachedState(id) || restockedState;
+                }
+                try {
+                    restockedState = await invoke('GameServer/Bot/Economy/ColdRecipeLibraryService').review(restockedState);
+                } catch (error) {
+                    if (!FailureLog.refusal(error)) FailureLog.note('population.recipe_library_visit', error);
                     restockedState = LifeState.cachedState(id) || restockedState;
                 }
                 if (LifeState.hotRow(id)) return LifeState.hotRow(id);

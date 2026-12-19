@@ -15,7 +15,7 @@ function side(session) {
     const Parties = invoke('GameServer/Bot/Population/BackgroundPartyState');
     const party = session.hotBackgroundPartyId ? Parties.find(session.hotBackgroundPartyId) : null;
     const sessions = party ? invoke('GameServer/Bot/AI/HotBackgroundParty').roster(session)
-        .filter(member => !member.playerAutopilot) : [session];
+        .filter(member => !member.playerAutopilot && !member.playerClanParty) : [session];
     if (session.hotBackgroundPartyId && (party?.status !== 'hot' || sessions.length !== party.memberIds.length
         || sessions.length < 2 || !sessions.some(s => id(s) === party.leaderId))
         || !party && session.coldLifeState?.party?.partyId
@@ -81,9 +81,16 @@ function tick(session, now = Date.now()) {
 // At most one small local exclusion per hunter, never an all-population scan.
 function blockedTarget(session, mob, now = Date.now()) {
     if (!autonomous(session)) return false;
+    // Human clan members have no competition AI of their own. Honour
+    // their claim before selecting a mob, including after an alliance change.
+    const claimant = invoke('GameServer/Bot/AI/BotMobCompetition').owner(mob, now);
+    if (claimant && claimant !== session.actor && !autonomous(claimant.session)) {
+        const risk = invoke('GameServer/Bot/AI/BotPvpRisk');
+        if (!risk.sameParty(session, claimant.session) && risk.sameClan(session.actor, claimant)) return true;
+    }
     const decision = session.hotCompetitionDecision;
     if (decision?.mob === mob && decision.action !== 'contest' && now < decision.until
-        && invoke('GameServer/Bot/AI/BotMobCompetition').owner(mob, now) === decision.claimant) return true;
+        && claimant === decision.claimant) return true;
     const avoid = session.hotCompetitionAvoid;
     if (avoid && now >= avoid.until) session.hotCompetitionAvoid = null;
     return !!avoid && now < avoid.until && Math.hypot(mob.fetchLocX() - avoid.loc.locX, mob.fetchLocY() - avoid.loc.locY) < 1000
@@ -96,8 +103,9 @@ function beforeAttack(session, mob, now = Date.now(), rng = Math.random) {
         || invoke('GameServer/Bot/AI/BotRaidSafety').isProtectedRaidEntity(mob)) return false;
     const Claims = invoke('GameServer/Bot/AI/BotMobCompetition');
     const claimant = Claims.owner(mob, now);
-    if (!claimant || !autonomous(claimant.session) || claimant === session.actor
+    if (!claimant || claimant === session.actor
         || invoke('GameServer/Bot/AI/BotPvpRisk').sameParty(session, claimant.session)) return false;
+    if (!autonomous(claimant.session)) return invoke('GameServer/Bot/AI/BotPvpRisk').sameClan(session.actor, claimant);
     const a = side(session), b = side(claimant.session);
     if (!a || !b || a.sessions.some(s => b.sessions.includes(s))) return false;
     // An existing NPC fight is not a fresh voluntary encroachment.
@@ -109,7 +117,9 @@ function beforeAttack(session, mob, now = Date.now(), rng = Math.random) {
     if (!ready() || all.some(s => s.hotCompetitionCommit)) return true;
     const previous = a.owner.hotCompetitionDecision;
     if (previous?.mob === mob && previous.claimant === claimant && previous.signature === a.signature
-        && previous.peerSignature === b.signature && now < previous.until) return previous.action !== 'contest';
+        && previous.peerSignature === b.signature && now < previous.until) {
+        return previous.action !== 'contest' || invoke('GameServer/Bot/AI/BotPvpRisk').sameClan(session.actor, claimant);
+    }
     if (now < Math.max(Number(a.owner.nextHotCompetitionAt || 0), Number(b.owner.nextHotCompetitionAt || 0))) {
         hold(a, mob, 'yield', now, claimant.session); return true;
     }

@@ -58,9 +58,10 @@ async function main() {
     ];
     Database.init();
     for (const id of ids) {
-        const stats = { classId: 0, equipmentPlan: ordinaryHunt ? { status: 'active', strategy: 'market', market: { town: 'Dion' } }
+        const classId = id === 35 ? 15 : 0; // the party's Cleric in the opponent-aid test
+        const stats = { classId, equipmentPlan: ordinaryHunt ? { status: 'active', strategy: 'market', market: { town: 'Dion' } }
             : { status: 'active', next: { npcId: 10, spotId: 'test' } },
-            coldCombat: { version: 1, classId: 0, cp: id % 3 === 1 ? 0 : 500, cpAt: at,
+            coldCombat: { version: 1, classId, cp: id % 3 === 1 ? 0 : 500, cpAt: at,
                 base: { str: 40, dex: 30, con: 43, int: 21, wit: 11, men: 25 },
                 equipment: { weaponKind: 'Weapon.Sword', pAtk: id % 3 === 0 ? 5000 : 300, pAtkRnd: 0,
                     mAtk: 100, atkSpd: 379, critical: 0, accur: 0, pDef: 200, mDef: 100, evasion: 0 },
@@ -69,7 +70,7 @@ async function main() {
         const hp = id % 3 === 1 ? 20 : 1000;
         await Database.execute(['INSERT INTO accounts(username,password) VALUES (?,?)', [`bot_pvp_${id}`, 'test']]);
         await Database.execute([`INSERT INTO characters(id,username,name,classId,race,level,hp,maxHp,mp,maxMp,sex,face,hair,hairColor,locX,locY,locZ)
-            VALUES (?,?,?,0,0,40,?,1000,500,500,0,0,0,0,50000,15000,-5000)`, [id, `bot_pvp_${id}`, `Pvp${id}`, hp]]);
+            VALUES (?,?,?,?,0,40,?,1000,500,500,0,0,0,0,50000,15000,-5000)`, [id, `bot_pvp_${id}`, `Pvp${id}`, classId, hp]]);
         await Database.execute([`INSERT INTO bot_life_state(characterId,accountName,characterName,phase,activity,spotId,hp,maxHp,mp,maxMp,level,
             locX,locY,locZ,nextResolveAt,lastResolvedAt,updatedAt,statsJson)
             VALUES (?,?,?,'cold','hunting','test',?,1000,500,500,40,50000,15000,-5000,?,?,?,?)`,
@@ -150,7 +151,8 @@ async function main() {
     }
     function firstModeAction(fighter, inParty = false) {
         const opponent = { ...structuredClone(fighter), characterId: 95 };
-        const companion = { ...structuredClone(fighter), characterId: 90 };
+        const companion = { ...structuredClone(left), characterId: 90 };
+        companion.vitals.hp = Profile.profileFor(companion, at).maxHp;
         // A caster at its last MP is clearly weaker at the U26 start gate; this checks
         // its first action, so the gate's rare exception lets it open (roll under 0.02).
         const Tendency = require('../src/GameServer/Bot/AI/TendencyRoll');
@@ -176,10 +178,12 @@ async function main() {
     supportMode.fighter.vitals.mp = supportMode.profile.maxMp * 0.27 + supportMode.cost;
     assert.strictEqual(firstModeAction(supportMode.fighter).skills, 1, 'solo support keeps its 25% reserve');
     const partySupportAction = firstModeAction(supportMode.fighter, true);
-    assert.strictEqual(partySupportAction.skills, 0, 'party PvP support keeps 30% MP for allies');
+    assert.strictEqual(partySupportAction.skills, 0, 'party PvP support keeps MP for allies');
     assert.strictEqual(partySupportAction.mp, supportMode.fighter.vitals.mp);
     supportMode.fighter.vitals.mp = supportMode.profile.maxMp * 0.35 + supportMode.cost;
-    assert.strictEqual(firstModeAction(supportMode.fighter, true).skills, 1, 'party PvP uses a 30%, not a 45% PvE reserve');
+    const idle = firstModeAction(supportMode.fighter, true);
+    assert.strictEqual(idle.skills + idle.attacks, 0, 'a grouped healer waits even with MP for Wind Strike');
+    assert.strictEqual(idle.mp, supportMode.fighter.vitals.mp);
     const aggressionConfig = require('../src/GameServer/Bot/Population/PopulationConfig');
     const savedAggression = aggressionConfig.pvpAggression;
     try {
@@ -219,7 +223,7 @@ async function main() {
     assert(fullFight.started && fullFight.fighters.length === 18);
     assert(fullFight.actions <= Pvp.MAX_ACTIONS && fullFight.durationMs <= Pvp.MAX_DURATION_MS);
     assert(fullFight.incidents.length <= 18, 'actual attribution stays linear in roster size');
-    const healer = { ...right, stats: { ...right.stats, coldCombat: { ...right.stats.coldCombat,
+    const healer = { ...right, stats: { ...right.stats, classId: 15, coldCombat: { ...right.stats.coldCombat, classId: 15,
         // A real learned rank (Battle Heal 1): the kit a save rebuilds from the skill rows carries the same numbers.
         skills: Profile.skillSnapshotsFromRecords([{ selfId: 1015, level: 1 }]) } } };
     const injured = { ...right, characterId: 90, vitals: { ...right.vitals, hp: 350 } };
@@ -235,6 +239,12 @@ async function main() {
     const aid = healOnly(aidSides);
     assert.deepStrictEqual(aid.opponentAid, [{ sourceId: left.characterId, targetId: healer.characterId, type: 'aided_opponent' }]);
     assert.deepStrictEqual(healOnly(JSON.parse(JSON.stringify(aidSides))).opponentAid, aid.opponentAid);
+    const damageDealer = structuredClone(aidSides);
+    for (const actor of [damageDealer[1].principal, damageDealer[1].members[0]]) {
+        actor.stats.classId = actor.stats.coldCombat.classId = 12;
+    }
+    assert.strictEqual(healOnly(damageDealer).fighters.find(f => f.id === healer.characterId).heals, 0,
+        'a damage mage does not take over party healing');
     recentVictim.stats.coldPvp.lastVictimAt = at - 15000;
     assert.deepStrictEqual(healOnly(aidSides).opponentAid, [], 'stale damage cannot blame a cold healer');
     const noIntent = await Conflict.apply({ ...base, event: { ...event(25, 27), pvpIntent: false } });

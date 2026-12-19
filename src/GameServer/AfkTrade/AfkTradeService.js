@@ -32,7 +32,7 @@ const PartyAdmission = require('../Bot/Population/PartyAdmission');
 const Karma = require('../Karma');
 const Trace = require('../Bot/DecisionTrace');
 const FailureLog = require('../../FailureLog');
-const board = new BoardIndex({ groupOf: MarketCounters.counterOf });
+const board = new BoardIndex({ groupOf: MarketCounters.counterOf, exchange: BoardRules.globalMarket() });
 MarketCounters.publish(TableChannel.shared);
 // The board goes to the planning workers as the 'board' table (ColdTableChannel):
 // a record with stock is one row (BoardIndex.rowOf), its key the record id;
@@ -462,6 +462,7 @@ function refreshRecord(shop) {
 
 function refreshRecordEntry(shop) {
     if (!shop) return null;
+    if (require('../Bot/Economy/ProductionPolicy').inactiveStation(shop.ownerAccount)) return null;
     if (kindOf(shop) === 'shop') return refreshProjection(shop);
     if (shop.status !== 'active' || !(shop.lines || []).some((line) => Number(line.count) > 0)) {
         dropAd(shop.id); return null;
@@ -572,7 +573,7 @@ async function notifyCommitted(result, kind) {
         selfId: result.line.selfId,
         itemName: result.line.name,
         amount: result.amount,
-        totalPrice: result.totalPrice
+        totalPrice: result.totalPrice - (kind === 'sale' ? result.fee || 0 : 0)
     };
     commandMessage(owner, tradeMessage(event));
     owner.dataSendToMe(ServerResponse.playSound('ItemSound.quest_itemget'));
@@ -970,7 +971,7 @@ async function admitBotTrade(characterId, kind, options) {
         validate();
         return { validate };
     }
-    if (!options.coldState && !isBotSession(session) && !options.economyCommand) return {};
+    if (!options.coldState && !isBotSession(session) && !options.economyCommand) return { validate: options.validate };
     const LifeState = invoke('GameServer/Bot/Population/BotLifeState');
     const state = options.coldState || LifeState.cachedState(characterId);
     if (!state) throw Error('economy_owner_missing');
@@ -1093,7 +1094,7 @@ function unwornAt(item, enchant) {
     if (!item) return 0;
     if (!Array.isArray(item.instances)) return Number(item.enchant || 0) === Number(enchant)
         ? Number(item.amount || 0) - Number(item.equippedCount || 0) : 0;
-    return item.instances.reduce((sum, row) => sum + (!row.equipped && Number(row.enchant || 0) === Number(enchant) ? Number(row.amount || 0) : 0), 0);
+    return item.instances.reduce((sum, row) => sum + (!row.equipped && !row.clanOwnerId && Number(row.enchant || 0) === Number(enchant) ? Number(row.amount || 0) : 0), 0);
 }
 function reconcileOwnStock({ characterId, state, previousState }) {
     const id = Number(characterId), bag = state?.inventory;
@@ -1142,7 +1143,7 @@ async function init() {
     invoke('GameServer/Bot/AI/KnowledgeLearning').stages();
     const experience = await Database.initializeBotMarketTrades('history');
     (experience.rows || []).forEach(row => LifeState.acceptMarketTrades(row.characterId, row.marketTrades));
-    for (;;) {
+    while (!BoardRules.globalMarket()) {
         const owners = await Database.fetchConditionalMigrationOwners();
         if (!owners.length) break;
         for (const owner of owners) {
@@ -1155,7 +1156,9 @@ async function init() {
     if (repairedLocations) utils.infoSuccess('AfkTrade', 'repaired meeting locations for %d ads', repairedLocations);
     await Database.moveKarmaMeetingAds();
     await Database.initializeBoardPricing();
-    const shops = await Database.fetchAfkTradeShops(null, { activeOnly: true });
+    const policy = require('../Bot/Economy/ProductionPolicy');
+    const shops = (await Database.fetchAfkTradeShops(null, { activeOnly: true }))
+        .filter(shop => !policy.inactiveStation(shop.ownerAccount));
     await require('./GiranShopDistribution').restore(shops);
     shops.forEach((shop) => (kindOf(shop) === 'shop' ? spawnProjection(shop) : refreshRecord(shop)));
     if (shops.length) utils.infoSuccess('AfkTrade', 'restored %d board records', shops.length);

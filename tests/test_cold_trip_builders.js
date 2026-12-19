@@ -2,6 +2,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 
+process.env.BOT_GLOBAL_MARKET = 'false';
 require('../src/Global');
 
 // Pins every cold trip a builder starts (U18): the market trip and its return

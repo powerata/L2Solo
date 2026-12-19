@@ -3,6 +3,7 @@ const Profit = require('./CraftProfitPolicy');
 const { remainingQuantity } = require('./WishNetwork');
 const Valuation = require('./EconomicValuation');
 const Price = require('./PriceDecision');
+const BoardRules = require('../../AfkTrade/BoardRules');
 const MAX_BATCHES = 64;
 const count = value => Number.isSafeInteger(Number(value)) && Number(value) >= 0 ? Number(value) : NaN;
 
@@ -11,15 +12,15 @@ function* prepareBasket(recipe, planFor, ownedFor = () => null, batches = 1, con
     // manufactured batch. Its purchase joins the same town/fee allocation.
     const entry = Number(context.recipeInput || 0);
     const facts = yield* Profit.prepareCraftFacts(recipe, { batches, recipeInput: entry,
-        executor: context.executor, mpCapacity: context.mpCapacity, mpPerHour: context.mpPerHour });
-    if (facts.status !== 'ready' && facts.reason !== 'mp_regen') {
+        executor: context.executor });
+    if (facts.status !== 'ready') {
         if (meta) meta.monotonicFail = true;
         return null;
     }
     const required = facts.gross;
     const purchases = [], owned = [], trips = new Map(), allocated = new Map();
     let cashCost = 0, ownedValue = 0, actualCashFees = 0, travelHours = 0, processingHours = 0,
-        extraMp = 0, residualValue = 0, unknownTrip = false;
+        residualValue = 0, unknownTrip = false;
     for (const [selfId, needed] of required) {
         let missing = needed;
         const stock = (selfId === entry ? context.recipeStock : ownedFor(selfId)) || {};
@@ -61,7 +62,6 @@ function* prepareBasket(recipe, planFor, ownedFor = () => null, batches = 1, con
         cashCost += Number(plan.cost);
         ownedValue += Number(plan.ownedValue || 0);
         processingHours += Number(plan.processingHours || 0);
-        extraMp += Number(plan.extraMp || 0);
         residualValue += Number(plan.residualValue || 0);
         const details = plan.tripDetails || context.trip?.details?.(plan.town);
         const key = plan.routeKey ?? plan.town ?? `input:${selfId}`;
@@ -84,7 +84,7 @@ function* prepareBasket(recipe, planFor, ownedFor = () => null, batches = 1, con
     if (entry) processingHours += Number(context.learningHours || 0);
     const cost = cashCost + ownedValue + tripEquivalent;
     return Number.isFinite(cost) ? { purchases, owned, cashCost, ownedValue, actualCashFees, travelHours,
-        processingHours, extraMp, residualValue, tripTowns: trips, unknownTrip, cost: Math.ceil(cost), batches, facts } : null;
+        processingHours, residualValue, tripTowns: trips, unknownTrip, cost: Math.ceil(cost), batches, facts } : null;
 }
 function drain(iterator) { let step; do { step = iterator.next(); } while (!step.done); return step.value; }
 function basketFor(recipe, planFor, ownedFor = () => null, batches = 1, context = {}) {
@@ -109,33 +109,30 @@ function saleInput(exit, units, context) {
         price: Number(exit.price), residualUnitValue: Number(exit.residualUnitValue ?? context.residualUnitValue ?? 0) };
 }
 function* evaluatePrepared({ state, recipe, batches = 1, basket, exit, ownedFor = () => null, context = {} }) {
-    // Chance, MP and labour of the basket's own craft facts, the reader the
+    // Probability and inputs of the basket's own craft facts, the reader the
     // wish network prices the same craft by.
     const facts = basket?.facts?.batches === batches ? basket.facts
-        : Profit.craftFacts(recipe, { batches, executor: context.executor, mpCapacity: context.mpCapacity, mpPerHour: context.mpPerHour });
+        : Profit.craftFacts(recipe, { batches, executor: context.executor });
     const successRate = facts.successProbability;
     const productCount = Number(recipe?.productCount) * batches;
-    const mp = Number(facts.mp);
     if (!recipe || exit.unknownJoint || !Number.isSafeInteger(batches) || batches < 1 || batches > MAX_BATCHES
         || exit.trial === true && batches !== 1
         || batches > Number(exit.maxBatches ?? MAX_BATCHES)
         || !Number.isSafeInteger(productCount) || productCount <= 0 || !(successRate > 0 && successRate <= 1)
-        || !Number.isFinite(mp) || mp < 0 || !basket || mp + Number(basket.extraMp || 0) > Number(state?.vitals?.mp || 0)
+        || !basket
         || basket.cashCost + basket.actualCashFees > Number(state?.adena || 0)
         || productCount > Number(context.destinationCapacity ?? Infinity)
         || productCount > Number(context.assignedCapacity ?? Infinity)) return null;
     const hourAdena = Number(context.hourAdena ?? context.hunt?.perHour);
     const moneyPrice = Number(context.moneyPrice ?? (hourAdena > 0 ? 1 / hourAdena : NaN));
     if (!Number.isFinite(moneyPrice) || moneyPrice <= 0) return null;
-    const mpHours = Number(facts.labourHours);
-    if (!Number.isFinite(mpHours) || mpHours < 0) return null;
     const activeHours = Number(context.activeCraftHours || 0) * batches + Number(basket.processingHours || 0);
     const shopHours = Number(exit.shopHours || 0), exitDetails = exit.tripDetails || context.trip?.details?.(exit.town);
     const exitTrip = Number(exit.trip || 0);
     const sameVisit = !!exit.town && basket.tripTowns?.has(exit.town);
     const exitHours = sameVisit ? 0 : exitDetails ? Number(exitDetails.hours) : exitTrip ? exitTrip / hourAdena : 0;
     const exitFees = sameVisit ? 0 : exitDetails ? Number(exitDetails.fees) : 0;
-    const cycleHours = mpHours + activeHours + basket.travelHours + exitHours + shopHours;
+    const cycleHours = activeHours + basket.travelHours + exitHours + shopHours;
     if (!Number.isFinite(cycleHours) || cycleHours < 0 || !Number.isFinite(exitFees) || exitFees < 0) return null;
     const oldCount = count(context.existingOutput ?? ownedFor(Number(recipe.productId))?.count ?? 0);
     if (!Number.isFinite(oldCount) || !Number.isSafeInteger(oldCount + productCount)) return null;
@@ -163,7 +160,12 @@ function* evaluatePrepared({ state, recipe, batches = 1, basket, exit, ownedFor 
     if (exit.trial === true && !(full.sold > without.sold)) return null;
     // One native command draws once, including a multi-batch command. Cap each
     // physical outcome before mixing, so 100 output at 60% against 10 sells 6.
-    const receipts = full.receipts - without.receipts;
+    // The buyer pays the quoted total, the producer receives the balance.
+    // Direct meetings exchange in person and do not pay an exchange fee.
+    const gross = full.receipts - without.receipts;
+    const exchange = exit.type === 'listing' || exit.type === 'afk'
+        && !(exit.conditional || exit.offer?.conditional || exit.offer?.custodyPolicy === 1);
+    const receipts = gross - (exchange ? BoardRules.fee(gross) : 0);
     const residual = full.residualValue - without.residualValue;
     const ownUse = Math.min(Math.max(0, full.residual - without.residual), Math.max(0, Number(exit.ownUseUnits || 0)));
     const ownBenefit = ownUse * Number(exit.ownUseUnitHours || 0)
@@ -172,7 +174,7 @@ function* evaluatePrepared({ state, recipe, batches = 1, basket, exit, ownedFor 
     if (context.requireOutputBenefit === true && !(full.sold > without.sold || ownBenefit > 0)) return null;
     const base = { cashNow: basket.cashCost, ownInputOpportunityValue: basket.ownedValue,
         actualCashFees: basket.actualCashFees + exitFees,
-        foregoneBenefitHours: mpHours + activeHours + basket.travelHours + exitHours
+        foregoneBenefitHours: activeHours + basket.travelHours + exitHours
             + (exit.concurrentAlternative === true ? 0 : shopHours),
         riskHours: Number(context.riskHours || 0), delayHours: Number(exit.delayHours || 0), cycleHours };
     const monetaryResidual = residual - ownUse * Number(exit.residualUnitValue ?? context.residualUnitValue ?? 0)
@@ -191,7 +193,7 @@ function* evaluatePrepared({ state, recipe, batches = 1, basket, exit, ownedFor 
     const rawProfit = value.valueHours / moneyPrice;
     const expectedProfit = Math.abs(rawProfit - Math.round(rawProfit)) < 1e-7 ? Math.round(rawProfit) : rawProfit;
     const expectedRevenue = successRate * receipts;
-    const labour = (mpHours + activeHours + basket.travelHours + exitHours + shopHours) / moneyPrice;
+    const labour = (activeHours + basket.travelHours + exitHours + shopHours) / moneyPrice;
     const netCash = expectedRevenue + successRate * (monetaryResidual - Number(basket.residualValue || 0))
         + Number(basket.residualValue || 0)
         - basket.cashCost - basket.ownedValue - basket.actualCashFees - exitFees;
@@ -211,8 +213,7 @@ function* searchQuantity({ state, recipe, planFor, exits = [], ownedFor = () => 
     if (!exits.length && !refusal) return null;
     // Complete bounded search also handles discontinuous quote/fee breakpoints.
     // Zero is the without-case; never force production when every value is <=0.
-    const mp = Number(recipe?.mpCost || 0);
-    let limit = Math.min(MAX_BATCHES, mp > 0 ? Math.floor(Number(state?.vitals?.mp || 0) / mp) : MAX_BATCHES,
+    let limit = Math.min(MAX_BATCHES,
         Math.max(0, Math.floor(Number(context.maxBatches ?? MAX_BATCHES))));
     const productCount = Number(recipe?.productCount);
     if (!refusal && productCount > 0) {
@@ -268,59 +269,10 @@ function* searchQuantity({ state, recipe, planFor, exits = [], ownedFor = () => 
     }
     return best;
 }
-// A crafter's MP enters a craft decision only through thresholds: a recipe's
-// batches floor(mp / mpCost), at most MAX_BATCHES (searchQuantity, the wish's
-// producer capacity); a basket's mpCost x batches + its gear craft's MP <= mp
-// (evaluatePrepared: a shot's crystals from a scrap craft); a scrap recipe
-// only below the bot's MP (mp > its mpCost, ShotCraftPolicy). craftMpBand is
-// the band of MP values on which every such check answers as at mp, over
-// every recipe the bot could craft at its craft level (the catalogue's: a
-// recipe in the bag or on the board is a candidate too), every dwarven 100 %
-// one-product recipe taken as a scrap: [low, lowIncluded, high, highIncluded].
-const bandCosts = new Map();
-function costsAt(level) {
-    let costs = bandCosts.get(level);
-    if (costs) return costs;
-    const shots = new Set(require('./ShotCraftPolicy').SHOT_RECIPE_IDS); // lazy: ShotCraftPolicy reads this module at its load
-    const all = new Set(), shot = new Set(), scrap = new Set();
-    for (const recipe of require('../../Items/C4RecipeItems').nativeSource().rows) {
-        const mp = Math.max(1, Number(recipe.mpCost) || 0), required = Number(recipe.level);
-        if (!(required > 0) || required > level) continue;
-        all.add(mp);
-        if (shots.has(Number(recipe.recipeId))) shot.add(mp);
-        if (recipe.type === 'dwarven' && Number(recipe.successRate) === 100 && Number(recipe.productCount) === 1) scrap.add(mp);
-    }
-    bandCosts.set(level, costs = { all: [...all], shot: [...shot], scrap: [...scrap] });
-    return costs;
-}
-function craftMpBand(craftLevel, mp) {
-    mp = Number(mp) || 0;
-    const band = [-Infinity, false, Infinity, false];
-    const below = (value, included) => { if (value > band[0] || value === band[0] && !included) { band[0] = value; band[1] = included; } };
-    const above = (value, included) => { if (value < band[2] || value === band[2] && !included) { band[2] = value; band[3] = included; } };
-    // mp >= at for at = base + k x cost, k = 1..MAX_BATCHES.
-    const steps = (base, cost) => {
-        const k = Math.floor((mp - base) / cost);
-        if (k >= 1) below(base + Math.min(k, MAX_BATCHES) * cost, true);
-        if (k + 1 <= MAX_BATCHES) above(base + Math.max(1, k + 1) * cost, false);
-    };
-    const { all, shot, scrap } = costsAt(Number(craftLevel) || 0);
-    for (const cost of all) steps(0, cost);
-    for (const gear of scrap) {
-        if (mp > gear) below(gear, false); else above(gear, true);
-        for (const cost of shot) steps(gear, cost);
-    }
-    return band;
-}
-const inMpBand = (band, mp) => (mp > band[0] || band[1] && mp === band[0]) && (mp < band[2] || band[3] && mp === band[2]);
-// Whether every craft check answers the same at both MP values.
-function sameCraftMp(craftLevel, mp, other) {
-    return Number(mp) === Number(other) || inMpBand(craftMpBand(craftLevel, mp), Number(other) || 0);
-}
 function chooseQuantity(input) { return drain(searchQuantity(input)); }
 function opportunityFor(state, recipe, planFor, exits = [], ownedFor = () => null, context = {}) {
     if (recipe?.type !== 'dwarven') return null;
     return chooseQuantity({ state, recipe, planFor, exits, ownedFor, context });
 }
 module.exports = { MAX_BATCHES, basketFor, craftMargin, evaluateBasket, chooseQuantity,
-    opportunityFor, prepareBasket, evaluatePrepared, searchQuantity, drain, craftMpBand, sameCraftMp };
+    opportunityFor, prepareBasket, evaluatePrepared, searchQuantity, drain };

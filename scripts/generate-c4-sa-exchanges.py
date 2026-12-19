@@ -16,7 +16,7 @@ for file in (ROOT / 'data/Items/Weapons').glob('*.json'):
     for item in data:
         items[item['selfId']] = item
 base_templates = []
-for self_id, kind in [(4233, 'DualFist'), (6368, 'Bow')]:
+for self_id, kind in [(4233, 'DualFist')]:
     file = SOURCE / f'datapack/data/stats/items/{self_id // 100 * 100}-{self_id // 100 * 100 + 99}.xml'
     node = next(i for i in ET.parse(file).getroot().findall('item') if int(i.get('id')) == self_id)
     props = {x.get('name'): x.get('val') for x in node.findall('set')}

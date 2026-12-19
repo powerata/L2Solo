@@ -1,3 +1,4 @@
+process.env.BOT_GLOBAL_MARKET = 'false'; // Exercises conditional bids and meetings.
 process.env.BOT_DEVELOPER_DIAGNOSTICS = 'true'; // This fixture asserts optional postcommit error counters.
 const assert = require('node:assert/strict');
 const { createWorld, Database, DataCache } = require('./helpers/c4QuestHarness');

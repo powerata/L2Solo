@@ -43,12 +43,15 @@ function recordCombat(a, b, at = Date.now()) {
     while (combatTimes.size > 2048) combatTimes.delete(combatTimes.keys().next().value);
 }
 const combatAt = (a, b) => combatTimes.get(Rules.pairKey(a, b)) || 0;
-function announce(row) {
+function announce(row, requesterId) {
     const Clans = invoke('GameServer/Clan/ClanService'), Response = invoke('GameServer/Network/Response');
     const a = Clans.findById(row.fromClanId), b = Clans.findById(row.toClanId);
     const text = `${a?.name || row.fromClanId} has ${row.active ? 'declared' : 'withdrawn'} war ${row.active ? 'on' : 'against'} ${b?.name || row.toClanId}.`;
-    for (const clan of [a, b].filter(Boolean)) for (const session of Clans.onlineSessions(clan)) {
-        if (session.actor) session.dataSendToMe(Response.speak(session.actor, { kind: 10, text }));
+    const requester = requesterId && row.active && Clans.findById(requesterId);
+    const ally = requester && a?.allyId > 0 && requester.allyId === a.allyId && requester !== a && requester !== b ? requester : null;
+    for (const clan of [a, b, ally].filter(Boolean)) for (const session of Clans.onlineSessions(clan)) {
+        const message = ally && clan !== b ? `${ally.name} requested help from the alliance. ${text}` : text;
+        if (session.actor) session.dataSendToMe(Response.speak(session.actor, { kind: 10, text: message }));
     }
     // Relation masks belong to the viewer. Send each visible pair its own packet.
     const World = invoke('GameServer/World/World');
@@ -69,7 +72,7 @@ async function transition(actor, targetClanId, action, options = {}) {
             .some(s => s.actor?.state?.fetchCombats?.() || s.actor?.state?.fetchHits?.() || s.actor?.state?.fetchCasts?.())) return 'clan_in_combat';
         return true;
     });
-    if (result.ok && result.changed) { accept(result.row); if (options.announce !== false) announce(result.row); }
+    if (result.ok && result.changed) { accept(result.row); if (options.announce !== false) announce(result.row, options.requesterId); }
     return result;
 }
 function inspect() {

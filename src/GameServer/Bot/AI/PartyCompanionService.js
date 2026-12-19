@@ -216,7 +216,7 @@ function partyLeaderSession(session) {
 }
 
 function membersForLeader(leaderSession) {
-    if (!leaderSession) return [];
+    if (!leaderSession || leaderSession.playerClanParty) return [];
     const group = leaderSession.clanCommandParty;
     if (group?.active) return invoke('GameServer/Bot/AI/ClanCommandParty').roster(group).filter(s => s !== group.owner);
     if (leaderSession.hotBackgroundPartyId) {
@@ -236,6 +236,7 @@ function reservationsForLeader(leaderSession, create = false) {
 }
 
 function hasCapacity(leaderSession, companionSession = null, reservation = companionSession) {
+    if (leaderSession?.playerClanParty) return false;
     if (isActiveCompanion(companionSession, leaderSession)) return true;
     const reservations = reservationsForLeader(leaderSession);
     if (reservation && reservations?.has(reservation)) return true;
@@ -367,7 +368,7 @@ function reachesGroundLoot(session, item) {
 }
 
 function autonomousLootBot(session) {
-    return !!session && !session.partyCompanion && (session.hotBackgroundPartyId
+    return !!session && !session.playerClanParty && !session.partyCompanion && (session.hotBackgroundPartyId
         || session.botSession === true || String(session.accountId || '').startsWith('bot_'));
 }
 
@@ -1002,6 +1003,12 @@ const PartyCompanionService = {
 
     membersForLeader,
 
+    canJoinClanParty(session) {
+        return !session.hotBackgroundPartyId && !session.playerClanParty && !session.partyCompanion &&
+            !session.partyPresetOperation && !session.commandParties?.size && !session.clanCommandParty &&
+            !session.partyTakeoversPending && !reservationsForLeader(session)?.size && !membersForLeader(session).length;
+    },
+
     hasCapacity,
     reserveCapacity,
     releaseCapacity,
@@ -1070,6 +1077,13 @@ const PartyCompanionService = {
     updateActorEffects(session) {
         const actor = session?.actor;
         if (!actor) return false;
+
+        if (session.hotBackgroundPartyId) {
+            const party = invoke('GameServer/Bot/Population/BackgroundPartyState').find(session.hotBackgroundPartyId);
+            for (const guest of require('../Population/HotPartyGuests').members(party)) {
+                if (guest.playerClanParty) guest.dataSendToMe(ServerResponse.partySpelled.fromActor(actor));
+            }
+        }
 
         if (session.partyCompanion === true && session.followPlayerSession?.dataSendToMe) {
             session.followPlayerSession.dataSendToMe(ServerResponse.partySpelled.fromActor(actor));
@@ -1195,7 +1209,7 @@ const PartyCompanionService = {
         if (!leader || leader.fetchIsOnline?.() === false || leader.isDead?.()) {
             return { ok: false, reason: 'player_unavailable' };
         }
-        if (membersForLeader(leaderSession).length > 0 || reservationsForLeader(leaderSession)?.size) {
+        if (leaderSession.playerClanParty || membersForLeader(leaderSession).length > 0 || reservationsForLeader(leaderSession)?.size) {
             return { ok: false, reason: 'player_party_not_empty' };
         }
         if (roster.length < 2 || roster.length > MAX_COMPANIONS || new Set(roster).size !== roster.length) {
@@ -1392,6 +1406,7 @@ const PartyCompanionService = {
     },
 
     detachAll(leaderSession, options = {}) {
+        if (leaderSession?.playerClanParty) return Number(require('../../Clan/PlayerClanParty').leave(leaderSession, options));
         if (leaderSession?.partyPresetOperation) invoke('GameServer/Bot/AI/PlayerPartyPreset').cancel(leaderSession);
         invoke('GameServer/Bot/AI/ClanCommandParty').dismissAll(leaderSession);
         const members = membersForLeader(leaderSession);

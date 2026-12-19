@@ -30,16 +30,16 @@ function entries(actor, at) {
     return session.pvpIncidents;
 }
 
-// A managed fight's side that opened it: the first for revenge, the second (provoked) otherwise.
+// The same opener as ColdPartyConflict, even after materialisation.
 function managed(attacker, victim) {
     for (const encounter of [attacker?.session?.pvpEncounter, victim?.session?.pvpEncounter]) {
         const side = encounter?.sides?.findIndex(s => s.memberIds.includes(id(attacker)));
         if (!(side >= 0) || !encounter.sides.some((s, i) => i !== side && s.memberIds.includes(id(victim)))) continue;
-        const opener = Number(encounter.sides[encounter.reason === 'revenge' ? 0 : 1]?.principalId) || undefined;
+        const first = ['revenge', 'clan_war', 'territory'].includes(encounter.reason);
+        const opener = Number(encounter.sides[first ? 0 : 1]?.principalId) || undefined;
+        const aggressionRole = first ? 'aggression' : 'provoked';
         return { episode: encounter.key, startedAt: encounter.startedAt, openerId: opener, why: encounter.reason,
-            aggressionRole: encounter.reason === 'revenge' ? 'aggression' : 'provoked',
-            responsibility: side === (encounter.reason === 'revenge' ? 0 : 1)
-            ? encounter.reason === 'revenge' ? 'aggression' : 'provoked' : 'defense' };
+            aggressionRole, responsibility: side === (first ? 0 : 1) ? aggressionRole : 'defense' };
     }
     return null;
 }

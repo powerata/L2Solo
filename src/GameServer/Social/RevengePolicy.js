@@ -19,7 +19,7 @@ const startsNoFight = ({ ownKarma = 0, war = false } = {}) => war !== true && Nu
 function evaluate(relation, persona = {}, standing = {}) {
     const no = reason => ({ chance: 0, reason });
     if (!relation?.ready) return no('memory_unloaded');
-    if (['self', 'own', 'ally'].includes(relation.affiliation)) return no('protected_affiliation');
+    if (relation.clanSocial?.sameAlliance || ['self', 'own', 'ally'].includes(relation.affiliation)) return no('protected_affiliation');
     const war = standing.war === true;
     if (startsNoFight(standing)) return no('own_karma');
     const personal = relation.personal, feeling = relation.effective || personal;

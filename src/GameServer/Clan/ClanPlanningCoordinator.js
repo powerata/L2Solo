@@ -381,9 +381,13 @@ function offerRow(offer) {
 async function buildStaticMarket(recipes) {
     const items = BotGear.currentWearableRows(DataCache.items);
     const npcOffers = [];
+    // Clan smiths can use any obtainable recipe. Their tools, ores and other
+    // NPC inputs still need quotes when there are no fixed Giran workshops.
+    const inputs = require('../Bot/Population/PopulationConfig').globalMarket
+        ? require('../Knowledge/RecipeCatalog').dwarvenRecipesForItems(DataCache.items) : recipes;
     const supplyIds = [...new Set([...items.map(item => item.selfId),
         ...invoke('GameServer/Inventory/ShotStock').SHOT_IDS,
-        ...recipes.flatMap(recipe => recipe.materials.map(row => row.selfId))])];
+        ...inputs.flatMap(recipe => recipe.materials.map(row => row.selfId))])];
     for (let i = 0; i < supplyIds.length; i++) {
         npcOffers.push(...MarketOpportunity.npcOffersAll(supplyIds[i]).map(offerRow));
         if (i % 8 === 7) await yieldLoop();
@@ -398,7 +402,7 @@ async function buildStaticMarket(recipes) {
 
 // Callers during a build share it; a failed build is not kept.
 function staticMarketFor(rate, recipes) {
-    const shotsDisabled = require('../Bot/Population/PopulationConfig').staticShotsDisabled;
+    const shotsDisabled = require('../Bot/Economy/ProductionPolicy').shotsDisabled();
     if (staticMarket?.rate !== rate || staticMarket.recipes !== recipes || staticMarket.shotsDisabled !== shotsDisabled) {
         const entry = { rate, recipes, shotsDisabled, value: buildStaticMarket(recipes) };
         staticMarket = entry;
@@ -412,10 +416,10 @@ async function context() {
     // from the current ones, so a newer revision never carries older recipes.
     let recipes, rate, built;
     do {
-        recipes = CraftShopService.publishedStationRecipes().recipes;
+        recipes = CraftShopService.stationOffers().recipes;
         rate = ProgressionRates.profile().multiplier;
         built = await staticMarketFor(rate, recipes);
-    } while (recipes !== CraftShopService.publishedStationRecipes().recipes || rate !== ProgressionRates.profile().multiplier);
+    } while (recipes !== CraftShopService.stationOffers().recipes || rate !== ProgressionRates.profile().multiplier);
     // The board reaches the worker as its 'board' table. The configured
     // stores' rows are frozen per economy rate and store config
     // (FixedShotOffers.offers): the same array until one of them changes.

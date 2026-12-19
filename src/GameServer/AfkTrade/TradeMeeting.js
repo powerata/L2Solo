@@ -186,7 +186,7 @@ function create(io) {
             const [side, itemId] = key.split(':').map(Number), id = actors[side];
             const physical = one('SELECT * FROM items WHERE id=? AND characterId=?', [itemId, id]);
             const terms = request.lines.filter(line => line.itemId === itemId && 1 - line.payer === side);
-            if (!physical || physical.equipped || physical.amount < count
+            if (!physical || physical.equipped || physical.clanOwnerId || physical.amount < count
                 || terms.some(line => line.selfId !== physical.selfId || line.enchant !== Number(physical.enchant || 0))) throw Error('trade_meeting_stock_changed');
         }
         for (const [key, count] of protectedTotals) {

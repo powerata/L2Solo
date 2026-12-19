@@ -5,7 +5,7 @@ const pending = new WeakMap();
 
 // Selection and the final claim must use the same capacity rules, including
 // awards that have not reached the live backpack yet. A check reserves nothing.
-function check(actor, selfId, amount, groundItem) {
+function check(actor, selfId, amount, groundItem, returning, incoming) {
     const backpack = actor?.backpack;
     if (!backpack) return { reason: 'invalid_recipient' };
     if (!Number.isSafeInteger(amount) || amount < 1) return { reason: 'invalid_amount' };
@@ -17,13 +17,14 @@ function check(actor, selfId, amount, groundItem) {
     const stacks = new Set();
     let slots = 0, load = 0;
     for (const item of items) {
+        if (returning?.has(Number(item.fetchId()))) continue;
         const count = Number(item.fetchAmount());
         if (!(count > 0)) continue;
         slots += item.fetchStackable() ? 1 : count;
         if (item.fetchStackable()) stacks.add(Number(item.fetchSelfId()));
         load += Number(item.fetchMass()) * count;
     }
-    for (const reservation of reservations) {
+    for (const reservation of incoming?.length ? [...reservations, ...incoming] : reservations) {
         slots += reservation.stackable ? Number(!stacks.has(reservation.selfId)) : reservation.amount;
         if (reservation.stackable) stacks.add(reservation.selfId);
         load += reservation.mass * reservation.amount;

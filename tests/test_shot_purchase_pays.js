@@ -28,7 +28,11 @@ const context = Economy.basics(state, deps);
 const stock = context.stock('shots');
 assert.equal(stock.itemId, 1465, 'the kit holds B-grade soulshots');
 assert.ok(stock.target > 0, `an empty kit asks for B shots (target ${stock.target})`);
-const restock = Shots.restockPlan(state, { context });
+const exchange = invoke('GameServer/Bot/Population/PopulationConfig').globalMarket;
+if (exchange) assert.equal(Shots.restockPlan(state, { context, unitPrice: stock.unitPrice }).amount, 0,
+    'a replacement value without a seller supplies no B shots');
+const restock = Shots.restockPlan(state, { context, offers: [{ price: stock.unitPrice, count: stock.target, ownerId: 88 }] });
+if (exchange) assert.equal(restock.npcAmount, 0);
 assert.ok(restock.amount > 0, `the restock buys B shots (amount ${restock.amount})`);
 
 // A Warlord after hours of hunting bare at its best spot: its own samples measure

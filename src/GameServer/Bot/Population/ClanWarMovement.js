@@ -5,7 +5,8 @@ const Home = require('./ClanWarHome');
 function route({ leader, party, members, spot, timestamp, spots, wars }) {
     const op = party?.stats?.warOperation;
     if (!op || !require('../../Clan/ClanWarConfig').enabled) return { active: false, route: null };
-    const returning = op.status === 'returning' || timestamp >= op.expiresAt || !wars?.between(op.clanId, op.enemyClanId).mutual;
+    const returning = op.status === 'returning' || timestamp >= op.expiresAt
+        || !require('../../Clan/ClanWarPolicy').guard(op) && !wars?.between(op.clanId, op.enemyClanId).mutual;
     const spotId = returning ? op.homeSpotId : op.targetSpotId;
     if (!spotId || members.some(s => s.stats?.pvpEncounter)) return { active: true, route: null };
     const catalog = require('../AI/SpotIndex').spotById(spots, spotId);

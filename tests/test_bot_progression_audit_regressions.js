@@ -2,6 +2,7 @@ const assert = require('assert');
 const Packet = require('../src/GameServer/Bot/Economy/StatsPacket');
 require('./helpers/databaseIsolation');
 const isolated = require('./helpers/isolatedSocialDatabase')('progression-native-leaf');
+process.env.BOT_GLOBAL_MARKET = 'false';
 require('../src/Global');
 isolated.assertConfigured(options.default);
 const Data = invoke('GameServer/DataCache');

@@ -34,7 +34,9 @@ function roster(session) {
         return registered?.actor && registered.actor.fetchId() === id && session.hotBackgroundPartyId === party.partyId
             && !session.partyCompanion ? session : null;
     }).filter(Boolean);
-    return bots.concat(Guests.members(party));
+    const guests = Guests.members(party);
+    if (session.playerClanParty && !guests.includes(session)) return [];
+    return bots.concat(guests);
 }
 
 function leader(session) {
@@ -65,7 +67,7 @@ function prepareBuffs(session, owner, members, Generics, now, options = {}) {
     const pending = members.find(s => s.activeSupportCast && s.actor.state.fetchCasts?.()
         || Number(s.pendingSupportCast?.expiresAt || 0) > now);
     const recipients = members.map(s => ({ actor: s.actor, leader: s === owner }));
-    const providers = members.filter(s => !s.pendingPathRequest && Restrictions.canCast(s.actor)).map(s => s.actor);
+    const providers = members.filter(s => !s.playerClanParty && !s.pendingPathRequest && Restrictions.canCast(s.actor)).map(s => s.actor);
     const action = pending ? null : Support.nextPartyAction(recipients, providers, options);
     if (!pending && !action) return false;
     if (action?.provider === session.actor) {
@@ -126,7 +128,7 @@ function holdForRaidPreparation(session, owner, members, Generics, now, requireR
     }
 
     const recipients = members.map((member) => ({ actor: member.actor, leader: member === owner }));
-    const providers = members.map((member) => member.actor).filter(Boolean);
+    const providers = members.filter(s => !s.playerClanParty).map((member) => member.actor).filter(Boolean);
     if (Support.hasPendingAction(recipients, providers)) {
         owner.raidPreparationReadyAt = 0;
         Tactics.stop(session, session.actor);
@@ -183,7 +185,7 @@ function searchGround(session, owner, members, party, legal, now, present) {
     }
     // Do not start another pull while the group is still catching up. A member
     // away from the spot (restarted in town) is not waited for.
-    if (members.some(s => present(s) && Threats.distance(s.actor, bot) > 1000)) {
+    if (members.some(s => !s.playerClanParty && present(s) && Threats.distance(s.actor, bot) > 1000)) {
         if (session.backgroundSearchDestination) Tactics.stop(session, bot);
         session.backgroundSearchDestination = null;
         session.lastDecision = { action: 'party_wait_roster', partyId: party.partyId, at: now };
@@ -332,9 +334,11 @@ function tick(session, bot, Generics, AI, now = Date.now()) {
     const away = s => !!spot && !present(s) && (returning(s) || !!s.spotRelocation || inTown(s));
     const leading = members.find(s => s.actor.fetchId() === party.leaderId);
     // The leader stays the owner unless away; then the first member at the spot, else the first not away.
-    const owner = returnIncoming ? returnGroup.find(s => s === leading) || returnGroup[0]
+    // Visiting players control their own movement. Keep the bot in charge
+    // of choosing the next pull even if its usual leader is away.
+    const owner = returnIncoming ? returnGroup.find(s => s === leading) || returnGroup.find(s => !s.playerClanParty) || session
         : leading && !away(leading) ? leading
-        : members.find(present) || members.find(s => !away(s)) || leading || members[0];
+        : members.find(s => !s.playerClanParty && present(s)) || members.find(s => !s.playerClanParty && !away(s)) || leading || session;
     const Expedition = require('../../Clan/ClanRaidExpedition');
     const group = Expedition.partyMembers(members, party, session);
     const groupOwner = group.find(member => member === owner) || group[0];
@@ -507,7 +511,7 @@ function tick(session, bot, Generics, AI, now = Date.now()) {
         // until every member is past the "rest until" line (RestPolicy locked,
         // as a cold party and a hot solo bot do), not just past the trigger.
         const recovering = owner.backgroundPartyRecovery === party.partyId;
-        const low = members.filter(s => !Expedition.helper(party, s)).some(s => RestPolicy.needsRest(s.actor, ratio(s.actor.fetchHp(), s.actor.fetchMaxHp()),
+        const low = members.filter(s => !s.playerClanParty && !Expedition.helper(party, s)).some(s => RestPolicy.needsRest(s.actor, ratio(s.actor.fetchHp(), s.actor.fetchMaxHp()),
             ratio(s.actor.fetchMp(), s.actor.fetchMaxMp()), { party: true, locked: recovering, pet: SummonerTactics.petRestView(s.actor) }));
         owner.backgroundPartyRecovery = low ? party.partyId : undefined;
         if (low) {

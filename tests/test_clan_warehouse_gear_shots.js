@@ -19,6 +19,7 @@ const World = invoke('GameServer/World/World');
 const SpotService = invoke('GameServer/Bot/AI/SpotService');
 const SpotProfiles = invoke('GameServer/Bot/Population/SpotProfiles');
 const Afk = invoke('GameServer/AfkTrade/AfkTradeService');
+const BoardRules = invoke('GameServer/AfkTrade/BoardRules');
 const previousCatalog = { npc: World.npc, user: World.user, spots: SpotService.spots, profiles: SpotProfiles.cache };
 
 // Shots are bought, never granted: a clan warehouse exchange restocks like any
@@ -171,7 +172,8 @@ async function main() {
         assert.strictEqual(spent, bought * listPrice, 'the native transaction pays the seller listed price for actual physical shots');
         const buyerRows = await Database.fetchItems(32), sellerRows = await Database.fetchItems(sellerId);
         assert.strictEqual(buyerRows.filter(row => row.selfId === shotId).reduce((sum, row) => sum + row.amount, 0), bought);
-        assert.strictEqual(sellerRows.filter(row => row.selfId === 57).reduce((sum, row) => sum + row.amount, 0), spent);
+        assert.strictEqual(sellerRows.filter(row => row.selfId === 57).reduce((sum, row) => sum + row.amount, 0),
+            spent - BoardRules.fee(spent), 'the seller receives the listed total less the applicable board fee');
         assert.strictEqual(sellerRows.filter(row => row.selfId === shotId).reduce((sum, row) => sum + row.amount, 0), 0,
             'the seller has no duplicate physical shots after custody is filled');
         const [afterShop] = await Database.fetchAfkTradeShops(sellerId, { activeOnly: false });

@@ -254,9 +254,9 @@ function create({ one, all, write, enqueue, performTransaction, withCharacterFlu
             return withCharacterFlush(characterId, () => enqueue(() => {
                 const plan = prepare();
                 const result = performTransaction(() => {
-                    const rows = all('SELECT id, selfId, name, amount, slot, equipped FROM items WHERE characterId = ? ORDER BY id', [characterId]);
+                    const rows = all('SELECT id, selfId, name, amount, slot, equipped, clanOwnerId FROM items WHERE characterId = ? ORDER BY id', [characterId]);
                     const original = new Map(rows.map(row => [row.id, row.amount]));
-                    const eligible = row => !row.equipped && plan.usable(row);
+                    const eligible = row => !row.equipped && !row.clanOwnerId && plan.usable(row);
                     for (const [selfId, count, objectId] of plan.take) {
                         let remaining = count;
                         for (const row of rows) {

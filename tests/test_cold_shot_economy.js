@@ -4,6 +4,7 @@ const Packet = require('../src/GameServer/Bot/Economy/StatsPacket');
 const { useRate } = require('./helpers/progressionRate');
 require('./helpers/databaseIsolation');
 const fixture = require('./helpers/isolatedSocialDatabase')('cold-shot-economy');
+process.env.BOT_GLOBAL_MARKET = 'false';
 require('../src/Global');
 fixture.assertConfigured(options.default);
 useRate('x10');
@@ -116,7 +117,7 @@ async function images(ids) {
         await Database.setSkill({ selfId: 248, name: 'Crystallize', passive: false, level: 1 }, crafter.characterId);
         crafter = await measuredEconomy(crafter, now);
         const recipe = Recipes.resolveByRecipeId(20);
-        assert.equal(Packet.hourAdena(crafter.stats.money), 77000, 'labour uses three measured native hunting rounds');
+        assert.equal(Packet.hourAdena(crafter.stats.money), 77000, 'money valuation uses three measured native hunting rounds');
         assert(Packet.moneyPrice(crafter.stats.money) >= 1 / Packet.hourAdena(crafter.stats.money));
         // NEXT-E2 evaluates the complete finite batch action: the old 22324
         // quote can repay its gear cost over seven batches. A 250000 quote
@@ -182,7 +183,7 @@ async function images(ids) {
         // The NPC sells Soul Ore at its datapack 275 at every rate preset (x10 here).
         assert.equal(result.adena, 1000000 - 1000 - 21 * 275); assert.equal(held(actual, 57), result.adena);
         assert.equal(await owned(supplier.characterId, 57), 1001000);
-        assert.equal(Number((await images([crafter.characterId]))[0].character.mp), 1000 - 7 * recipe.mpCost);
+        assert.equal(Number((await images([crafter.characterId]))[0].character.mp), 1000);
         console.log('PASS native funded demand, strict original quote refusal and physical four-step conservation');
 
         await Database.setItem(supplier.characterId, { selfId: 45, name: 'Bone Helmet', amount: 1 });
@@ -495,7 +496,10 @@ async function images(ids) {
         assert.equal(produced, aggregateLot.batches * Number(cRecipe.productCount));
         assert.equal(held(aggregateItems, 2495), 0);
         assert.equal(held(aggregateItems, 1459), 53 - aggregateLot.batches);
-        assert.equal(held(aggregateItems, 57), 2000000 - 30000 - 121162 - aggregateLot.batches * 15);
+        // The larger command exhausts the 100-unit private offer. Soul Ore costs 275 at the NPC.
+        const oreUnits = 15 * aggregateLot.batches;
+        const oreBill = Math.min(100, oreUnits) + Math.max(0, oreUnits - 100) * 275;
+        assert.equal(held(aggregateItems, 57), 2000000 - 30000 - 121162 - oreBill);
         await sell(aggregateCrafter, 1464, aggregateLot.exit.price, produced);
         const publicLot = Afk.offers(1464, Afk.SELL).find(row => row.sourceId === aggregateCrafter.characterId);
         const purchased = Math.min(1000, produced);
@@ -505,7 +509,7 @@ async function images(ids) {
                 coldState: Life.cachedState(aggregateBuyers[0].characterId) });
         assert.equal(held(await Database.fetchItems(aggregateBuyers[0].characterId), 1464), purchased);
         assert.equal(await owned(aggregateCrafter.characterId, 57),
-            2000000 - 30000 - 121162 - aggregateLot.batches * 15 + purchased * aggregateLot.exit.price);
+            2000000 - 30000 - 121162 - oreBill + purchased * aggregateLot.exit.price);
         console.log('PASS native aggregate C launch: unbacked ads, recipe, shield, production, publication and paid sale');
     } finally {
         if (originals) {Afk.buyFromShop = originals.buy;Database.purchaseNpcInventoryItem = originals.npc;

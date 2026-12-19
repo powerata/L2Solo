@@ -40,7 +40,9 @@ function parseLine(line) {
         productId: Number(parts[6]),
         productCount: Number(parts[7]),
         npcFee: parseItemList(parts[8]),
-        mpCost: Number(parts[9]),
+        // Keep the C4 data column for import compatibility. Crafting is
+        // free of MP for every recipe, including failures and commissions.
+        mpCost: 0,
         successRate: Number(parts[10])
     };
 }

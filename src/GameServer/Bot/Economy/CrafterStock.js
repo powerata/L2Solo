@@ -53,6 +53,7 @@ const Diagnostics = require('./EconomyDiagnostics');
 const { carryRoom } = require('./TownShotLoad');
 
 const { ROLES, COST_RATE, roleOf, isStationTrader } = require('./SupplierRoles');
+const { globalMarket } = require('../../AfkTrade/BoardRules');
 const CRAFTER_CLASSES = ROLES.crafter.classes;
 const GEAR_GRADES = new Set(['c', 'b', 'a']);
 const PIECES_PER_HOUR = 6, STOCK_HOURS = 2, HOUR_MS = 3600000, OWED_PIECES = 12, OWED_MONEY = 60000000;
@@ -109,6 +110,7 @@ function gearSlot(selfId) {
 }
 let townOffersCacheKey = null, townOffersCache = new Map();
 function townOffers(state) {
+    if (globalMarket()) return [];
     const role = roleOf(state);
     if (!role) return [];
     const Fixed = (FixedShotOffersMod ||= require('./FixedShotOffers'));
@@ -264,6 +266,7 @@ function townSupply(board, town, ownerId) {
 function restock(state, { offers = [], demandFor = () => 0, heldFor = () => 0, parkedFor = () => 0,
     listedFor = () => 0, shown = new Set(),
     now = Date.now() } = {}) {
+    if (globalMarket()) return { rows: [], allowance: null };
     const role = roleOf(state), terms = ROLES[role];
     if (!role) return { rows: [], allowance: null };
     const gate = gated(state, terms.gate);
@@ -390,6 +393,9 @@ function bidRecipes(level) {
 }
 // board: the board the bids are read with (its public buy lines are demand).
 function materialBids(state, { board = null, timestamp = Date.now() } = {}) {
+    // The global exchange reserves real cash. Its material and scroll orders
+    // come from the costed recipe paths in WishProviders and BuyAdPolicy.
+    if (globalMarket()) return [];
     if (!ROLES[roleOf(state)]?.bids) return [];
     const level = Number(invoke('GameServer/Bot/Economy/CraftEligibility').craftLevelFor(state)) || 0;
     if (!(level > 0)) return [];

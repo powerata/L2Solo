@@ -257,7 +257,7 @@ function heldAtDecisionOf(leaf, state) {
 }
 function ownItem(leaf) {
     return leaf?.activity === 'shopping' || materialHunt(leaf)
-        || leaf?.activity === 'improving' && ['luxury_exchange', 'crystallize'].includes(leaf.improvement?.kind)
+        || leaf?.activity === 'improving' && ['luxury_exchange', 'crystallize', 'dual_crystals'].includes(leaf.improvement?.kind)
             && Number.isSafeInteger(leaf.itemId) && leaf.itemId > 0 ? leaf.itemId : null;
 }
 
@@ -276,8 +276,12 @@ function capture(economy, state, seen = state) {
     for (const [key, value] of economy?.network?.demands || []) {
         if (key.startsWith('item:') && value > 0) useful.set(Number(key.slice(5)), value);
     }
+    const watch = (economy?.watchList || []).slice(0, 8);
     const recipeValues = new Set();
     for (const row of economy?.watchList || []) if (row.shotRecipeInvestment === true) {
+        // A smith has one pending scroll. Its exact ceiling, including zero,
+        // must survive even when other material requests fill the card.
+        if (watch.length === 8 && !watch.includes(row)) watch[7] = row;
         recipeValues.add(Number(row.itemId));
         useful.set(Number(row.itemId), Number(row.valueHours) / Number(row.amount));
     }
@@ -344,7 +348,7 @@ function capture(economy, state, seen = state) {
         // Upper two bits reuse the existing byte; amount and price remain exact.
         wish: wish ? [(kindCode(wish.object?.kind) & 63) | (urgency << 6),
             Number(wish.object?.amount || 0), Number(wish.price || 0)] : urgency ? [URGENCY_ONLY | (urgency << 6), 0, 0] : null,
-        watch: (economy?.watchList || []).slice(0, 8).map(row => [Number(row.itemId), Number(row.amount), Number(row.worth),
+        watch: watch.map(row => [Number(row.itemId), Number(row.amount), Number(row.worth),
             row.shotRecipeInvestment === true ? SHOT_RECIPE_WATCH : kindCode(row.kind)]),
         materials: [...missing].slice(0, 8), usefulness, inputHash: fnv1a32(economy?.inputKey || ''), clan,
         shot: economy?.shot || null
@@ -527,7 +531,7 @@ function advisory(economy, state, activity = state.activity) {
         focus: packet ? packet.wishFocus?.[0] ?? null : undefined, baseline: packet?.wishSections,
         // The build's own wish fields, re-proposed while its commit has not landed (pendingCommit).
         decided: packet ? { wishFocus: packet.wishFocus, dormantWishes: packet.dormantWishes, craftHold: packet.craftHold } : null,
-        activity, mp: Number(state.vitals?.mp), preparedMp: Number(state.vitals?.mp) };
+        activity, mp: Number(state.vitals?.mp) };
     const restartProof = Economy.restartEventProof(eventProof, accepted);
     accepted.saved = restartProof ? RestartDecision.encode({ ...accepted, eventProof: restartProof },
         Sections.baselineIdentity(accepted.baseline)) : null;
@@ -559,7 +563,7 @@ function restoreAdvisory(state, timestamp = Date.now()) {
     }
     if (card.activity === null && (accepted.activityLeaf !== 0 || eventProof.activity !== null)) return null;
     if (Diagnostics.active()) Diagnostics.count('card', 'restart', 'candidate');
-    return { ...accepted, eventProof, card, preparedMp: accepted.mp };
+    return { ...accepted, eventProof, card };
 }
 function publishedPacket(state, packet) {
     if (!packet?.wishSections || state.stats?.wishSections !== packet.wishSections) return false;

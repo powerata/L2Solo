@@ -13,12 +13,14 @@ Enter dot commands in **local chat**. Type `.menu` for shortcuts to party contro
 
 ## Find a topic
 
+Press **Alt+B** to open the Community Board. Choose **Clans** for recruitment and your field report, **Market** for offers, **Party** for companions, friends and orders, **Trade** for shops and buffs, or **Adventures** for items, sieges and arena duels. Commands in chat still work. Some actions need a selected target or a name in the field above the link.
+
 | I want to… | Read |
 | --- | --- |
 | Understand what bots do, talk to one, or build a regular group | [The world, chat, and friendship](friends.md) |
 | Invite companions, lead an existing group, or change how my party fights | [Parties and hunting](parties.md) |
 | Buy or sell gear, arrange a meeting, hire a crafter, or get buffs | [Trading, crafting, and buffs](market.md) |
-| Recruit a clan, share supplies, set a goal, or get help with clan quests | [Clans and shared goals](clans.md) |
+| Join a bot-led clan, recruit members, share supplies, or follow a clan objective | [Clans and shared goals](clans.md) |
 | Lead a boss fight or manage several parties | [Raids and additional parties](raids.md) |
 | Handle hostile bots, duel, or lead an attack on a castle | [PvP, clan wars, and castle sieges](pvp-and-sieges.md) |
 | Let my own character play offline and interact with bots | [Offline character autopilot](autopilot.md) |

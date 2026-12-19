@@ -17,13 +17,13 @@ const Risk = invoke('GameServer/Bot/Population/SpotRiskPolicy');
 // look main could not apply (goal_failed:line: look again), a recipe learned. Every name main raises on a far row is
 // here: a row that went hot before the raise landed takes it in its body's bag.
 // Its own facts it detects on its post (detectNear).
-const reasons = new Set(['arrived_town', 'arrived_town:own', 'goal_failed', 'party_left', 'spot_empty', 'spot_dangerous',
+const reasons = new Set(['arrived_town', 'arrived_town:own', 'goal_failed', 'party_left', 'spot_empty', 'spot_dangerous', 'contest_lost',
     'spot_unreachable', 'player_command', 'goal_done:goal', 'goal_done:visit', 'goal_failed:visit', 'bag_full', 'goal_failed:line', 'buffs_expired',
     'recipe_learned']);
 const ARRIVALS = new Set(['arrived_town', 'arrived_town:own']);
 // The situations whose payload is a fact (Situations.raisedFacts): a later one of the
 // same name and payload moves to the bag's end, a later command replaces the earlier.
-const FACTS = new Set(['spot_unreachable', 'spot_dangerous', 'player_command']);
+const FACTS = new Set(['spot_unreachable', 'spot_dangerous', 'contest_lost', 'player_command']);
 // A near bot's pending raises (session.nearRaise.names): at most NEAR_NAMES
 // distinct situations wait for the worker's answer; one past them is
 // counted (nearOverflow) and dropped.

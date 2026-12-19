@@ -43,7 +43,7 @@ async function settleLine(sellerState, line, town, options = {}) {
     );
     if (qty <= 0) return { state: sellerState, sold: false };
     const AfkTrade = invoke('GameServer/AfkTrade/AfkTradeService');
-    let done;
+    let done, proceeds;
     try {
         const trade = await AfkTrade.sellToShop(
             sellerState.characterId,
@@ -53,6 +53,7 @@ async function settleLine(sellerState, line, town, options = {}) {
             { objectId: line.objectId || line.id, lineId: offer.lineId, expectedPrice: offer.price, coldState: sellerState }
         );
         if (trade.pending) return { state: LifeState.cachedState(sellerState.characterId) || sellerState, sold: false, pending: true, meetingId: trade.meetingId };
+        proceeds = trade.totalPrice - (trade.fee || 0);
         done = AfkTrade.committedTrade(trade, sellerState.characterId);
         if (!done.committed) return { state: sellerState, sold: false, reason: 'cold_state_sync_failed' };
     } catch (error) {
@@ -73,7 +74,7 @@ async function settleLine(sellerState, line, town, options = {}) {
         buyer: null,
         offer,
         qty,
-        adena: Number(offer.price) * qty
+        adena: proceeds
     };
 }
 
@@ -92,7 +93,7 @@ async function sellToBestBuyer(state, town = state?.currentRegion, options = {})
     const AfkTrade = invoke('GameServer/AfkTrade/AfkTradeService');
     const board = AfkTrade.boardIndex();
     for (const answer of options.answers || answers(state, options)) {
-        if (answer.line.town !== town || SaleRefusals.rejects(board, answer.line, answer.count, seller.characterId)) continue;
+        if ((!answer.line.exchange && answer.line.town !== town) || SaleRefusals.rejects(board, answer.line, answer.count, seller.characterId)) continue;
         const offer = AfkTrade.offerOf(answer.line, town);
         if (!offer) continue;
         const result = await settleLine(seller, answer.item, town, { offer, maxQty: answer.count });

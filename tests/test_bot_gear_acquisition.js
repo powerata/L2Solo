@@ -4,6 +4,7 @@ const { useRate } = require('./helpers/progressionRate');
 
 require('./helpers/databaseIsolation');
 const isolated = require('./helpers/isolatedSocialDatabase')('gear-acquisition-goals');
+process.env.BOT_GLOBAL_MARKET = 'false';
 require('../src/Global');
 isolated.assertConfigured(options.default);
 

@@ -41,7 +41,7 @@ function awardItem(session, actor, selfId, amount, metadata, onAward) {
                     ...(metadata.petData ? { petData: metadata.petData } : {})
             }).then((packets) => {
                 for (const packet of packets) {
-                    backpack.insertItem(Number(packet.insertId), selfId, { ...metadata, amount: packet.amount });
+                    backpack.insertItem(Number(packet.insertId), selfId, { ...metadata, amount: packet.amount, clanOwnerId: packet.clanOwnerId || 0 });
                 }
                 refreshInventory();
                 return onAward?.(selfId, packets.map(packet => ({ id: Number(packet.insertId), amount: packet.amount })));

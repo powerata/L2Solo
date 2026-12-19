@@ -54,13 +54,13 @@ async function run() {
         assert.equal(Workshop.publicRecipeDigest(successRecipe.productId), `${xor}:${sum}:${count}`);
     };
     assertPublicDigest();
-    // A life state is replaced, not mutated (a cold state registered again
-    // as the same object is skipped). Removal must hash the previous
-    // published scalar, not the new state.
+    // MP changes leave the advertised capacity and recipe digest intact.
     const publishedBefore = Workshop.publicRecipeRows(owner.characterId);
-    Workshop.register({ ...owner, vitals: { ...owner.vitals, mp: successRecipe.mpCost } });
+    const digest = Workshop.publicRecipeDigest(successRecipe.productId);
+    Workshop.register({ ...owner, vitals: { ...owner.vitals, mp: 0 } });
     assert.equal(publishedBefore.find(row => row[1] === successRecipe.recipeId)[7], 64);
-    assert.equal(Workshop.publicRecipeRows(owner.characterId).find(row => row[1] === successRecipe.recipeId)[7], 1);
+    assert.equal(Workshop.publicRecipeRows(owner.characterId).find(row => row[1] === successRecipe.recipeId)[7], 64);
+    assert.equal(Workshop.publicRecipeDigest(successRecipe.productId), digest);
     assertPublicDigest();
     Workshop.register(owner);
     assert.equal(Workshop.publicRecipeRows(owner.characterId).find(row => row[1] === successRecipe.recipeId)[7], 64);
@@ -89,9 +89,9 @@ async function run() {
     assert.equal(count(committed[1].items, successRecipe.productId), successRecipe.productCount);
     const fee = count(before[1].items, 57) - count(committed[1].items, 57);
     assert(fee > 0); assert.equal(count(committed[0].items, 57) - count(before[0].items, 57), fee);
-    assert.equal(Number(committed[0].character.mp), Number(before[0].character.mp) - successRecipe.mpCost);
+    assert.equal(Number(committed[0].character.mp), Number(before[0].character.mp));
     // Restart and remove the current public quote. Original completion wins
-    // before the no-longer-valid quote/material/MP checks.
+    // before the no-longer-valid quote/material checks.
     await Database.close(); await Database.init(); await Life.init();
     const ownerState = await Life.findByCharacterId(owner.characterId);
     await Life.upsertState({ ...ownerState, stats: { ...ownerState.stats, workshop: null } }, 'quote_removed');

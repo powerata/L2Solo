@@ -67,18 +67,20 @@ Database.craftInventoryItems = (_characterId, exchange) => {
 };
 
 async function run() {
-    const successful = session();
+    const successful = session({ mp: 0 });
     assert.strictEqual(await RecipeCrafting.craftSelf(successful, 1, () => 0), true, 'Known recipe with all materials must craft');
     assert.deepStrictEqual(successful.deleted, [], 'Craft may not mutate inventory before the durable exchange commits');
-    assert.strictEqual(successful.fetchMp(), 20, 'Successful craft must consume the recipe MP');
+    assert.strictEqual(successful.fetchMp(), 0, 'A successful craft requires no MP and does not restore MP');
     assert.strictEqual(successful.actor.backpack.items.find((entry) => entry.fetchId() === 1017)?.fetchAmount(), 500, 'Successful craft must award the sourced product and count');
     assert.strictEqual(persisted.at(-1).product.selfId, 17, 'Successful craft must persist its product in the same exchange');
     assert.strictEqual(successful.packets.at(-1)[0], 0xd7, 'Craft must end with C4 RecipeItemMakeInfo');
+    assert.strictEqual(successful.packets.at(-1).readInt32LE(9), 0, 'The recipe dialog reports actual MP');
+    assert.strictEqual(successful.packets.at(-1).readInt32LE(13), 100);
     assert.strictEqual(successful.packets.at(-1).readInt32LE(17), 1, 'Successful craft result must report status 1');
 
     const failedRoll = session({ recipeId: 322, craftLevel: 2, mp: 100, items: [item(12, 3845, 1)] });
     assert.strictEqual(await RecipeCrafting.craftSelf(failedRoll, 322, () => 0.999), false, 'A failed chance roll must not create an item');
-    assert.strictEqual(failedRoll.fetchMp(), 0, 'Failed craft still consumes MP');
+    assert.strictEqual(failedRoll.fetchMp(), 100, 'A failed craft leaves MP unchanged');
     assert.strictEqual(failedRoll.actor.backpack.items.length, 0, 'Failed craft still consumes its persisted materials');
     assert.strictEqual(failedRoll.actor.backpack.items.some((entry) => entry.fetchId() === 4846), false, 'Failed craft must not create the product');
     assert.strictEqual(failedRoll.packets.at(-1).readInt32LE(17), 0, 'Failed craft result must report status 0');
@@ -111,6 +113,8 @@ async function run() {
     packet.writeInt32LE(1, 1);
     await recipeItemMakeSelf(packetSession, packet);
     assert.strictEqual(packetSession.packets.at(-1)[0], 0xd7, 'Opcode 0xAF must dispatch self-crafting');
+    assert.strictEqual(packetSession.fetchMp(), 50);
+    assert.strictEqual(packetSession.packets.at(-1).readInt32LE(9), 50);
 
     const infoSession = session();
     const infoPacket = Buffer.alloc(5);

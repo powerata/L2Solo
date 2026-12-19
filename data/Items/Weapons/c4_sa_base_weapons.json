@@ -26,33 +26,5 @@
       "rank": "c",
       "cristals": 1148
     }
-  },
-  {
-    "selfId": 6368,
-    "template": {
-      "name": "Shining Bow",
-      "kind": "Weapon.Bow",
-      "class1": 0,
-      "class2": 0,
-      "mass": 1650,
-      "price": 48800000
-    },
-    "stats": {
-      "pAtk": 581.0,
-      "mAtk": 132.0,
-      "pAtkRnd": 5,
-      "atkSpd": 293.0,
-      "crit": 120.0,
-      "accur": -3.0,
-      "reuseDelay": 1500
-    },
-    "etc": {
-      "slot": 14,
-      "mp": 11,
-      "soulshot": 1,
-      "spiritshot": 1,
-      "rank": "s",
-      "cristals": 2440
-    }
   }
 ]

@@ -51,11 +51,11 @@ Object.assign(adapters, { 'GameServer/Bot/Economy/PersonalWarehouseIndex': { sal
     'GameServer/Inventory/ShotStock': { keptAmounts: () => ({}) },
     'GameServer/Bot/AI/HealingPotionStock': { keptAmounts: () => ({}) },
     'GameServer/Bot/Travel/ScrollStock': { keptAmounts: () => ({}) } });
-// Task 2 readers: MP per hour, exit value, combat profile and spoil
+// Task 2 readers: craft executor, exit value, combat profile and spoil
 // eligibility come from their own modules (one reader each).
 Object.assign(adapters, {
     'GameServer/Bot/Population/ColdOccupationSources': {
-        craftLabour: state => ({ executor: state.phase === 'hot' ? 'hot' : 'cold', mpCapacity: 1000, mpPerHour: 120000 }),
+        craftLabour: state => ({ executor: state.phase === 'hot' ? 'hot' : 'cold' }),
         exitValue: function* () { return 0; } },
     'GameServer/Bot/Population/ColdKillRewards': { spoilerFor: () => false } });
 adapters['GameServer/Bot/Population/ColdCombatProfile'].profileFor = () => ({ maxMp: 1000 });
@@ -99,6 +99,7 @@ const nativePrice = load('PriceDecision.js', name => require(path.resolve(root, 
 const producerPrice = { ...nativePrice, bidSale: (...args) => supported ? nativePrice.bidSale(...args) : { status: 'unknown' } };
 const Wealth = require('../src/GameServer/Bot/Economy/WealthCraftDecision');
 const provider = load('WishProviders.js' , name => {
+    if (name === '../../AfkTrade/BoardRules') return require('../src/GameServer/AfkTrade/BoardRules');
     if (name === '../../Items/SoulCrystalProgression') return adapters['GameServer/Items/SoulCrystalProgression'];
     if (name === '../../Items/C4DualSwordCombinations') return adapters['GameServer/Items/C4DualSwordCombinations'];
     if (name === './PurchaseFunding') return require('../src/GameServer/Bot/Economy/PurchaseFunding');
@@ -114,6 +115,7 @@ const provider = load('WishProviders.js' , name => {
         acquisitionRankFor: state => adapters['GameServer/Bot/AI/GearAcquisitionPlanner'].gradeForLevel(state.level),
         gapFor: () => null, preparation: () => null, priority: () => 0, personal: () => false, allowsCGradeAcquisition: () => false };
     if (name === './BotLuxuryExchange') return { recipes: () => new Map() };
+    if (name === './CrafterRecipeLibrary') return { isCrafter: () => false };
     if (name === '../AI/BotEquipmentCompatibility') return require('../src/GameServer/Bot/AI/BotEquipmentCompatibility');
     if (name === '../../Item/ItemTemplateIndex') return require('../src/GameServer/Item/ItemTemplateIndex');
     if (name === './PriceDecision') return producerPrice;
@@ -345,9 +347,9 @@ console.log('PASS finite producer graph: partial inputs, native conditional fore
 state.craftLevel = 1; state.inventory = {}; state.stats = {}; state.adena = 1000;
 board.remove(20); item.template.kind = 'Other.Material';
 assert(!prepare({ deps: beginnerDeps }).projection.roots.includes('resale:101'), 'no product WTB, no producer root');
-state.adena = 1000; state.vitals = { mp: 4 }; item.template.kind = 'Other.Material';
+state.adena = 1000; state.vitals = { mp: 0 }; item.template.kind = 'Other.Material';
 put(20, 101, 10, 100, 3);
 const materialDemand = prepare({ deps: beginnerDeps });
-assert.equal(materialDemand.projection.nodes.find(row => row.key === 'resale:101')?.object.amount, 4,
-    'real intermediate demand proposes a finite lot limited by the crafter’s MP');
+assert.equal(materialDemand.projection.nodes.find(row => row.key === 'resale:101')?.object.amount, 10,
+    'the order bounds this lot even with zero MP');
 board.remove(20);

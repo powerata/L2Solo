@@ -369,6 +369,12 @@ function supplyCatalog(limit = 96, origin = null) {
 // with by record at its place (hot bots take ads by records like cold
 // ones). { actorId, recordId, sourceId, name, locX, locY, locZ, town }.
 function offerTarget(offer, town = null) {
+    if (offer?.exchange && offer.recordId) {
+        const broker = town || offer.town;
+        const center = invoke('GameServer/Bot/Economy/ColdMarketListingService').townCenter(broker);
+        if (center) return { actorId: null, recordId: Number(offer.recordId), sourceId: Number(offer.sourceId || 0),
+            name: offer.sourceName || 'Trader', ...center, town: broker };
+    }
     const actor = offer?.projection?.actor || offer?.session?.actor || null;
     return {
         actorId: actor ? Number(actor.fetchId()) : null,

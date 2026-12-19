@@ -26,7 +26,7 @@ const dwarf = { characterId: 100, classId: 57, level: 60, adena: 1000000,
     phase: 'cold', activity: 'shopping', currentRegion: 'Giran',
     loc: { locX: 83396, locY: 147904, locZ: -3400 },
     stats: { classId: 57 }, inventory: {}, vitals: { mp: 1000 } };
-// A real own sample prices this fixture's labour; the x10 table fallback is
+// A real own sample sets this fixture's monetary hour. The x10 table fallback is
 // millions/hour and correctly refuses a low-yield D-grade craft.
 const Hunt = invoke('GameServer/Bot/AI/BotHuntEfficiency');
 dwarf.stats.huntEfficiency = [{ signature: Hunt.signature(dwarf), spotId: 'fixture',
@@ -84,7 +84,7 @@ const index = {
         if (type === 1 && [1804, 1805].includes(Number(id))) return [{ sourceId: 201, count: 1, price: 1, town: 'Giran' }];
         return Afk.offers(id, type).filter(offer => Number(offer.sourceId) !== Number(exclude));
     },
-    context: { hourAdena: 77000, mpPerHour: 12000, price: () => 100 },
+    context: { hourAdena: 77000, price: () => 100 },
     planPurchase(id, amount) { const price = Number(this.npcPrice.get(id)); return price > 0
         ? { town: 'Giran', units: amount, whole: true, cost: amount * price, landed: amount * price, npc: amount } : null; },
     itemTemplates: new Map(DataCache.items.map((item) => [Number(item.selfId), item])),
@@ -129,8 +129,8 @@ try {
     assert.strictEqual(routes[0].crystals, 65);
     assert.strictEqual(Shots.scrapCraftRoutes(dwarf, [], index).length, 0,
         'unknown equipment recipes cannot be used for crystal production');
-    assert.strictEqual(Shots.scrapCraftRoutes({ ...dwarf, vitals: { mp: 84 } }, [{ recipeId: 44 }], index).length, 0,
-        'equipment crafting must leave MP for shots');
+    assert.strictEqual(Shots.scrapCraftRoutes({ ...dwarf, vitals: { mp: 0 } }, [{ recipeId: 44 }], index).length, 1,
+        'equipment can be made and broken at zero MP');
     Afk.offers = () => [];
     assert.strictEqual(Shots.scrapCraftRoutes(dwarf, [{ recipeId: 44 }], index).length, 0,
         'missing component supply must close the equipment craft route');

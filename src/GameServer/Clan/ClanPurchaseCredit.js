@@ -19,8 +19,10 @@ function needed(state, price) {
     return Math.max(0, Math.ceil(Number(price) || 0) - Math.floor(PurchaseFunding().spendable(state, 0, { free: true })));
 }
 
-async function fund(clanId, state, price, kind, progressionGoal = null) {
-    const clanPart = needed(state, price);
+async function fund(clanId, state, price, kind, progressionGoal = null, delegated = false) {
+    // A courier carries the clan's money. Its personal free income is only
+    // available for a purchase made for itself.
+    const clanPart = delegated ? Math.ceil(price) : needed(state, price);
     if (!(clanPart > 0)) return { ok: true, state, clanPart: 0 };
     const paid = await Database().payClanMember({ clanId, characterId: state.characterId, amount: clanPart,
         kind, moveMark: false, progressionGoal });

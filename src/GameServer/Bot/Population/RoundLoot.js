@@ -104,7 +104,7 @@ function removeFrom(bag, items) {
         if (Array.isArray(row.instances) && row.instances.length) {
             const named = item.objectIds?.length ? new Set(item.objectIds.map(Number)) : null;
             const instances = row.instances.filter(instance => {
-                if (count <= 0 || instance.equipped || Number(instance.enchant || 0) !== Number(item.enchant || 0)
+                if (count <= 0 || instance.equipped || instance.clanOwnerId || Number(instance.enchant || 0) !== Number(item.enchant || 0)
                     || named && !named.has(Number(instance.id))) return true;
                 count -= 1;
                 return false;

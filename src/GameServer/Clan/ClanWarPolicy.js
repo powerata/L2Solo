@@ -56,8 +56,13 @@ function available(state, at, { allowHot = false } = {}) {
         && !s.playerPartyTakeover && !s.clanPartyObjective && !s.partyMarketReturn
         && !s.craftShop && !s.pkProfile && !(s.karma > 0) && !(s.coldCompetition?.wait?.until > at);
 }
+// A guard order authorises movement to a witnessed hunting ground only.
+function guard(operation) {
+    return operation?.kind === 'guard_spot' && operation.enemyClanId === 0 && operation.clanId > 0
+        && !!operation.targetSpotId && ['locX', 'locY', 'locZ'].every(k => Number.isFinite(operation.targetLoc?.[k]));
+}
 function operationOutcome(operation, members, war, at) {
-    if (!war.mutual) return 'war_ended';
+    if (!guard(operation) && !war.mutual) return 'war_ended';
     if (members.some(s => !s || Number(s.stats?.clanId ?? s.clanId) !== operation.clanId)) return 'roster_changed';
     const losses = members.filter(s => s.vitals.hp <= 0).length;
     if (losses >= Math.max(1, Math.ceil(members.length / 3))) return 'losses';
@@ -74,4 +79,4 @@ function roster(candidates, role, min = 3, max = 9) {
     }
     return [];
 }
-module.exports = { threshold, grievance, accepts, ceasefires, canDeclare, lossResponse, available, operationOutcome, roster };
+module.exports = { threshold, grievance, accepts, ceasefires, canDeclare, lossResponse, available, guard, operationOutcome, roster };

@@ -4068,42 +4068,6 @@
         "level": 1
       }
     },
-    "6593": {
-      "name": "Shining Bow - Cheap Shot",
-      "stats": {
-        "pvpPhysDmg": 1.05,
-        "pvpPhysSkillsDmg": 1.05,
-        "pvpMagicalDmg": 1.05
-      },
-      "conditionalStats": [],
-      "cheapShot": {
-        "mp": 1,
-        "chance": 26
-      }
-    },
-    "6594": {
-      "name": "Shining Bow - Focus",
-      "stats": {},
-      "conditionalStats": [],
-      "passive": {
-        "skillId": 3567,
-        "level": 1
-      }
-    },
-    "6595": {
-      "name": "Shining Bow - Crt. Slow",
-      "stats": {
-        "pvpPhysDmg": 1.05,
-        "pvpPhysSkillsDmg": 1.05,
-        "pvpMagicalDmg": 1.05
-      },
-      "conditionalStats": [],
-      "oncrit": {
-        "skillId": 3574,
-        "level": 1,
-        "chance": 10
-      }
-    },
     "6596": {
       "name": "Dragon Hunter Axe - HP Regeneration",
       "stats": {

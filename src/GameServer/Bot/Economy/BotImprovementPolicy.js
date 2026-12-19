@@ -10,7 +10,7 @@ function template(id) { return ItemIndex.find(invoke('GameServer/DataCache').ite
 function instances(state) {
     return Object.values(state.inventory || {}).flatMap(row => (row.instances || []).map(item => ({ ...row, ...item,
         amount: item.amount ?? 1, selfId: Number(row.selfId), equipped: !!item.equipped })))
-        .filter(item => positive(item.id) && item.amount === 1);
+        .filter(item => positive(item.id) && item.amount === 1 && !item.clanOwnerId);
 }
 function adapter(item) {
     const source = template(item.selfId);

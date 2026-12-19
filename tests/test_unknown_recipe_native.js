@@ -7,6 +7,7 @@ fixture.assertConfigured(options.default);
 const Database = invoke('Database'), Data = invoke('GameServer/DataCache');
 const Life = invoke('GameServer/Bot/Population/BotLifeState');
 const Recipes = invoke('GameServer/Items/C4RecipeItems');
+const Rules = invoke('GameServer/AfkTrade/BoardRules');
 const Service = invoke('GameServer/Bot/Economy/ColdWealthCraftService');
 const Afk = invoke('GameServer/AfkTrade/AfkTradeService');
 const Native = require('./helpers/nativeMarketFixture');
@@ -40,6 +41,7 @@ async function seed(id, money) {
         await Database.setItem(producerId, { selfId: weapon.selfId, name: weapon.template.name, amount: 1, equipped: true, slot: 7 });
         for (const row of recipe.materials) await Database.setItem(producerId, { selfId: row.selfId, name: 'Material', amount: row.amount });
         const scroll = await Database.setItem(sellerId, { selfId: recipe.recipeItemId, name: 'Recipe', amount: 2, stackable: true });
+        await Database.setCharacterRecipe(sellerId, recipe.recipeId, recipe.type);
         const ask = await Database.createAfkTradeShop(sellerId, { storeType: 1, kind: 'shop', town: 'Giran', title: 'Recipe',
             lines: [{ objectId: scroll.insertId, selfId: recipe.recipeItemId, name: 'Recipe', count: 2, price: 10, stackable: true }] });
         const bid = await Database.createAfkTradeShop(buyerId, { storeType: 3, kind: 'shop', town: 'Giran', title: 'Crafted gear',
@@ -54,15 +56,16 @@ async function seed(id, money) {
         const before = Native.amount(await Database.fetchItems(producerId), 57);
         const result = await Service.execute(state, opportunity);
         assert(result.crafted, result.reason); assert(result.sold, result.reason);
-        assert.equal(result.spent, 10); assert.equal(result.revenue, 1000000);
+        const net = 1000000 - Rules.fee(1000000);
+        assert.equal(result.spent, 10); assert.equal(result.revenue, net);
         assert((await Database.fetchCharacterRecipes(producerId)).some(row => row.recipeId === recipe.recipeId));
         assert.equal(Native.amount(await Database.fetchItems(producerId), recipe.recipeItemId), 0, 'learning consumed exactly the purchased scroll');
-        assert.equal(Native.amount(await Database.fetchItems(producerId), 57), before - 10 + 1000000, 'actual purse paid recipe once and received actual gear sale');
+        assert.equal(Native.amount(await Database.fetchItems(producerId), 57), before - 10 + net, 'the producer paid for the scroll and received the net sale');
         const [owed] = await Database.execute(['SELECT SUM(amount) AS amount FROM board_settlements WHERE ownerId = ? AND selfId = ?', [buyerId, recipe.productId]]);
         assert.equal(Number(owed.amount), recipe.productCount, 'the far buyer\'s gear waits on the board for its own commit');
         state = result.state;
         assert((await Service.acquireRecipe(state, opportunity)).ready);
-        assert.equal(Native.amount(await Database.fetchItems(producerId), 57), before - 10 + 1000000, 'learned recipe re-entry cannot charge again');
+        assert.equal(Native.amount(await Database.fetchItems(producerId), 57), before - 10 + net, 'learned recipe re-entry cannot charge again');
     }
     console.log('PASS native SQLite NG/D recipe purchase→learning→craft→sale, physical stock/purse and no duplicate acquisition');
 })().catch(error => { console.error(error.stack); process.exitCode = 1; }).finally(async () => {

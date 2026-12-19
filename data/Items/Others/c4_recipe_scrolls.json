@@ -1785,36 +1785,6 @@
     }
   },
   {
-    "selfId": 6889,
-    "template": {
-      "kind": "Other.Recipe",
-      "name": "Recipe: Shining Bow (60%)",
-      "class1": 4,
-      "class2": 5,
-      "mass": 30,
-      "price": 976000
-    },
-    "etc": {
-      "stackable": true,
-      "consumable": false
-    }
-  },
-  {
-    "selfId": 6890,
-    "template": {
-      "kind": "Other.Recipe",
-      "name": "Recipe: Shining Bow (100%)",
-      "class1": 4,
-      "class2": 5,
-      "mass": 30,
-      "price": 976000
-    },
-    "etc": {
-      "stackable": true,
-      "consumable": false
-    }
-  },
-  {
     "selfId": 6891,
     "template": {
       "kind": "Other.Recipe",

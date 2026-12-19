@@ -79,6 +79,7 @@ async function main() {
 
         await execute(`INSERT INTO clan_warehouse_items(id,clanId,selfId,name,kind,amount,enchant)
             VALUES (202,71,881,'Elven Ring','Armor.Jewel',1,3)`);
+        await execute('UPDATE items SET clanOwnerId=71, clanLoanSlot=slot WHERE characterId=21 AND selfId=881 AND enchant=0');
         const exchanged = await LifeState.applyClanWarehouseExchange({ ...request, warehouseId: 202 });
         assert(exchanged.ok, JSON.stringify(exchanged));
         assert.deepStrictEqual(exchanged.returned.map((row) => row.enchant), [0], 'exchange must return the weaker real copy');

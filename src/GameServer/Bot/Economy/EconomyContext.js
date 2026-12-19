@@ -1,4 +1,5 @@
 'use strict';
+const ClanGear = require('../../Items/ClanGear');
 const FailureLog = require('../../../FailureLog');
 const DataCache = invoke('GameServer/DataCache');
 const Knowledge = require('../AI/KnowledgeLearning');
@@ -121,12 +122,14 @@ function itemRows(items) {
         const amount = positive(item.fetchAmount?.());
         const equipped = !!item.fetchEquipped?.();
         const stackable = item.fetchStackable?.();
+        const clanOwnerId = ClanGear.owner(item);
         const previous = inventory[id];
         inventory[id] = { selfId: id, amount: amount + positive(previous?.amount),
             equipped: equipped || previous?.equipped, equippedCount: Number(equipped) + positive(previous?.equippedCount),
             slot: equipped ? Number(item.fetchSlot?.()) : previous?.slot || 0,
             enchant: item.fetchEnchantLevel?.() ?? item.fetchEnchant?.() ?? 0, stackable,
             ...(stackable === true ? {} : { instances: [...(previous?.instances || []), { id: item.fetchId?.(), selfId: id, amount, equipped,
+                ...(clanOwnerId > 0 ? { clanOwnerId } : {}),
                 slot: Number(item.fetchSlot?.() || 0), enchant: item.fetchEnchantLevel?.() ?? item.fetchEnchant?.() ?? 0 }] }) };
     }
     return inventory;
@@ -343,7 +346,7 @@ const LEAF_CHECKS = Object.freeze({
             .some(row => leaf.items.includes(Number(row.selfId))) ? '' : SALE;
     },
     // This retains the chosen intention. The native executor still
-    // prepares its actual batch and checks MP, materials and payment.
+    // prepares its actual batch and checks materials and payment.
     crafting: (state, leaf) => Number.isSafeInteger(leaf.recipeId) && leaf.recipeId > 0
         && Recipes.resolveByRecipeId(leaf.recipeId) ? '' : CRAFT,
     pvp: (state, leaf) => Number.isSafeInteger(leaf.targetId) && leaf.targetId > 0
@@ -1366,7 +1369,7 @@ function buildForState(state, deps) {
             // A quiet build sees only the followed gear: a list it shortened is no review.
             gearFollowed: heldGear ? held.gearFollowed : rootItems(context.projection),
             activity: state.activity, pieces,
-            sourceGround: retainedGround, keptFacts: retainedFacts, keptGear: retainedGear, mp: Number(state.vitals?.mp),
+            sourceGround: retainedGround, keptFacts: retainedFacts, keptGear: retainedGear,
             projection: (isMainThread || Sections.partyIdOf(state)) ? projection : null }, RETAIN_LIMIT);
     }
     // A party's question built the nodes of a plan that stands: the plan keeps them, as
@@ -1402,6 +1405,8 @@ function planTrimmer(unresolved = new Set()) {
         // shared frozen array: a bot keeps ~20 nodes, most of them buys.
         const out = {};
         for (const field of NODE_FIELDS) if (plan[field] !== undefined) out[field] = plan[field];
+        // A scroll bid subtracts the rest of the batch from its cash budget.
+        if (plan.missingAmount === 1 && plan.basePrice !== undefined) out.basePrice = plan.basePrice;
         if (plan.workshop) out.workshop = { characterId: plan.workshop.characterId, price: plan.workshop.price,
             loc: plan.workshop.loc, townName: plan.workshop.townName,
             ...(plan.workshop.publicStation ? { publicStation: true } : {}) };
@@ -1427,6 +1432,7 @@ function planTrimmer(unresolved = new Set()) {
 function compactNetwork(network) {
     const unresolved = new Set(), trim = planTrimmer(unresolved);
     const facts = wish => ({ key: wish.key, need: wish.need, object: wish.object, price: wish.price, reserved: wish.reserved,
+        ...(wish.object?.kind === 'resale' ? { fullValueHours: wish.fullValueHours } : {}),
         valueHours: wish.valueHours, ratio: wish.ratio, funded: wish.funded, worth: wish.worth,
         supported: wish.supported, resolved: wish.resolved, progressionPriority: wish.progressionPriority });
     const row = wish => ({ ...facts(wish), plan: trim(wish.plan) });

@@ -47,7 +47,10 @@
     "1005:276",
     "1005:277",
     "1005:278",
-    "1005:279"
+    "1005:279",
+    "81262501:31",
+    "81262501:32",
+    "81262501:33"
   ],
   "recipes": [
     {
@@ -5888,60 +5891,6 @@
       "operation": "install",
       "sourceId": 6579,
       "productId": 6610,
-      "costs": [
-        {
-          "selfId": 5914,
-          "amount": 1
-        },
-        {
-          "selfId": 2134,
-          "amount": 82
-        }
-      ],
-      "taxBase": 0
-    },
-    {
-      "id": "81262501:31",
-      "station": "mammon",
-      "operation": "install",
-      "sourceId": 6368,
-      "productId": 6593,
-      "costs": [
-        {
-          "selfId": 5908,
-          "amount": 1
-        },
-        {
-          "selfId": 2134,
-          "amount": 82
-        }
-      ],
-      "taxBase": 0
-    },
-    {
-      "id": "81262501:32",
-      "station": "mammon",
-      "operation": "install",
-      "sourceId": 6368,
-      "productId": 6594,
-      "costs": [
-        {
-          "selfId": 5911,
-          "amount": 1
-        },
-        {
-          "selfId": 2134,
-          "amount": 82
-        }
-      ],
-      "taxBase": 0
-    },
-    {
-      "id": "81262501:33",
-      "station": "mammon",
-      "operation": "install",
-      "sourceId": 6368,
-      "productId": 6595,
       "costs": [
         {
           "selfId": 5914,
@@ -13084,33 +13033,6 @@
       "operation": "remove",
       "sourceId": 4833,
       "productId": 288,
-      "costs": [],
-      "taxBase": 0
-    },
-    {
-      "id": "inverse:6593",
-      "station": "mammon",
-      "operation": "remove",
-      "sourceId": 6593,
-      "productId": 6368,
-      "costs": [],
-      "taxBase": 0
-    },
-    {
-      "id": "inverse:6594",
-      "station": "mammon",
-      "operation": "remove",
-      "sourceId": 6594,
-      "productId": 6368,
-      "costs": [],
-      "taxBase": 0
-    },
-    {
-      "id": "inverse:6595",
-      "station": "mammon",
-      "operation": "remove",
-      "sourceId": 6595,
-      "productId": 6368,
       "costs": [],
       "taxBase": 0
     },

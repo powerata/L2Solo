@@ -1,3 +1,4 @@
+const ClanGear = require('./ClanGear');
 const ItemTemplateIndex = require('../Item/ItemTemplateIndex');
 const { randomBytes } = require('node:crypto');
 const Catalog = require('./C4WeaponSAExchange');
@@ -24,7 +25,7 @@ function nearby(session) {
         || Math.abs(actor.fetchLocZ() - npc.fetchLocZ()) > 200) throw Error('Speak to a nearby smith outside combat, trade or enchanting.');
     return npc;
 }
-function usable(item) { return item && item.isWeapon() && item.fetchAmount() === 1 && !item.fetchEquipped() && !item.fetchPetLocked?.(); }
+function usable(item) { return item && item.isWeapon() && item.fetchAmount() === 1 && !item.fetchEquipped() && !ClanGear.locked(item); }
 function render(session, npc, body) {
     session.dataSendToMe(Response.npcHtml(npc.fetchId(), `<html><body>${escape(npc.fetchName())}:<br>${body}</body></html>`));
     session.dataSendToMe(Response.actionFailed());
@@ -84,7 +85,7 @@ async function exchange(session, token) {
         for (const row of rows) {
             const live = actor.backpack.fetchItemRaw(row.id);
             if (!live || live.fetchSelfId() !== row.selfId || live.fetchAmount() !== row.amount
-                || live.fetchEquipped() || live.fetchPetLocked?.()) throw Error('The materials have changed.');
+                || live.fetchEquipped() || ClanGear.locked(live)) throw Error('The materials have changed.');
         }
     };
     try {

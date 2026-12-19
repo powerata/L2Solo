@@ -8,6 +8,7 @@ const BotPvpMemory = require('../AI/BotPvpMemory');
 // Only active encounters are indexed. No per-tick scan of the population.
 const encounters = new Map();
 const pending = new Set();
+const actionOf = e => ['clan_war', 'territory', 'revenge'].includes(e.reason) ? e.reason : 'contest';
 let running = null;
 // The longest pass since the status line last read it (passPeak).
 let peak = { steps: 0, ms: 0, left: 0 };
@@ -30,6 +31,9 @@ function restoreTargets(e, roster) {
         const enemy = e.sides.find(s => s !== side);
         if (!['initiator', 'target', 'support'].includes(roles.get(id))) continue;
         const target = roster.find(s => Number(s.actor.fetchId()) === enemy.principalId)?.actor;
+        if (e.reason === 'territory' && side === e.sides[0]) {
+            session.nextPvpChatAt = Math.max(Number(session.nextPvpChatAt || 0), e.expiresAt);
+        }
         if (target) session.pvpRevenge = { target, initiator: session, reason: 'continued_encounter',
             expiresAt: e.expiresAt, startedAt: e.startedAt, participation: null };
     }
@@ -52,7 +56,7 @@ async function finish(e, actions, reason = 'pvp_interrupted') {
     // The fight's journal row: it ends here without a losing side or a kill
     // (a kill ends it in a step), at its deadline or earlier.
     PvpJournal.coldConflict({ key: e.key, revenge: e.reason === 'revenge',
-        reason: e.reason === 'clan_war' ? 'clan_war' : e.reason === 'revenge' ? 'revenge' : 'contest', spotId: e.spotId, npcId: e.npcId,
+        reason: actionOf(e), spotId: e.spotId, npcId: e.npcId,
         partyIds: e.sides.map(s => s.partyId), sideSizes: e.sides.map(s => s.memberIds.length),
         outcome: reason, fought: true, principals: e.sides.map(s => actions.life.cachedState(s.principalId) || { characterId: s.principalId }),
         durationMs: Math.min(at, e.expiresAt) - e.startedAt, actions: e.actions, personaFor: actions.personaFor, at });
@@ -112,7 +116,7 @@ async function pass(actions) {
                     partyRevision: p?.revision };
             };
             const event = { key: e.key, at, pressure: 3, spotId: e.spotId, npcId: e.npcId,
-                actor: participant(e.sides[0]), peer: participant(e.sides[1]), action: e.reason === 'clan_war' ? 'clan_war' : e.reason === 'revenge' ? 'revenge' : 'contest', pvpIntent: true, willing: e.willing };
+                actor: participant(e.sides[0]), peer: participant(e.sides[1]), action: actionOf(e), pvpIntent: true, willing: e.willing };
             const result = await ColdPartyConflict.apply({ ...actions, event, resume: e,
                 incrementalPvp: true, onEncounter: register, waitMs: 15000,
                 rng: seeded(`${e.key}:${e.sequence}`) });

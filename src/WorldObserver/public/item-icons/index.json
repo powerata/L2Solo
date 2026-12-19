@@ -4986,13 +4986,11 @@
       "normalizedCatalogName": "the bow",
       "category": "weapon",
       "detailUrl": "https://l2hub.info/c4/items/the_bow",
-      "iconUrl": "https://l2hub.info/s/icons-c4/weapon_shining_bow_i00.png",
-      "iconPath": "/s/icons-c4/weapon_shining_bow_i00.png",
-      "iconFile": "weapon_shining_bow_i00.png",
+      "iconFile": "weapon_the_bow_i00.png",
       "categories": [
         "weapon"
       ],
-      "localFile": "icons/weapon_shining_bow_i00.png",
+      "localFile": "icons/weapon_the_bow_i00.png",
       "localSource": "l2hub",
       "localMime": "image/png"
     },
@@ -28662,24 +28660,6 @@
       "localSource": "l2hub",
       "localMime": "image/png"
     },
-    "6368": {
-      "selfId": 6368,
-      "name": "Shining Bow",
-      "normalizedName": "shining bow",
-      "catalogName": "Shining Bow",
-      "normalizedCatalogName": "shining bow",
-      "category": "weapon",
-      "detailUrl": "https://l2hub.info/c4/items/shining_bow",
-      "iconUrl": "https://l2hub.info/s/icons-c4/weapon_shining_bow_i00.png",
-      "iconPath": "/s/icons-c4/weapon_shining_bow_i00.png",
-      "iconFile": "weapon_shining_bow_i00.png",
-      "categories": [
-        "weapon"
-      ],
-      "localFile": "icons/weapon_shining_bow_i00.png",
-      "localSource": "l2hub",
-      "localMime": "image/png"
-    },
     "6369": {
       "selfId": 6369,
       "name": "Dragon Hunter Axe",
@@ -29361,60 +29341,6 @@
         "weapon"
       ],
       "localFile": "icons/weapon_angel_slayer_i01.png",
-      "localSource": "l2hub",
-      "localMime": "image/png"
-    },
-    "6593": {
-      "selfId": 6593,
-      "name": "Shining Bow [Cheap Shot]",
-      "normalizedName": "shining bow [cheap shot]",
-      "catalogName": "Shining Bow [Cheap Shot]",
-      "normalizedCatalogName": "shining bow [cheap shot]",
-      "category": "weapon",
-      "detailUrl": "https://l2hub.info/c4/items/shining_bow_cheapshot",
-      "iconUrl": "https://l2hub.info/s/icons-c4/weapon_shining_bow_i01.png",
-      "iconPath": "/s/icons-c4/weapon_shining_bow_i01.png",
-      "iconFile": "weapon_shining_bow_i01.png",
-      "categories": [
-        "weapon"
-      ],
-      "localFile": "icons/weapon_shining_bow_i01.png",
-      "localSource": "l2hub",
-      "localMime": "image/png"
-    },
-    "6594": {
-      "selfId": 6594,
-      "name": "Shining Bow [Focus]",
-      "normalizedName": "shining bow [focus]",
-      "catalogName": "Shining Bow [Focus]",
-      "normalizedCatalogName": "shining bow [focus]",
-      "category": "weapon",
-      "detailUrl": "https://l2hub.info/c4/items/shining_bow_focus",
-      "iconUrl": "https://l2hub.info/s/icons-c4/weapon_shining_bow_i01.png",
-      "iconPath": "/s/icons-c4/weapon_shining_bow_i01.png",
-      "iconFile": "weapon_shining_bow_i01.png",
-      "categories": [
-        "weapon"
-      ],
-      "localFile": "icons/weapon_shining_bow_i01.png",
-      "localSource": "l2hub",
-      "localMime": "image/png"
-    },
-    "6595": {
-      "selfId": 6595,
-      "name": "Shining Bow [Crt. Slow]",
-      "normalizedName": "shining bow [crt. slow]",
-      "catalogName": "Shining Bow [Crt. Slow]",
-      "normalizedCatalogName": "shining bow [crt. slow]",
-      "category": "weapon",
-      "detailUrl": "https://l2hub.info/c4/items/shining_bow_crt.slow",
-      "iconUrl": "https://l2hub.info/s/icons-c4/weapon_shining_bow_i01.png",
-      "iconPath": "/s/icons-c4/weapon_shining_bow_i01.png",
-      "iconFile": "weapon_shining_bow_i01.png",
-      "categories": [
-        "weapon"
-      ],
-      "localFile": "icons/weapon_shining_bow_i01.png",
       "localSource": "l2hub",
       "localMime": "image/png"
     },

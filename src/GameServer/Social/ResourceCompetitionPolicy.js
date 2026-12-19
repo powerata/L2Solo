@@ -19,7 +19,7 @@ function feeling(relation) {
     const result = p
         ? { warmth: clamp((p.affinity + p.trust * 2) / 30, -1, 1), hostility: clamp(p.hostility / 30), fear: Visible.fear(relation) }
         : { warmth: 0, hostility: 0, fear: 0 };
-    if (sameClan(relation)) result.warmth = Math.max(result.warmth, CLANMATE_WARMTH);
+    if (sameClan(relation) || relation?.clanSocial?.sameAlliance) result.warmth = Math.max(result.warmth, CLANMATE_WARMTH);
     return result;
 }
 // Clanmates or friends both ways (each at least the clanmate warmth toward the other):
@@ -38,7 +38,7 @@ function disciplineRestraint(persona, relation) {
 // standing: what the attack costs in C4 standing (PvpAggression.karmaCost); missing:
 // a white unflagged opponent.
 function escalationChance(persona, towardOpponent, standing = {}) {
-    if (!towardOpponent?.ready) return 0;
+    if (!towardOpponent?.ready || towardOpponent.clanSocial?.sameAlliance) return 0;
     const t = traits(persona), relation = feeling(towardOpponent);
     // This is a response to an actual resource offense, not aggression on sight.
     // Ordinary strangers can stand their ground; friendship and fear still calm them.
@@ -77,6 +77,9 @@ function decide({ pressure, actor, peer, actorPersona, peerPersona, towardPeer, 
     if (canGroup && rng() < cooperate) {
         return { action: 'offer_party', pvpIntent: false, reason: 'shared_target', willing: sides,
             accepted: rng() < clamp(0.15 + b.sociability * 0.35 + b.empathy * 0.15 + ba.warmth * 0.3 - ba.hostility * 0.5, 0, 0.85) };
+    }
+    if (towardPeer?.clanSocial?.sameAlliance || towardActor?.clanSocial?.sameAlliance) {
+        return { action: 'coexist', pvpIntent: false, reason: 'same_alliance', willing: sides };
     }
     const outmatched = !sides[0];
     const retreat = clamp(a.caution * (outmatched ? 0.65 : 0.15) + ab.fear * 0.4 + hostile * a.caution * 0.2, 0, 0.85);

@@ -47,9 +47,8 @@ function refreshPlayers() {
             for (const entry of Manufacture.shop(actor).entries) {
                 const recipe = recipes().resolveByRecipeId(entry.recipeId);
                 if (!recipe || !Number.isSafeInteger(entry.price) || entry.price < 0) continue;
-                const capacity = Math.min(64, Math.floor(Number(actor.fetchMp?.() || 0) / Math.max(1, recipe.mpCost)));
-                if (capacity) rows.push([id, recipe.recipeId, entry.price, town,
-                    actor.fetchLocX(), actor.fetchLocY(), actor.fetchLocZ(), capacityBucket(capacity)]);
+                rows.push([id, recipe.recipeId, entry.price, town,
+                    actor.fetchLocX(), actor.fetchLocY(), actor.fetchLocZ(), 64]);
             }
         }
         if (JSON.stringify(rows) === JSON.stringify(owned.rows)) continue;
@@ -68,7 +67,7 @@ function playerLookup(ownerId, recipeId, customer) {
     const recipe = recipes().resolveByRecipeId(recipeId);
     return { playerWorkshop: true, recipe, price: row[2], entryPrice: row[2], session: owner.session,
         state: { characterId: Number(ownerId), currentRegion: row[3],
-            loc: { locX: row[4], locY: row[5], locZ: row[6] }, vitals: { mp: row[7] * Math.max(1, recipe.mpCost) } } };
+            loc: { locX: row[4], locY: row[5], locZ: row[6] }, vitals: { mp: Number(owner.session.actor.fetchMp?.() || 0) } } };
 }
 function togglePublicDigest(row, direction = 1) {
     const productId = Number(recipes().resolveByRecipeId(row[1])?.productId || 0);
@@ -127,6 +126,13 @@ let unsubscribeOwnership = null;
 // not mutated, so the same object registered again (the change and the market
 // review listeners both fire for one commit) rebuilds the same rows.
 const registeredStates = new Map();
+// A world may have been saved while the Giran service accounts were active.
+// The ordinary recipe books remain usable, but an old service listing must
+// neither reach a new customer nor fulfil an earlier quote.
+function inactiveStation(state) {
+    return invoke('GameServer/Bot/Population/PopulationConfig').globalMarket
+        && invoke('GameServer/Bot/Economy/CraftShopService').isStationService(state);
+}
 
 function remove(id, { recipes: dropRecipes = true, publish = true } = {}) {
     registeredStates.delete(Number(id));
@@ -177,7 +183,7 @@ function indexState(id, state) {
             if (!prior || row.some((value, at) => value !== prior[at])) channel.changed('board', [`w:${id}:${row[1]}`, ...row]);
         }
     };
-    if (!state || state.phase !== 'cold') { publishRows(); return; }
+    if (!state || state.phase !== 'cold' || inactiveStation(state)) { publishRows(); return; }
     invoke('GameServer/Bot/Economy/ShotMarketIndex').native().update(state);
     const watched = watchedInputs(), items = new Set();
     for (const key in state.inventory || {}) {
@@ -223,6 +229,7 @@ function discount(crafter, customer, trust = 0) {
     return empathy * Math.max(0, Math.min(1, (Number(trust) + 100) / 200));
 }
 function quote(crafter, customer, recipeId) {
+    if (inactiveStation(crafter)) return null;
     const entry = crafter.stats?.workshop?.entries?.find(row => Number(row.recipeId) === Number(recipeId));
     if (!entry) return null;
     const memory = invoke('GameServer/Social/InteractionMemoryRuntime');
@@ -304,7 +311,7 @@ async function craft(ownerId, recipeId, customerId, { expectedPrice = null, expe
             name: template.template.name, stackable: !!template.etc?.stackable, slot: Number(template.etc?.slot || 0) };
         const result = await database.craftForCustomer(Number(ownerId), Number(customerId), {
             materials, product: admitted || Profit.succeeds(recipe, random) ? product : null,
-            price: quoteValue.price * batches, crafterMp: Number(crafter.vitals.mp) - Number(recipe.mpCost) * batches,
+            price: quoteValue.price * batches, crafterMp: Number(crafter.vitals?.mp || 0),
             adena: { name: 'Adena' }, economyCommand: admitted?.command, funding, random,
             workshop: { recipeId, batches, entryPrice: quoteValue.entryPrice, fee: quoteValue.price * batches,
                 crafterRevision: crafter.simulation?.revision || 0, customerRevision: customer.simulation?.revision || 0 }
@@ -362,7 +369,7 @@ if (isMainThread) TableChannel.register('recipes', { key: row => row.characterId
 async function publishListing(state) {
     init();
     const rules = invoke('GameServer/Bot/Economy/CraftShopService');
-    if (!state || state.phase !== 'cold' || !rules.isServiceCrafter(state)) return state;
+    if (!state || state.phase !== 'cold' || inactiveStation(state) || !rules.isServiceCrafter(state)) return state;
     const known = await knownFor(state.characterId);
     const current = life().cachedState(state.characterId);
     if (current && current !== state) return current;
@@ -407,15 +414,8 @@ function lookup(ownerId, recipeId, customer) {
 // every save and would republish the row and invalidate every customer's
 // market read. Execution validates the live owner (lookup, craft revision).
 function publicRecipeRows(ownerId) { return owners.get(Number(ownerId))?.publicRows || []; }
-// ARCH-NOTE: capacity is published as a power-of-two floor (0, 1, 2, 4 .. 64)
-// so MP regeneration republishes the row only when capacity halves or doubles;
-// a plan may see up to half of the present batches. Execution recounts MP.
-function capacityBucket(batches) {
-    if (!(batches >= 1)) return 0;
-    let bucket = 1;
-    while (bucket * 2 <= batches) bucket *= 2;
-    return bucket;
-}
+// A workshop advertises the native command limit. Its owner's combat
+// resources never change a quote or invalidate the customer's plan.
 function buildPublicRecipeRows(ownerId) {
     const id = Number(ownerId), result = [];
     for (const recipeId of owners.get(id) || []) {
@@ -423,9 +423,8 @@ function buildPublicRecipeRows(ownerId) {
         const entry = state?.stats?.workshop?.entries?.find(row => Number(row.recipeId) === recipeId);
         const recipe = recipes().resolveByRecipeId(recipeId);
         if (!state || !entry || !recipe || ![state.loc?.locX, state.loc?.locY, state.loc?.locZ].every(Number.isFinite)) continue;
-        const capacity = Math.min(64, Math.floor(Number(state.vitals?.mp || 0) / Math.max(1, Number(recipe.mpCost || 0))));
         result.push([id, recipeId, Number(entry.price),
-            state.currentRegion, state.loc.locX, state.loc.locY, state.loc.locZ, capacityBucket(capacity),
+            state.currentRegion, state.loc.locX, state.loc.locY, state.loc.locZ, 64,
             invoke('GameServer/Bot/Economy/CraftShopService').isStationService(state) ? 1 : 0]);
     }
     return result;

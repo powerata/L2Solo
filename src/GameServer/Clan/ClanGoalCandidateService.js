@@ -45,10 +45,12 @@ function memberId(member) {
 
 function equipmentFingerprint(member = {}) {
     return Object.values(member.inventory || {})
-        .filter((item) => item?.equipped === true)
+        .filter((item) => item?.equipped === true || member.isPlayer && require('./ClanArmorSet').isPart(item?.selfId))
         .map((item) => [
             number(item.selfId),
             number(item.slot),
+            number(item.enchant),
+            Number(!!item.equipped),
             String(item.rank || item.etc?.rank || '')
         ].join('.'))
         .sort()
@@ -62,6 +64,8 @@ function fingerprint(clan, previousGoal = null) {
         number(member.simulationRevision),
         String(member.phase || ''),
         String(member.partyId || ''),
+        number(member.gearRequest?.itemId),
+        number(member.gearRequest?.slot),
         equipmentFingerprint(member)
     ].join('.')).join(',');
     return [
@@ -108,14 +112,14 @@ function routeSnapshot(plan = {}) {
     };
 }
 
-function candidateFor(clan, member, plan, previousGoal, rank) {
+function candidateFor(clan, member, plan, previousGoal, rank, priorities) {
     const id = memberId(member);
     const targetId = number(plan?.target?.selfId);
     const slot = number(plan?.target?.slot);
     const role = ClanPolicy.rosterRole(member);
-    const priority = EquipmentPolicy.equipmentPriority(member, plan, { roleFor: ClanPolicy.rosterRole });
+    const priority = EquipmentPolicy.equipmentPriority(member, plan, { clan, priorities, roleFor: ClanPolicy.rosterRole });
     const current = previousGoal?.type === 'equipment'
-        && number(previousGoal.target?.memberId) === id
+        && EquipmentPolicy.recipientId(previousGoal) === id
         && number(previousGoal.target?.itemId) === targetId
         && number(previousGoal.target?.slot) === slot;
     const route = routeSnapshot(plan);
@@ -216,14 +220,14 @@ function decisionReason(previousGoal, planning, candidates, stall = null) {
 }
 
 function rankedCandidates(clan, previousGoal, planning, limit = DEFAULT_LIMIT) {
-    const ranked = (clan?.members || [])
-        .filter((member) => member?.phase === 'cold')
+    const ranked = (planning.members || clan?.members || [])
+        .filter(EquipmentPolicy.eligible)
         .map((member) => {
             const plan = planning.plans.get(memberId(member));
             return {
                 member,
                 plan,
-                priority: EquipmentPolicy.equipmentPriority(member, plan, { roleFor: ClanPolicy.rosterRole })
+                priority: EquipmentPolicy.equipmentPriority(member, plan, { clan, priorities: planning.priorities, roleFor: ClanPolicy.rosterRole })
             };
         })
         .filter((entry) => EquipmentPolicy.isAcquisitionPlan(entry.plan))
@@ -233,19 +237,19 @@ function rankedCandidates(clan, previousGoal, planning, limit = DEFAULT_LIMIT) {
             || memberId(left.member) - memberId(right.member));
     const safeLimit = Math.max(1, Math.min(12, Math.floor(number(limit, DEFAULT_LIMIT))));
     return ranked.slice(0, safeLimit).map((entry, index) => (
-        candidateFor(clan, entry.member, entry.plan, previousGoal, index + 1)
+        candidateFor(clan, entry.member, entry.plan, previousGoal, index + 1, planning.priorities)
     ));
 }
 
 function networkCandidates(clan, previousGoal, planning) {
-    const members = new Map((clan.members || []).map(member => [memberId(member), member]));
+    const members = new Map((planning.members || clan.members || []).map(member => [memberId(member), member]));
     const candidates = [];
     for (const wish of planning.economy.network.queue) {
         if (wish.object?.kind !== 'equipment') continue;
         const id = number(wish.object.memberId), member = members.get(id), plan = planning.plans.get(id);
         if (!member || !EquipmentPolicy.isAcquisitionPlan(plan)
             || number(plan.target?.selfId) !== number(wish.object.itemId)) continue;
-        candidates.push(candidateFor(clan, member, plan, previousGoal, candidates.length + 1));
+        candidates.push(candidateFor(clan, member, plan, previousGoal, candidates.length + 1, planning.priorities));
         if (candidates.length === 5) break;
     }
     return candidates;
@@ -253,6 +257,7 @@ function networkCandidates(clan, previousGoal, planning) {
 
 async function snapshotFor(clan, previousGoal = null, options = {}) {
     const startedAt = Date.now();
+    if (clan.members?.some(m => m.isPlayer)) clan = await require('./ClanPlayerEquipment').withPlayers(clan);
     const key = fingerprint(clan, previousGoal);
     prune(startedAt);
     const cached = cache.get(key);
@@ -283,7 +288,8 @@ async function snapshotFor(clan, previousGoal = null, options = {}) {
                 selectedMember,
                 selectedPlan,
                 previousGoal,
-                candidates.length + 1
+                candidates.length + 1,
+                planning.priorities
             );
             const safeLimit = Math.max(1, Math.min(12, Math.floor(number(options.limit, DEFAULT_LIMIT))));
             candidates = candidates.length < safeLimit

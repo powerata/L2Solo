@@ -6,6 +6,7 @@ const path = require('path');
 const { DatabaseSync } = require('node:sqlite');
 
 const isolated = require('./helpers/isolatedSocialDatabase')('clan-order-crafting');
+process.env.BOT_GLOBAL_MARKET = 'false';
 require('../src/Global');
 
 const rootDir = path.resolve(__dirname, '..');
@@ -297,8 +298,8 @@ async function main() {
                 .reduce((sum, row) => sum + row.amount, 0));
         }
         for (const recipe of [composite, frame, mold]) await stock(recipe.recipeItemId, 1);
-        const rested = await LifeState.findByCharacterId(5300006);
-        await LifeState.upsertState({ ...rested, vitals: { ...rested.vitals, mp: 1000, maxMp: 1000 } }, 'test_composite_crafter_rested');
+        const dwarf = await LifeState.findByCharacterId(5300006);
+        await LifeState.upsertState({ ...dwarf, vitals: { ...dwarf.vitals, mp: 0 } }, 'test_crafter_zero_mp');
         const compositeOrder = await OrderService.create(await projection(), { itemId: 60, amount: 1,
             strategy: 'craft', memberIds: members }, { source: null });
         assert.strictEqual(compositeOrder.goal.plan.reasonCode, 'clan_craft_component_ready');
@@ -332,10 +333,9 @@ async function main() {
         }
 
         // This native resource recipe has a real 25% success chance. Failure
-        // spends inputs and MP without inventing output or progress.
+        // spends only inputs, without inventing output or progress.
         const chanceRecipe = Recipes.resolveByProductId(3846);
-        const dwarf = await LifeState.findByCharacterId(5300006);
-        await LifeState.upsertState({ ...dwarf, vitals: { ...dwarf.vitals, mp: 1000, maxMp: 1000 } }, 'test_crafter_rested');
+        assert.equal((await LifeState.findByCharacterId(5300006)).vitals.mp, 0);
         await Database.setCharacterRecipe(5300006, chanceRecipe.recipeId, chanceRecipe.type);
         for (const material of chanceRecipe.materials) await stock(material.selfId, material.amount * 2);
         const chanceOrder = await OrderService.create(await projection(), { itemId: 3846, amount: 2, strategy: 'craft', memberIds: members });
@@ -343,6 +343,7 @@ async function main() {
         await OrderService.resolveClan(await projection());
         const failed = await travelAndCraft(chanceOrder.goal.plan.craft.customerId, () => 0.99);
         assert.strictEqual(failed.reason, 'craft_failed');
+        assert.equal((await LifeState.findByCharacterId(5300006)).vitals.mp, 0);
         assert(!(await Database.fetchClanWarehouseItems(6300001)).some(row => row.selfId === 3846));
         const failureProgress = await OrderService.syncProgress(await projection());
         assert.strictEqual(failureProgress.goal.progress, 0);
@@ -380,12 +381,16 @@ async function main() {
         const madeArmor = await travelAndCraft(armor.goal.plan.craft.customerId);
         assert.strictEqual(madeArmor.crafted, true, madeArmor.error || madeArmor.reason);
         assert((await Database.fetchClanWarehouseItems(6300001)).some(row => row.selfId === 439), 'crafted equipment enters the warehouse first');
+        await stock(471, 1);
+        await stock(2454, 1);
         const issued = await OrderService.syncProgress(await projection());
         assert.strictEqual(issued.order.status, 'completed');
         assert.strictEqual(issued.goal.progress, 1, 'equipment progress counts a real issued item');
         const deliveries = await Database.fetchPlayerManagedClanOrderDeliveries({ clanId: 6300001, orderId: armor.order.id, itemId: 439 });
         assert.strictEqual(deliveries.length, 1);
-        assert((await Database.fetchItems(deliveries[0].characterId)).some(row => row.selfId === 439 && row.equipped), 'the compatible recipient must equip the crafted armor');
+        const kit = await Database.fetchItems(deliveries[0].characterId);
+        assert([439, 471, 2454].every(id => kit.some(row => row.selfId === id && row.equipped && row.clanOwnerId === 6300001)),
+            'the compatible recipient equips the complete set with the crafted armor');
 
         console.log('Manual clan crafting checks passed');
     } finally { await Database.close(); fs.rmSync(isolated.directory, { recursive: true, force: true }); }

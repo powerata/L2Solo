@@ -27,10 +27,11 @@ function build(clan, { warehouse = [], memberContexts = [], equipment = [], hall
     const leader = memberContexts[Math.max(0, leaderIndex)];
     const persona = leader?.persona || members[Math.max(0, leaderIndex)]?.persona || {};
     const mean = values => values.length ? values.reduce((sum, value) => sum + positive(value), 0) / values.length : 0;
-    const horizons = memberContexts.map(context => positive(context.clanHorizon));
+    const earning = memberContexts.filter((_, i) => !members[i]?.isPlayer);
+    const horizons = earning.map(context => positive(context.clanHorizon));
     const horizon = Math.max(1, mean(horizons));
-    const memberHours = memberContexts.reduce((sum, context) => sum + positive(context.hunt?.perHour), 0);
-    const duesRate = Contributions.duesRate(memberContexts.map(context => context.persona?.traits || {}));
+    const memberHours = earning.reduce((sum, context) => sum + positive(context.hunt?.perHour), 0);
+    const duesRate = Contributions.duesRate(earning.map(context => context.persona?.traits || {}));
     const income = memberHours * duesRate;
     const wallet = treasury(warehouse);
     const owned = halls.find(hall => Number(hall.ownerId) === Number(clan.id));
@@ -52,13 +53,17 @@ function build(clan, { warehouse = [], memberContexts = [], equipment = [], hall
         const context = memberContexts[memberIndex];
         const id = Number(entry.plan?.target?.selfId || entry.itemId);
         if (!ItemSources.hasSource(id)) continue;
-        const usefulness = positive(context?.clanItemUsefulness?.(id) ?? context?.itemUsefulness?.(id));
+        // The network converts its path price into work hours. Pass the
+        // estimated improvement before price so it is only charged once.
+        const usefulness = entry.utility != null ? positive(entry.utility) * horizon / 1000
+            : positive(context?.clanItemUsefulness?.(id) ?? context?.itemUsefulness?.(id));
         if (!id || usefulness <= 0) continue;
         nodes.push({ key: `clan-item:${entry.memberId}:${id}`, need: 'care',
             object: { kind: 'equipment', itemId: id, memberId: Number(entry.memberId) }, valueHours: usefulness,
             paths: [{ kind: entry.plan?.strategy || 'market', activity: 'clan_equipment',
                 price: Math.max(0, positive(entry.plan?.bridgeCost ?? entry.plan?.market?.price)
-                    - positive(invoke('GameServer/Bot/Economy/PurchaseFunding').spendable(members[memberIndex] || {}, 0, { free: true }))),
+                    - (members[memberIndex]?.isPlayer || entry.delegated ? 0
+                        : positive(invoke('GameServer/Bot/Economy/PurchaseFunding').spendable(members[memberIndex] || {}, 0, { free: true })))),
                 costHours: positive(entry.costHours), available: entry.plan?.status !== 'blocked' }] });
     }
     if (owned) {
@@ -148,6 +153,7 @@ function forClan(clan, inputs = {}) {
     // The basics' own clock: the review's, else now.
     const timestamp = Number(inputs.timestamp || Date.now());
     const memberContexts = (clan.members || []).map(member => {
+        if (member.isPlayer) return { inputKey: `player:${member.characterId ?? member.id}` };
         const numbers = Decisions.clanNumbers(member.characterId ?? member.id);
         // ARCH-NOTE: a complete cold decision already supplies the member's
         // hour and horizon, its published packet the hours a death costs.
@@ -174,8 +180,18 @@ function forClan(clan, inputs = {}) {
             inputKey: `${member.characterId ?? member.id}:${numbers?.updatedAt ?? member.updatedAt ?? 0}`,
             clanItemUsefulness };
     });
-    const equipment = inputs.equipment || (clan.members || []).flatMap(member => member.stats?.equipmentPlan
-        ? [{ memberId: member.characterId ?? member.id, plan: member.stats.equipmentPlan }] : []);
+    const equipment = inputs.equipment || (clan.members || []).flatMap(member => {
+        const plan = member.stats?.equipmentPlan;
+        if (!plan) return [];
+        const delegated = !!plan.clanGoal?.recipientId;
+        const memberId = plan.clanGoal?.recipientId || member.characterId || member.id;
+        const recipient = delegated ? clan.members.find(m => (m.characterId ?? m.id) === memberId) : member;
+        if (!recipient || require('./ClanPurchaseCredit').hasClanErrand(member, clan.id, plan.target?.selfId)) return [];
+        const utility = plan.target?.slot && plan.clanGoal
+            ? require('./ClanEquipmentValue').evaluate(clan, recipient, plan.target, { plan, cheap: true, at: timestamp }).utility
+            : null;
+        return [{ memberId, plan, delegated, utility }];
+    });
     const proofOffer = Object.hasOwn(inputs, 'proofOffer') ? inputs.proofOffer : Number(clan.level) === 2
         ? invoke('GameServer/Bot/Economy/MarketOpportunity').bestOffer(Rules.LEVEL_REQUIREMENTS[2].itemId, { budget: Infinity }) : null;
     return build(clan, { ...inputs, proofOffer, equipment, memberContexts });

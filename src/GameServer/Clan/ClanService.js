@@ -355,6 +355,31 @@ const ClanService = {
         });
     },
 
+    publishAlliance({ changedIds, kind, name, allyId }) {
+        for (const id of changedIds) {
+            const clan = this.findById(id);
+            if (clan) Object.assign(clan, { allyId: kind === 'join' ? allyId : 0,
+                allyName: kind === 'join' ? name : '', allyCrestId: 0 });
+        }
+        state.membershipRevision++;
+        syncSocialMemberships();
+    },
+
+    // The autonomous admission transaction already committed. Publish even if
+    // the applicant logged out during the write, but never touch their next actor.
+    publishPlayerJoin(clanId, member, actor) {
+        const clan = this.findById(clanId);
+        if (!clan) return null;
+        if (actor) {
+            setActorClan(actor, clan.id, 0);
+            actor.setClanJoinExpiryTime?.(0);
+            actor.setTitle?.('');
+        }
+        replaceMember(clan, { ...member, title: '', clanId, clanPrivileges: 0, isOnline: !!actor });
+        syncSocialMemberships();
+        return clan;
+    },
+
     removeMember(actor, options = {}) {
         const clanId = actor.fetchClanId();
         const clan = this.findById(clanId);
@@ -369,6 +394,7 @@ const ClanService = {
         const member = clan?.members.find(m => m.id === result.characterId);
         const session = onlineSessionByActorId(result.characterId);
         if (session?.actor) {
+            if (session.playerClanParty) require('./PlayerClanParty').leave(session);
             clearActorClan(session.actor);
             session.actor.setClanJoinExpiryTime?.(result.banUntil);
         }
@@ -377,6 +403,7 @@ const ClanService = {
         const Response = invoke('GameServer/Network/Response');
         if (session?.actor && session.actor.backpack) {
             session.dataSendToMe(Response.userInfo(session.actor));
+            session.dataSendToMe(Response.systemMessage.text('You were expelled from your clan for repeated misconduct.'));
             session.dataSendToMe(Response.pledgeShowMemberListDelete(member?.name || session.actor.fetchName()));
             session.dataSendToOthers(Response.charInfo(session.actor), session.actor);
             session.dataSendToOthers(Response.relationChanged(session.actor), session.actor);
@@ -398,8 +425,11 @@ const ClanService = {
         return Database.isAutonomousBotMember(member.id, clan.id).then((permanent) => {
             if (permanent) return { ok: false, code: 'autonomous_membership_permanent' };
             const joinExpiryTime = nowMs() + JOIN_COOLDOWN_MS;
-            return Database.removeCharacterFromClan(member.id, joinExpiryTime).then(() => {
+            return Database.removeCharacterFromClan(member.id, joinExpiryTime, clan.id).then((result) => {
+                if (result?.ok === false) return result;
                 if (options.actor) {
+                    if (options.actor.session?.playerClanParty?.actor === options.actor)
+                        require('./PlayerClanParty').leave(options.actor.session);
                     clearActorClan(options.actor);
                     options.actor.setClanJoinExpiryTime?.(joinExpiryTime);
                 }

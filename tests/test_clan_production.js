@@ -164,7 +164,7 @@ async function main() {
             assert.equal(amountFor(beforeItems, material.selfId) - amountFor(afterItems, material.selfId), material.amount,
                 `native clan manufacture consumes exactly the authored input ${material.selfId}`);
         }
-        assert.equal((await Life.findByCharacterId(ids[1])).vitals.mp, beforeMp - recipe.mpCost);
+        assert.equal((await Life.findByCharacterId(ids[1])).vitals.mp, beforeMp);
         assert.equal((await Life.findByCharacterId(ids[1])).inventory[1870].amount, 19, 'crafting must preserve unmaterialized crafter loot');
         assert.equal(await Life.upsertState(customer, 'stale_pre_craft'), null, 'stale lifecycle writes must not restore spent ingredients');
         // An old snapshot cannot spend the same ingredients or MP a second time.

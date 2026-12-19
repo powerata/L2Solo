@@ -1,4 +1,5 @@
 process.env.BOT_DEVELOPER_DIAGNOSTICS = 'true'; // This fixture inspects optional developer metrics.
+process.env.BOT_GLOBAL_MARKET = 'false'; // The companion shops at a local shot merchant.
 const assert = require('assert');
 const fs = require('node:fs');
 const nodePath = require('node:path');

@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+process.env.BOT_GLOBAL_MARKET = 'false'; // Local shops and conditional ads require a visit.
 const { createWorld, Database } = require('./helpers/c4QuestHarness');
 const Life = invoke('GameServer/Bot/Population/BotLifeState');
 const ids = [730201, 730202];

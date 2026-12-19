@@ -23,7 +23,7 @@ function isClanWarehouseCandidate(item, config = {}) {
     const selfId = Number(item?.selfId || 0);
     const amount = Number(item?.amount || 0);
     const kind = kindFor(item);
-    if (!selfId || selfId === 57 || amount <= 0 || item?.equipped || item?.equippedCount > 0) return false;
+    if (!selfId || selfId === 57 || amount <= 0 || item?.clanOwnerId || item?.equipped || item?.equippedCount > 0) return false;
     return Number(config.demand?.[selfId] || 0) > 0 && !ItemDisposition.isSkillBookItem(item)
         && (ItemDisposition.isRecipeItem(item) || Crafting.isResource(selfId)
             || kind.startsWith('Other.Material') || isBloodMark(item, config)

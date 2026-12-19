@@ -11,7 +11,7 @@ assert(recipe && recipe.recipeItemId);
 const state = { characterId: 900003, phase: 'cold', activity: 'hunting', level: 60,
     adena: 100000, vitals: { mp: 1000 }, inventory: {}, stats: { classId: 57, money: [1000, .001, 0, 0] } };
 const trip = () => 0; trip.details = () => ({ hours: 0, fees: 0 });
-const context = { hourAdena: 1000, moneyPrice: .001, mpPerHour: 100000, maxBatches: 1, trip };
+const context = { hourAdena: 1000, moneyPrice: .001, maxBatches: 1, trip };
 let scrollPrice = 10, inputAvailable = true, buyerAvailable = true;
 const options = { unknownRecipes: () => [recipe],
     offersFor: id => id === recipe.productId && buyerAvailable

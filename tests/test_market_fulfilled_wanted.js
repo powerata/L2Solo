@@ -12,6 +12,7 @@ const Life = invoke('GameServer/Bot/Population/BotLifeState');
 const Market = invoke('GameServer/Bot/Economy/MarketOpportunity');
 const Cold = invoke('GameServer/Bot/Economy/ColdMarketService');
 const Afk = invoke('GameServer/AfkTrade/AfkTradeService');
+const BoardRules = invoke('GameServer/AfkTrade/BoardRules');
 const Gear = invoke('GameServer/Bot/AI/GearAcquisitionPlanner');
 const native = require('./helpers/nativeMarketFixture');
 Data.init();
@@ -44,9 +45,11 @@ async function purchase(id, wantedId) {
     const afterBuyer = await Database.fetchItems(id), afterSeller = await Database.fetchItems(9001);
     assert.equal(native.amount(beforeBuyer, 57), 1000);
     assert.equal(native.amount(afterBuyer, 57), 0);
-    assert.equal(native.amount(afterSeller, 57) - native.amount(beforeSeller, 57), 1000);
+    const fee = BoardRules.fee(1000);
+    const sellerCredit = native.amount(afterSeller, 57) - native.amount(beforeSeller, 57);
+    assert.equal(sellerCredit, 1000 - fee);
     assert.equal(native.amount(beforeBuyer, 57) + native.amount(beforeSeller, 57),
-        native.amount(afterBuyer, 57) + native.amount(afterSeller, 57));
+        native.amount(afterBuyer, 57) + native.amount(afterSeller, 57) + fee);
     assert.equal(native.amount(afterBuyer, 2) + native.amount(afterSeller, 2), 1);
     assert.equal(Number(afterBuyer.find(row => Number(row.selfId) === 2).equipped), 1);
     assert.equal(result.state.stats.equipmentPlan, undefined);
@@ -54,7 +57,7 @@ async function purchase(id, wantedId) {
     const [durable] = await Database.execute(['SELECT statsJson FROM bot_life_state WHERE characterId = ?', [id]]);
     const stats = JSON.parse(durable.statsJson);
     console.log('Native payment and target fulfillment', JSON.stringify({ id, wantedId,
-        walletBefore: 1000, walletAfter: 0, sellerCredit: 1000, swordCount: 1,
+        walletBefore: 1000, walletAfter: 0, sellerCredit, fee, swordCount: 1,
         returnedWanted: result.state.stats.marketWanted, durableWanted: stats.marketWanted }));
     if (wantedId === 2) {
         for (const key of ['marketWanted', 'marketLead']) {

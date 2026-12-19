@@ -122,7 +122,6 @@ const { ColdOccupationPlanner, UNANSWERED } = require('./ColdOccupationPlanner')
 const OccupationSources = require('./ColdOccupationSources');
 const EconomicTrip = require('../Economy/EconomicTrip');
 const { fnv1a32, textDigest } = require('../Fnv1a');
-const WealthCraftPolicy = require('../Economy/WealthCraftPolicy');
 const SpotContest = require('./SpotContest');
 const SpotRecords = require('./SpotRecords');
 const RelationshipContext = require('../../Social/RelationshipContext');
@@ -189,6 +188,7 @@ let planningSpots = [];
 invoke('GameServer/Bot/AI/SpotValueTable').useSpots(() => planningSpots);
 // The sale retry reads the buyers of a bot's unsold goods on this thread's board.
 invoke('GameServer/Bot/Economy/ItemDisposition').useBoard(() => boardReady());
+invoke('GameServer/Bot/Economy/ItemDisposition').useRecipeSource(state => RecipeBookCodec.unpack(recipeKnowledgeOf(state).recipeBook));
 // The bots' claimed board lines: main's 'board_claims' table (BoardClaims).
 require('../Economy/BoardClaims').useRows(() => tables.rows('board_claims'), () => tables.version('board_claims'));
 invoke('GameServer/Bot/Economy/StaticMerchantPricing').useBoard(() => boardReady());
@@ -203,7 +203,7 @@ const economyDiagnostics = require('../Economy/EconomyDiagnostics');
 // The board's offers, built from the main thread's 'board' table as it changes.
 const MarketCounters = invoke('GameServer/Bot/Economy/MarketCounters');
 const Trace = require('../DecisionTrace');
-const boardIndex = new BoardIndex({ groupOf: MarketCounters.counterOf });
+const boardIndex = new BoardIndex({ groupOf: MarketCounters.counterOf, exchange: Config.globalMarket });
 // The board's situations on a bot (the buyers' offer_posted, the own lines' line_undercut
 // and goal_done:line), far or near: the kernel's situationWake; a near body's is answered by
 // its near decision (kernel.states.set below).
@@ -321,9 +321,8 @@ function stateDigest(state) {
     if (digest === undefined) stateDigests.set(state, digest = textDigest(planValues(state)));
     return digest;
 }
-const mpBand = state => WealthCraftPolicy.craftMpBand(CraftEligibility.craftLevelFor(state), state.vitals?.mp);
 function planValues(state) {
-    const mp = invoke('GameServer/Bot/AI/BotRoles').shouldRestForMana(state) ? state.vitals?.mp : mpBand(state);
+    const mp = invoke('GameServer/Bot/AI/BotRoles').shouldRestForMana(state) ? state.vitals?.mp : undefined;
     const vitals = state.vitals && { ...state.vitals, mp };
     const stats = state.stats && state.stats.wishAdvisory !== undefined ? { ...state.stats, wishAdvisory: undefined } : state.stats;
     return JSON.stringify({ ...state, ...STATE_STAMPS, vitals, stats });

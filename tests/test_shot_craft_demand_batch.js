@@ -60,12 +60,12 @@ function recheckAt(state, craft, timestamp) {
             assert.equal(selected?.craft?.recipeId, recipeId, 'the actual worker chooses the known shot recipe');
             const native = recheckAt(state, selected.craft, timestamp);
             assert(native && native.expectedSold > 0, 'the selected larger quantity passes the native sale and craft recheck');
-            assert(native.batches * recipe.mpCost <= state.vitals.mp, 'production remains within actual mana');
+            assert(native.batches <= 64, 'the native command respects its technical cap');
             assert(native.expectedSold <= Demand.forecast(recipe.productId, 'Giran', timestamp).applicableUnits,
                 'output sales stay bounded by observed demand');
             if (quantity === 10000) {
-                assert.equal(recheckAt({ ...state, vitals: { ...state.vitals, mp: recipe.mpCost } }, selected.craft, timestamp), null,
-                    'the larger command is refused when its mana is no longer available');
+                assert.equal(recheckAt({ ...state, vitals: { ...state.vitals, mp: 0 } }, selected.craft, timestamp)?.batches, native.batches,
+                    'a batch at zero MP is still sized from the same real demand');
                 assert.equal(recheckAt({ ...state, inventory: { ...state.inventory,
                     [recipe.productId]: { selfId: recipe.productId, amount: 1000000, stackable: true } } }, selected.craft, timestamp), null,
                     'existing unsold output prevents another large production batch');

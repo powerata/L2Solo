@@ -21,7 +21,7 @@ async function main() {
     board.put({ ...record, id: 3, ownerId: 8, lines: [{ lineId: 13, selfId: 1152, count: 1, price: 500 }] }, {});
     board.put({ ...record, id: 4, ownerId: 47, lines: [{ lineId: 14, selfId: 1152, count: 1, price: 550 }] }, {});
     const shop = { characterId: 55, currentRegion: 'Dion', loc: { locX: 5000, locY: 0, locZ: 0 }, simulation: { revision: 2 } };
-    const service = create({ afk: () => ({ isBoardReady: () => true, boardIndex: () => board,
+    const service = create({ globalMarket: () => false, afk: () => ({ isBoardReady: () => true, boardIndex: () => board,
         offerOf: (line) => line.ownerId === 47 ? null
             : ({ sourceName: `Trader${line.ownerId}`, itemName: `Item${line.selfId}`, projection: line.ref.projection,
                 locX: meetingX, locY: 0, locZ: 0, store: { shopId: line.recordId } }),
@@ -147,7 +147,7 @@ async function main() {
     for (let id = 1; id <= 25; id++) mixed.put({ ...record, id, ownerId: 100 + id,
         kind: id % 2 ? 'sell_ad' : 'shop', custodyPolicy: id % 2,
         lines: [{ lineId: id, selfId: 1864, count: 10, price: id }] });
-    const filtered = create({ afk: () => ({ isBoardReady: () => true, boardIndex: () => mixed,
+    const filtered = create({ globalMarket: () => true, afk: () => ({ isBoardReady: () => true, boardIndex: () => mixed,
         offerOf: () => ({ sourceName: 'Merchant', itemName: 'Coal' }) }),
     life: () => ({ cachedState: () => null }), meetings: () => ({ playerOfferAllowed: () => true }) });
     for (const tradeType of ['meeting', 'shop']) {
@@ -159,6 +159,11 @@ async function main() {
         assert.deepEqual(seen, Array.from({ length: 25 }, (_, i) => i + 1).filter(id => tradeType === 'meeting' ? id % 2 : !(id % 2)),
             'filtering precedes pagination and preserves raw cursor positions without duplicates or skipped offers');
     }
+    mixed.put({ ...record, id: 26, kind: 'sell_ad', custodyPolicy: 1,
+        lines: [{ lineId: 26, selfId: 1870, count: 10, price: 99 }] });
+    assert.deepEqual(filtered.itemIds(player, { side: SELL }), [1864], 'a meeting is not a backed listing');
+    assert.deepEqual(filtered.itemIds(player, { side: SELL, tradeType: 'meeting' }), [1864, 1870]);
+    assert.equal(filtered.entries(player, { side: SELL }).entries.length, 12, 'default exchange pages exclude old meeting ads');
     console.log('Player board server contract: native index/read pages, trade-type search/pagination, current quote, own record, physical store interaction, workshop adapter and no remote purchase passed');
 }
 main().catch((error) => { console.error(error); process.exitCode = 1; });

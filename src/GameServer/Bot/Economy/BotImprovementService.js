@@ -13,7 +13,8 @@ const roleOf = kind => ROLE_OF[kind] ? catalog().IMPROVEMENT_ROLES[ROLE_OF[kind]
 const pendingCold = new Map(), pendingHot = new WeakMap();
 let improvementDeferred = 0, improvementRetired = 0;
 const INPUT_REJECTIONS = new Set(['improvement_source_changed', 'improvement_missing_materials', 'improvement_missing_template',
-    'invalid_bot_enchant', 'invalid_bot_henna', 'invalid_bot_crystal_quest', 'invalid_bot_luxury_exchange', 'soul_crystal_resonance']);
+    'invalid_bot_enchant', 'invalid_bot_henna', 'invalid_bot_crystal_quest', 'invalid_bot_luxury_exchange',
+    'invalid_bot_dual_crystals', 'soul_crystal_resonance']);
 const rejectedInput = error => INPUT_REJECTIONS.has(error?.message);
 // A committed improvement is its held step done: one goal_done:goal raised where the bot
 // is, as a purchase that landed, hot and cold: a far row's bits (DecisionEvents.raiseOn),
@@ -27,7 +28,13 @@ const stepDone = (characterId, session = null) => session
     ? DecisionEvents.raiseDecision(session, DONE) : DecisionEvents.raiseOn(Number(characterId), DONE);
 function chosen(state, context) {
     const leaf = context.network.activity;
-    return leaf?.activity === 'improving' ? { ...leaf.improvement } : null;
+    if (leaf?.activity !== 'improving') return null;
+    const improvement = { ...leaf.improvement };
+    if (improvement.kind === 'dual_crystals' && leaf.rootKey) {
+        const wish = context.network.queue?.find(row => row.key === leaf.rootKey);
+        improvement.funding = { r: require('./PurchaseFunding').leafRatio(leaf, wish), root: Packet.rootId(leaf.rootKey) };
+    }
+    return improvement;
 }
 function inTown(state) {
     const town = invoke('GameServer/World/TownRespawn').getClosestTown(state.loc?.locX || 0, state.loc?.locY || 0, state.loc?.locZ || 0);
@@ -37,7 +44,7 @@ function selfCrystallization(improvement) {
     return improvement?.kind === 'crystallize' && improvement.mode === 'self';
 }
 function acquisitionTravel(state, leaf, timestamp = Date.now()) {
-    if (leaf?.activity !== 'improving' || !['crystallize', 'luxury_exchange'].includes(leaf.improvement?.kind)
+    if (leaf?.activity !== 'improving' || !['crystallize', 'luxury_exchange', 'dual_crystals'].includes(leaf.improvement?.kind)
         || selfCrystallization(leaf.improvement)
         || !invoke('GameServer/Bot/AI/PersonalGearProgression').allowsCGradeAcquisition(state)
         || state.party?.partyId || state.partyId || state.stats?.pveEncounter || state.stats?.pvpEncounter
@@ -160,7 +167,7 @@ async function reviewCold(state, options = {}) {
         : null;
     const improvement = chosen(state, context);
     if (!improvement || improvement.kind !== 'enchant' && !selfCrystallization(improvement) && !inTown(state)) return Promise.resolve({state,changed:false});
-    if (['luxury_exchange', 'crystallize'].includes(improvement.kind)
+    if (['luxury_exchange', 'crystallize', 'dual_crystals'].includes(improvement.kind)
         && !selfCrystallization(improvement) && state.currentRegion !== 'Giran') return { state, changed: false };
     // A smith's special ability, the soul crystal quest and a henna only in a town where
     // such an NPC stands (C4 spawns, where a near body finds one: stationTarget). An enchant
@@ -286,7 +293,7 @@ function reviewHot(session, options = {}) {
     pendingHot.set(actor,work); return work;
 }
 function stationMatches(npc, improvement) {
-    if (['luxury_exchange', 'crystallize'].includes(improvement.kind)) return Number(npc.fetchSelfId()) === Number(improvement.npcId);
+    if (['luxury_exchange', 'crystallize', 'dual_crystals'].includes(improvement.kind)) return Number(npc.fetchSelfId()) === Number(improvement.npcId);
     return catalog().improvementRoles(Number(npc.fetchSelfId()), String(npc.fetchTitle?.() || ''))
         .includes(roleOf(improvement.kind));
 }

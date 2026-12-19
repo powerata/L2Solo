@@ -99,7 +99,7 @@ function expectedCastSpdFor(actor, stats) {
     return Math.round(Formulas.calcCastSpd(wit) * (stats.castSpdMul || 1));
 }
 
-assert.strictEqual(Object.keys(C4EquipmentItemSkills.ITEM_SKILLS).length, 233, 'C4 equipment item_skill mapping should cover sourced equip entries');
+assert.strictEqual(Object.keys(C4EquipmentItemSkills.ITEM_SKILLS).length, 232, 'C4 equipment item_skill mapping should cover sourced equip entries');
 assert.deepStrictEqual(
     C4EquipmentItemSkills.resolveItem(4682),
     { skillId: 3010, level: 1, name: 'Stormbringer - Focus', kind: 'Weapon' },

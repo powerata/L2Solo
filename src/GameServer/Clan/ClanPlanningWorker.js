@@ -55,7 +55,7 @@ tables.watch('clan_supplies', { reset() {}, remove() {}, put: (_key, row) => Cla
 tables.watch('personal_warehouse', { reset() {}, remove() {}, put: (_key, row) => PersonalWarehouse.prepareRow(row) });
 ClanSupplies.useRowSource(id => tables.rows('clan_supplies').get(id), () => tables.ready('clan_supplies'));
 PersonalWarehouse.useRowSource(id => tables.rows('personal_warehouse').get(id), () => tables.ready('personal_warehouse'));
-const boardIndex = new BoardIndex();
+const boardIndex = new BoardIndex({ exchange: require('../AfkTrade/BoardRules').globalMarket() });
 // The index keeps its own record per row; the mirror keeps only the version.
 tables.watch('board', boardIndex.follower(), { retain: false });
 // The channel sends every table to every worker; this one reads none of the
@@ -136,10 +136,11 @@ const stubs = new Map([
         CraftStations: [{}],
         availableRecipes: () => context.recipes || [],
         stationRecipes: (_station, recipes) => recipes,
-        publishedStationRecipes: () => {
+        stationOffers: () => {
             const recipes = context.recipes || [];
             return { recipes, ids: new Set(recipes.map((recipe) => Number(recipe.recipeId))), stationByRecipeId: new Map() };
-        }
+        },
+        publishedStationRecipes() { return this.stationOffers(); }
     }],
     ['GameServer/World/Generics/NpcShopBuyLists', { allEntries: () => context.shopEntries || [] }]
 ]);

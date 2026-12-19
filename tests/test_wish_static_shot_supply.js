@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const { useRate } = require('./helpers/progressionRate');
 require('./helpers/databaseIsolation');
 const fixture = require('./helpers/isolatedSocialDatabase')('wish-static-shots');
+process.env.BOT_GLOBAL_MARKET = 'false';
 require('../src/Global');
 const Geodata = require('../src/GameServer/Geodata/GeodataEngine');
 fixture.assertConfigured(options.default);

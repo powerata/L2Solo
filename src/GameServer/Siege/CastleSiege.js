@@ -1,4 +1,5 @@
 const Rules = require('./Rules');
+const Alliance = require('../Clan/BotAlliancePolicy');
 const Barriers = require('./Barriers');
 const { position, contains, distance, side } = Rules;
 const doorPackets = require('../Network/DoorPackets');
@@ -181,6 +182,9 @@ class CastleSiege {
         const entries = this.state.registrations;
 
         if (action === 'approve' && owner && entries[targetId] === 'pending') {
+            if (Alliance.opposesAlly(this.state, clanService().findById(targetId), 'defender', clanService())) {
+                return 'The clan cannot defend against an ally.';
+            }
             this.revise(next => { next.registrations[targetId] = 'defender'; });
             return 'Defender approved.';
         }
@@ -192,6 +196,9 @@ class CastleSiege {
         if (action === 'attack' && this.runtime.castleFor(clan.id)) return 'Your clan already owns another castle.';
         if (action === 'defend' && !this.state.owner) return 'There is no player owner to approve defenders.';
         if (action !== 'attack' && action !== 'defend') return 'No registration change.';
+        if (Alliance.opposesAlly(this.state, clan, action === 'attack' ? 'attacker' : 'defender', clanService())) {
+            return 'Your clan cannot fight an ally at this siege.';
+        }
         this.revise(next => { next.registrations[clan.id] = action === 'attack' ? 'attacker' : 'pending'; });
         return action === 'attack' ? 'Registered as an attacker.' : 'Defender request sent to the castle owner.';
     }
@@ -200,7 +207,8 @@ class CastleSiege {
         if (this.state.owner === clan.id || this.state.registrations[clan.id] || this.state.botAttacks?.[clan.id]
             || this.clock() >= this.state.startsAt - this.config.applicationLead || this.runtime.castleFor(clan.id)
             || this.runtime.botAttackFor?.(clan.id)
-            || clan.level < Rules.MIN_CLAN_LEVEL || !memberIds.includes(clan.leaderId)) return false;
+            || clan.level < Rules.MIN_CLAN_LEVEL || !memberIds.includes(clan.leaderId)
+            || Alliance.opposesAlly(this.state, clan, 'attacker', clanService())) return false;
         const camp = this.findBotCamp();
         if (!camp) return false;
         this.revise(next => {

@@ -1,7 +1,8 @@
 'use strict';
 
 const { trait, stageHours, decisionHorizon, resale, liveDeathHours, powerWeight: progressWorth } = require('./EconomicValuation');
-const { SELL } = require('../../AfkTrade/BoardIndex');
+const { BUY, SELL } = require('../../AfkTrade/BoardIndex');
+const BoardRules = require('../../AfkTrade/BoardRules');
 const Sources = require('../../Items/ItemAcquisitionCatalog');
 const Diagnostics = require('./EconomyDiagnostics');
 const Funding = require('./PurchaseFunding');
@@ -149,6 +150,56 @@ function recipeIds(state, deps = {}) {
         : [...(state.stats?.recipes || state.recipes || []), ...(state.stats?.workshop?.entries || [])];
     return [...new Set(book.map(entry => Number(entry?.recipeId ?? entry)))]
         .filter(id => Number.isSafeInteger(id) && id > 0).sort((a, b) => a - b);
+}
+
+// A bid can wait for a seller while the dwarf hunts a different scroll.
+// Only retain one such order and the nearest viable hunt in the graph.
+function libraryGoals(state, ctx, known, sourceIndex, used, sourcePath, board) {
+    const library = need('./CrafterRecipeLibrary');
+    if (!library.isCrafter(state) || !(ctx.hourAdena > 0) || !board) return [];
+    const ownLines = board.ownerLines?.(state.characterId) || [];
+    const warehouseRows = Object.values(need('./PersonalWarehouseIndex').inventory(state));
+    const blocked = library.unavailable(state, { ownLines, warehouseRows, excludeBids: false, timestamp: ctx.timestamp });
+    const bids = new Map(ownLines.filter(row => row.storeType === BUY && row.count > 0)
+        .map(row => [Number(row.selfId), Number(row.price)]));
+    const candidates = [];
+    for (const recipe of library.recipes()) {
+        const id = recipe.recipeItemId;
+        if (known.has(recipe.recipeId) || blocked.has(id) || used.has(`item:${id}`)
+            || !library.canCollect(state, recipe)) continue;
+        let distance = Infinity;
+        for (const entry of sourceIndex?.get(id) || []) {
+            if (entry.spot.raidBoss) continue;
+            distance = Math.min(distance, Math.abs(state.level - (entry.npcLevel || entry.spot.avgLevel)));
+        }
+        candidates.push({ id, distance, bid: bids.get(id) || 0,
+            shot: need('./ShotCraftPolicy').SHOT_RECIPE_ITEM_IDS.has(id), level: recipe.level });
+    }
+    candidates.sort((a, b) => Number(!!b.bid) - Number(!!a.bid) || a.distance - b.distance
+        || Number(b.shot) - Number(a.shot) || b.level - a.level || a.id - b.id);
+    if (!candidates.length) return [];
+    const cash = Funding.spendable(state, 0, { free: true });
+    let order = null;
+    for (const row of candidates) {
+        const { id, bid } = row;
+        if (order && (bid || !Number.isFinite(row.distance))) continue;
+        const reference = Number(need('./MarketCounters').firstPrice(id, ctx.timestamp) || ctx.price(id));
+        if (!(reference > 0 && Number.isFinite(reference))) continue;
+        const ceiling = bid || library.ceiling(reference, cash);
+        // A cheap ask belongs to the town visit. An expensive one does
+        // not block a hunt. The book never competes with a paid bid.
+        const sellers = board.list(id, SELL);
+        if (!bid && sellers.some(line => !line.conditional && line.price <= ceiling)) continue;
+        const hunt = !bid && Number.isFinite(row.distance) && sourcePath(id);
+        if (hunt) {
+            const goal = { id, hunt, price: 0, valueHours: Math.max(ceiling / ctx.hourAdena,
+                hunt.costHours + (hunt.tripHours || 0) + (hunt.tripFees || 0) / ctx.hourAdena) + 1 / 3600 };
+            return order ? [order, goal] : [goal];
+        }
+        if (ceiling > 0 && (bid || !sellers.length))
+            order ||= { id, price: ceiling, valueHours: ceiling / ctx.hourAdena };
+    }
+    return order ? [order] : [];
 }
 function worn(state, slot, inventoryRows = rows(state)) {
     return inventoryRows.find(row => (row.equipped || row.equippedCount > 0)
@@ -366,16 +417,14 @@ function buildProjection(state, ctx, deps) {
         if (!sourceValues.has(spot)) sourceValues.set(spot, ctx.spotValue(spot));
         return sourceValues.get(spot);
     };
-    // Task 2 readers: one combat profile, spoil eligibility, craft labour and
-    // trip map per build, shared by every farm and craft fact; they die at return.
-    let combat = null, spoiler;
-    const profile = () => combat ??= Profile.profileFor(state, timestamp);
+    // Farm and craft facts share spoil eligibility, executor and trips for one build.
+    let spoiler;
     // Whether the bot spoils, read once per build at its first use: every drop fact
     // reads the same answer, whatever order the items are asked in (debt 23).
     const spoilerOf = () => spoiler ??= invoke('GameServer/Bot/Population/ColdKillRewards').spoilerFor(state, { skills: Profile.skillsFor(state) }) || false;
     const Occupation = invoke('GameServer/Bot/Population/ColdOccupationSources');
     let labour = null;
-    const craftLabour = () => labour ??= Occupation.craftLabour(state, timestamp, profile);
+    const craftLabour = () => labour ??= Occupation.craftLabour(state);
     const sourceTrips = new Map(), farmFacts = new Map();
     // The bot's ground verdict per spot, kept with its held build while no
     // source section moved (deps.sourceGround, EconomyContext's).
@@ -490,7 +539,7 @@ function buildProjection(state, ctx, deps) {
     };
     // The craft path reads CraftProfitPolicy.craftFacts, as the producer
     // does: gross inputs only (the network's stock reader subtracts held and
-    // incoming units once), native commands and labour hours. Held inputs are
+    // incoming units once) and native command limits. Held inputs are
     // valued by the network at their exit value, never here.
     const craftPath = (recipe, id, depth = 0, ownOnly = false) => {
         const dual = recipe?.kind === 'dual_sword_combine';
@@ -504,7 +553,7 @@ function buildProjection(state, ctx, deps) {
         let workshop = !ownOnly && recipe && deps.workshops ? knownWorkshop(recipe, state, ctx, deps) : null;
         const ownAllowed = Sources.allowsRecipe(recipe);
         if (workshop && ownAllowed && own?.status === 'ready' && knownRecipes.has(Number(recipe.recipeId))
-            && own.labourHours * Number(ctx.hourAdena || ctx.hunt?.perHour || 0) <= workshop.cost) workshop = null;
+            && workshop.cost >= 0) workshop = null;
         if (!ownAllowed && !(workshop?.publicStation && Sources.allowsRecipe(recipe, { station: true }))) return null;
         if (recipe && (ownCapable || workshop) && nodes.length + recipe.materials.length >= NODE_CAP) nodeCapped = true;
         if (recipe && (ownCapable || workshop) && nodes.length + recipe.materials.length < NODE_CAP) {
@@ -530,7 +579,7 @@ function buildProjection(state, ctx, deps) {
             // A physical attempt consumes one whole command, including failure.
             // Its chance reduces the finite root benefit once per command;
             // inputs are not divided by expected yield.
-            const cycleHours = workshop ? 1 / 3600 : dual ? Number(recipe.costHours || 1 / 3600) : facts.labourHours;
+            const cycleHours = dual ? Number(recipe.costHours || 1 / 3600) : 1 / 3600;
             if (!(cycleHours > 0)) return null;
             const grossRequirements = [];
             for (const [selfId, amount] of facts.gross) {
@@ -631,6 +680,17 @@ function buildProjection(state, ctx, deps) {
                 activity: 'improving', itemId: Number(id), costHours: 1 / 3600,
                 town: 'Giran', quoted: true, tripHours: trip.hours, tripFees: trip.fees,
                 improvement: { kind: 'luxury_exchange', ...exchange, ...(scrapExchange ? { forCrystals: true } : {}) }, grossRequirements: requirements });
+        }
+        // A blacksmith combines two shop swords and the bot breaks the new
+        // pair in one visit. Quote the full purchase, even for one crystal.
+        // No input is taken from the bag or reserved on the way to Giran.
+        if (Number(id) === 1459) {
+            const trip = ctx.trip?.details?.('Giran');
+            const dual = trip?.known && need('./DualCrystalSupply').best(state, deps.npcOffersFor);
+            if (dual) paths.push({ kind: 'crystallize', activity: 'improving', itemId: dual.crystalId,
+                productCount: dual.net, batchLimit: need('./BotCrystallization').BATCH_LIMIT,
+                price: dual.price, costHours: 1 / 3600, quoted: true, town: dual.town,
+                tripHours: trip.hours, tripFees: trip.fees, improvement: dual });
         }
         if ((luxury || crystalSupply || clanSupply) && Number(id) === 1458 || crystalSupply && Number(id) === 1459) {
             ctx.nodeInputs?.wholeBag();
@@ -768,9 +828,8 @@ function buildProjection(state, ctx, deps) {
             const demand = material ? publicBids.slice(0, 5)
                 .reduce((max, offer) => usableExit(offer, ownSales)
                     ? Math.max(max, Number(offer.count || 0)) : max, 0) : 0;
-            const capacity = Math.max(1, Math.floor(Number(state.vitals?.mp || 0) / Math.max(1, Number(recipe.mpCost || 0))));
             const lots = productionBatches(recipe) || (demand > oldUnits
-                ? Math.min(need('./WealthCraftPolicy').MAX_BATCHES, capacity, Math.ceil((demand - oldUnits) / count)) : 1);
+                ? Math.min(need('./WealthCraftPolicy').MAX_BATCHES, Math.ceil((demand - oldUnits) / count)) : 1);
             admitted.push({ recipe, count, id, ownSales, oldUnits, material, shot, earningPreference, known: knownRecipes.has(Number(recipe.recipeId)),
                 ceiling: positive(count * lots * Math.max(best, positive(ctx.buyback(id))) * Number(recipe.successRate ?? 100) / 100) });
         }
@@ -798,22 +857,23 @@ function buildProjection(state, ctx, deps) {
             // material unit systematically lost to a 476-shot recipe even
             // when the board needed hundreds of intermediates.
             const demand = Math.max(0, Number(source.count || 0) - oldUnits);
-            const capacity = Math.max(1, Math.floor(Number(state.vitals?.mp || 0) / Math.max(1, Number(recipe.mpCost || 0))));
             const batches = preparedBatches || (material && demand > 0
-                ? Math.min(need('./WealthCraftPolicy').MAX_BATCHES, capacity, Math.ceil(demand / count)) : 1);
+                ? Math.min(need('./WealthCraftPolicy').MAX_BATCHES, Math.ceil(demand / count)) : 1);
             const units = count * batches;
             const offer = source.forQuantity ? source.forQuantity(batches) : source;
             if (!offer) continue;
             if (!usableExit(offer, ownSales)) continue;
-            const trip = ctx.trip?.details?.(offer.town);
+            const town = need('./ProductionSalePolicy').deliveryTown(state, offer);
+            const trip = ctx.trip?.details?.(town);
             if (!trip?.known || ![trip.hours, trip.fees].every(value => Number.isFinite(value) && value >= 0)) continue;
             const sale = offer.type === 'listing' ? (() => {
                 const input = { applicableUnits: offer.applicableUnits, willingUnits: offer.willingUnits,
                     cheaperUnits: offer.cheaperUnits, price: offer.price, residualUnitValue: offer.residualUnitValue };
                 const before = Price.saleOutcome({ ...input, units: oldUnits });
                 const after = Price.saleOutcome({ ...input, units: oldUnits + units });
+                const receipts = after.receipts - before.receipts;
                 return { status: before.known && after.known ? 'ready' : 'unknown', exit: offer,
-                    before, after, gross: after.receipts - before.receipts };
+                    before, after, gross: receipts - BoardRules.fee(receipts) };
             })() : Price.bidSale(state, offer, { board: ctx.board, persona: ctx.persona, timestamp, asks,
                 oldUnits, units, residualUnitValue: ctx.buyback(id) });
             if (sale.status !== 'ready' || sale.exit.trial && !(sale.after.sold > sale.before.sold)) continue;
@@ -827,7 +887,7 @@ function buildProjection(state, ctx, deps) {
             // the bounded DAG can expose a cheaper farm/component craft.
             const previous = production.get(id);
             if (!previous || proxy > previous.proxy || proxy === previous.proxy && recipe.recipeId < previous.recipe.recipeId)
-                production.set(id, { recipe, batches, gross, proxy, shot, earningPreference, inputPrice: inputPrice + learningPrice, town: offer.town, trip });
+                production.set(id, { recipe, batches, gross, proxy, shot, earningPreference, inputPrice: inputPrice + learningPrice, town, trip });
         }
         }
     }
@@ -852,17 +912,22 @@ function buildProjection(state, ctx, deps) {
             paths: [{ ...path, trial: true, repeatable: false, quoted: true,
                 town: row.town, tripHours: row.trip.hours, tripFees: row.trip.fees }] });
     }
-    // Supply finite public demand: spoilers can gather their usual goods;
-    // shot scrolls with drop-only sources can also be collected by a hunter.
+    // Hunters can supply the exchange with dropped materials and recipe
+    // scrolls. A spoil source still requires the actual skill. Keep the
+    // existing bounds on source searches and quantities per funded buyer.
     if (sourceIndex && ctx.board?.itemIds && Progression.personal(state)) {
         const spoils = spoilerOf();
         if (ctx.hourAdena > 0) {
             const demand = [];
+            const exchange = BoardRules.globalMarket();
             for (const id of ctx.board.itemIds(3)) {
-                const shotScroll = need('./ShotCraftPolicy').SHOT_RECIPE_ITEM_IDS.has(Number(id));
-                const spoilOnly = !!spoils && sourceIndex.get(Number(id))?.some(entry => entry.kind === 'spoil');
-                if (!sourceIndex.get(Number(id))?.some(entry => spoils && entry.kind === 'spoil'
-                    || shotScroll && entry.kind === 'drop')) continue;
+                const entries = sourceIndex.get(Number(id));
+                if (!entries?.length) continue;
+                const kind = exchange && need('../../Item/ItemTemplateIndex').find(DataCache.items, Number(id))?.template?.kind;
+                const gather = need('./ShotCraftPolicy').SHOT_RECIPE_ITEM_IDS.has(Number(id))
+                    || exchange && (kind?.startsWith('Other.Material') || Recipes.resolve?.(Number(id))?.type === 'dwarven');
+                const spoilOnly = !!spoils && entries.some(entry => entry.kind === 'spoil');
+                if (!entries.some(entry => spoils && entry.kind === 'spoil' || gather && entry.kind === 'drop')) continue;
                 if (present(id) || nodeKeys.has(`resale:${id}`)) continue;
                 const offer = ctx.board.first(id, 3, { excludeOwner: state.characterId, enchant: 0 });
                 if (!offer || !(offer.price > ctx.buyback(id))) continue;
@@ -870,36 +935,54 @@ function buildProjection(state, ctx, deps) {
                 // detailed source searches before an attainable scroll is read.
                 // This is the same per-level solo gate as sourceFacts; route,
                 // pull safety, yields and profit still pass its full search.
-                if (!sourceIndex.get(Number(id)).some(entry => {
-                    if (entry.kind === 'spoil' ? !spoiler : spoilOnly || !shotScroll || entry.kind !== 'drop') return false;
+                if (!entries.some(entry => {
+                    if (entry.kind === 'spoil' ? !spoils : spoilOnly || !gather || entry.kind !== 'drop') return false;
                     return Planner.soloSafeForSource(state, { npcLevel: Number(entry.npcLevel || entry.spot?.avgLevel || 1),
                         sourceKind: entry.kind, raidBoss: entry.spot?.raidBoss === true });
                 })) continue;
                 const units = Math.max(1, Math.min(50, Math.floor(offer.count)));
-                demand.push({ id, offer, units, shotScroll, spoilOnly, ceiling: units * (offer.price - ctx.buyback(id)) });
+                demand.push({ id, offer, units, gather, spoilOnly, ceiling: units * (offer.price - ctx.buyback(id)) });
                 demand.sort((a, b) => b.ceiling - a.ceiling || a.id - b.id);
                 if (demand.length > 8) demand.pop();
             }
             let admitted = 0;
-            for (const { id, offer, units, shotScroll, spoilOnly } of demand) {
+            for (const { id, offer, units, gather, spoilOnly } of demand) {
                 if (admitted >= 3) break;
-                const trip = ctx.trip?.details?.(offer.town);
+                const town = need('./ProductionSalePolicy').deliveryTown(state, offer);
+                const trip = ctx.trip?.details?.(town);
                 if (!trip?.known) continue;
                 const sale = need('./PriceDecision').bidSale(state, offer, { board: ctx.board, persona: ctx.persona,
                     timestamp, asks: ctx.board.list(id, SELL), units, oldUnits: 0, residualUnitValue: ctx.buyback(id) });
                 if (sale.status !== 'ready' || !(sale.gross > 0)) continue;
                 const source = sourcePath(id, spoilOnly);
-                if (!source || source.kind !== 'spoil' && !(shotScroll && source.kind === 'drop')) continue;
+                if (!source || source.kind !== 'spoil' && !(gather && source.kind === 'drop')) continue;
                 const key = `${source.kind}:${id}`;
                 if (!add({ key, object: Number(id), price: 0, paths: [source] })) continue;
                 root({ key: `resale:${id}`, need: 'power', object: { itemId: Number(id), amount: units, kind: 'resale' },
                     progressionFunding: progression.required,
                     valueHours: Math.max(0, sale.gross - units * ctx.buyback(id)) / ctx.hourAdena,
                     paths: [{ kind: source.kind === 'spoil' ? 'spoil_sale' : 'drop_sale', trial: true, repeatable: false, quoted: true,
-                        town: offer.town, tripHours: trip.hours, tripFees: trip.fees,
+                        town, tripHours: trip.hours, tripFees: trip.fees,
                         requirements: [{ key, amount: units }] }] });
                 admitted++;
             }
+        }
+    }
+    // Collecting a book does not require a profitable resale or an order
+    // for the output. The native item node still checks trips, level band,
+    // spoil eligibility, incoming stock and the buyer's actual funding.
+    if (nodes.length + 2 <= NODE_CAP) {
+        for (const goal of libraryGoals(state, ctx, knownRecipes, sourceIndex, nodeKeys, sourcePath, offerBoard)) {
+            if (nodes.length + (goal.hunt ? 1 : 2) > NODE_CAP) break;
+            const key = `item:${goal.id}`;
+            // Hunting is a separate leaf. An accepted bid for the scroll
+            // remains a request, never a competing trip to another seller.
+            if (!goal.hunt) add({ key, object: goal.id, price: goal.price,
+                paths: [{ kind: 'buy', activity: 'shopping', itemId: goal.id, amount: 1,
+                    price: goal.price, availableUnits: 0, executable: false }] });
+            root({ key: `book:${goal.id}`, need: 'power', primaryEarning: 1, progressionFunding: !!goal.hunt,
+                object: { itemId: goal.id, kind: 'book', amount: 1 }, price: goal.price,
+                valueHours: goal.valueHours, paths: goal.hunt ? [goal.hunt] : [{ requirements: [{ key, amount: 1 }] }] });
         }
     }
     // Paid enchant and henna are objects of the same power queue.
@@ -1540,7 +1623,7 @@ function personalCraftPlan(state, context, { allowStock = false, wishKey = null 
         if (plan.kind === 'luxury_exchange' && Number(plan.improvement?.itemId) === targetId)
             exchange = plan.improvement;
         if (plan.kind === 'luxury_exchange' && plan.improvement?.forCrystals) crystalExchange = plan.improvement;
-        if (plan.kind === 'crystallize') {
+        if (plan.kind === 'crystallize' && plan.improvement?.kind !== 'dual_crystals') {
             const command = plan.execution || plan;
             for (const input of command.improvement.items
                 || [{ selfId: command.improvement.sourceSelfId, amount: Number(command.batches || 1) }])
@@ -1605,7 +1688,7 @@ function liquidationCandidates(state, ctx) {
         keptAmounts: { ...invoke('GameServer/Inventory/ShotStock').keptAmounts(state, ctx),
             ...invoke('GameServer/Bot/AI/HealingPotionStock').keptAmounts(state, { targetAmount: ctx.stock('potions').target }),
             ...invoke('GameServer/Bot/Travel/ScrollStock').keptAmounts(state) }
-    }).filter(row => row.npcComparable && !Disposition.isGradeCrystal(row));
+    }).filter(row => row.npcComparable && !Disposition.isMarketOnly(row));
     if (!Array.isArray(state.stats?.marketSellSeen?.items)) return rows;
     const open = Disposition.openSaleKinds(state, rows.map(row => row.selfId));
     return rows.filter(row => open.has(Number(row.selfId)));

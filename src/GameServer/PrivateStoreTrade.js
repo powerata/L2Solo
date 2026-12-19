@@ -1,4 +1,5 @@
 'use strict';
+const ClanGear = require('./Items/ClanGear');
 
 const World = invoke('GameServer/World/World');
 const Database = invoke('Database');
@@ -56,7 +57,7 @@ async function sell(seller, buyerSession, store, selfId, quantity, options = {})
             || Number(store.storeType) !== 3 || store.kind !== 'player' || !store.items.includes(line)
             || Number(line.price) !== price || options.expectedUnitPrice != null && Number(options.expectedUnitPrice) !== price
             || Number(line.count) < amount || !available || Number(available.fetchAmount()) < amount
-            || Number(source.fetchSelfId()) !== Number(selfId) || source.fetchEquipped() || source.fetchPetLocked?.()
+            || Number(source.fetchSelfId()) !== Number(selfId) || source.fetchEquipped() || ClanGear.locked(source)
             || Number(source.fetchEnchantLevel?.() || 0) !== Number(line.enchant || 0)) throw Error('private_store_changed');
     };
     validate();
@@ -105,7 +106,7 @@ async function buy(buyer, sellerSession, store, selfId, quantity, options = {}) 
         }
         const item = seller.backpack.fetchItemRaw(objectId);
         if (!item || Number(item.fetchSelfId()) !== Number(selfId) || item.fetchEquipped()
-            || item.fetchPetLocked?.() || Number(item.fetchAmount()) < amount) throw Error('private_store_stock_changed');
+            || ClanGear.locked(item) || Number(item.fetchAmount()) < amount) throw Error('private_store_stock_changed');
     };
     validate();
     const botBuyer = !buyerSession.playerAutopilot && (buyerSession.botSession === true || String(buyerSession.accountId || '').startsWith('bot_'));

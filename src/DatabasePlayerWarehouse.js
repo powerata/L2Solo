@@ -62,7 +62,7 @@ function create({ one, all, write, inTransaction, withCharacterFlush }) {
                 for (const item of lines) {
                     if (mode === 'deposit') {
                         const source = one('SELECT * FROM items WHERE id = ? AND characterId = ?', [item.id, characterId]);
-                        if (!source || source.equipped || Number(source.selfId) !== item.selfId
+                        if (!source || source.clanOwnerId || source.equipped || Number(source.selfId) !== item.selfId
                             || Number(source.amount) < item.amount) throw Error('inventory item changed');
                         const target = item.stackable && !source.petData ? one(`SELECT id, amount FROM account_warehouse_items
                             WHERE accountName = ? AND selfId = ? AND enchant = ? AND petData IS NULL ORDER BY id LIMIT 1`,

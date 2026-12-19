@@ -18,6 +18,22 @@ const KINDS = ['shop', 'sell_ad', 'buy_ad', 'order'];
 // 3 sell / 4 buy, +1 for a dwarf, + its Expand Trade level).
 const BOT_RECORDS = { sell_ad: 5, buy_ad: 5, order: 1 };
 
+// Read the same settings on the game thread and planning workers. A trade
+// meeting never passes through the exchange settlement code.
+function globalMarket() {
+    return require('../Bot/Population/PopulationConfig').globalMarket === true;
+}
+
+function feePercent() {
+    return globalMarket() ? require('../Bot/Population/PopulationConfig').marketFeePercent : 0;
+}
+
+// Round down once per fill, without multiplying a potentially large total by 100.
+function fee(total) {
+    const rate = feePercent();
+    return Math.floor(total / 100) * rate + Math.floor((total % 100) * rate / 100);
+}
+
 // The lines a bot's shop of storeType holds (its state: race and skills).
 function shopLines(state, storeType) {
     return Limits.forState(state, storeType);
@@ -48,4 +64,5 @@ function isBotAccount(account) {
     return String(account || '').startsWith('bot_');
 }
 
-module.exports = { SELL, BUY, KINDS, BOT_RECORDS, shopLines, sellSlots, buyWants, isKind, storeTypeFor, isBotAccount };
+module.exports = { SELL, BUY, KINDS, BOT_RECORDS, shopLines, sellSlots, buyWants, isKind, storeTypeFor, isBotAccount,
+    globalMarket, feePercent, fee };

@@ -15,8 +15,9 @@ function record(session, targetId, killed, at, enemies = [], attacker = null) {
     const encounter = session.pvpEncounter;
     const attach = (event, episode) => {
         const fact = require('./PvpResponsibility').assess(attacker, session.actor, at);
+        const order = fact.why === 'territory' && (attacker?.session?.pvpRevenge?.territory || attacker?.session?.pvpEncounter?.territory);
         return attacker ? require('../Clan/ClanSocialEvidence').attach(event, session.actor, attacker,
-            fact.episode || episode, fact.responsibility) : event;
+            fact.episode || episode, fact.responsibility, false, order) : event;
     };
     if (encounter && encounter.sides.some(s => s.memberIds.includes(targetId))
         && encounter.sides.some(s => s.memberIds.includes(sourceId) && !s.memberIds.includes(targetId))) {

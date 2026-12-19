@@ -83,6 +83,75 @@ function wipeMeetings(db, ids, all) {
     db.prepare(`DELETE FROM board_trade_participants WHERE characterId IN (${placeholders})`).run(...ids);
 }
 
+// A surviving bot can have pending loot not yet reflected in items. Refresh
+// only affected templates, retaining their unmaterialized personal surplus.
+function forgetLoans(db, id, removed, at) {
+    const life = db.prepare('SELECT inventorySummary, statsJson FROM bot_life_state WHERE characterId=?').get(id);
+    if (!life) return;
+    const bag = JSON.parse(life.inventorySummary || '{}') || {}, stats = JSON.parse(life.statsJson || '{}') || {};
+    const physical = db.prepare(`SELECT id, amount, enchant, equipped, slot, clanOwnerId FROM items
+        WHERE characterId=? AND selfId=? AND amount>0 ORDER BY id`);
+    for (const [selfId, count] of removed) {
+        const old = bag[selfId] || { t: 1, selfId };
+        const instances = physical.all(id, selfId).map(({ clanOwnerId, ...row }) =>
+            ({ ...row, equipped: !!row.equipped, ...(clanOwnerId ? { clanOwnerId } : {}) }));
+        const extra = Math.max(0, Number(old.amount || 0) - count - instances.length);
+        instances.push(...(old.instances || []).filter(copy => !copy.id && !copy.clanOwnerId).slice(0, extra));
+        if (!instances.length) { delete bag[selfId]; continue; }
+        const slots = instances.filter(copy => copy.equipped).map(copy => copy.slot);
+        const enchants = new Set(instances.map(copy => copy.enchant));
+        delete old.clanOwnerId;
+        delete old.clanLoanSlot;
+        Object.assign(old, { instances, amount: instances.length, stackable: false, equipped: !!slots.length,
+            equippedCount: slots.length, equippedSlots: slots, slot: slots[0] || 0,
+            enchant: enchants.size === 1 ? instances[0].enchant : null });
+        bag[selfId] = old;
+    }
+    if (Array.isArray(stats.equipment)) stats.equipment = stats.equipment.filter(item =>
+        !removed.has(Number(item.selfId)) || bag[item.selfId]?.equippedSlots.includes(Number(item.slot)));
+    db.prepare(`UPDATE bot_life_state SET inventorySummary=?, statsJson=?, simulationRevision=simulationRevision+1,
+        updatedAt=? WHERE characterId=?`).run(JSON.stringify(bag), JSON.stringify(stats), at, id);
+}
+
+function wipeClanGear(db, ids, clanIds, all) {
+    if (!hasTable(db, 'clan_gear_offers')) return; // pre-loan worlds
+    // The guard rejects even a cascading DELETE. Release ownership only
+    // inside the same transaction that removes the item or its borrower.
+    if (all) { db.exec('UPDATE items SET clanOwnerId=0 WHERE clanOwnerId>0'); return; }
+    if (!ids.length) return;
+    const placeholders = ids.map(() => '?').join(', ');
+    const leaving = new Set(ids), disbanded = new Set(clanIds), at = Date.now();
+    db.prepare(`UPDATE clan_warehouse_items SET reservedAmount=reservedAmount-1, updatedAt=?
+        WHERE reservedAmount>0 AND id IN (SELECT warehouseId FROM clan_gear_offers
+            WHERE expiresAt>0 AND characterId IN (${placeholders}))`).run(at, ...ids);
+    // A commission's recipient can leave without its courier.
+    const cancelled = new Set(db.prepare(`DELETE FROM clan_gear_commissions
+        WHERE recipientId IN (${placeholders}) RETURNING receivedId`).all(...ids).map(row => row.receivedId));
+    const affected = new Map(), returned = new Set();
+    const deposit = db.prepare(`INSERT INTO clan_warehouse_items
+        (clanId,selfId,name,amount,enchant,petData,createdAt,updatedAt) VALUES (?,?,?,?,?,?,?,?)`);
+    const unlock = db.prepare('UPDATE items SET clanOwnerId=0 WHERE id=?');
+    const remove = db.prepare('DELETE FROM items WHERE id=?');
+    for (const item of db.prepare('SELECT * FROM items WHERE clanOwnerId>0').all()) {
+        const { id, characterId, selfId, clanOwnerId } = item;
+        if (!leaving.has(characterId) && !disbanded.has(clanOwnerId) && !cancelled.has(id)) continue;
+        if (!disbanded.has(clanOwnerId)) {
+            deposit.run(clanOwnerId, selfId, item.name, item.amount, item.enchant, item.petData, at, at);
+            returned.add(clanOwnerId);
+        }
+        unlock.run(id);
+        remove.run(id);
+        if (leaving.has(characterId)) continue;
+        if (!affected.has(characterId)) affected.set(characterId, new Map());
+        const removed = affected.get(characterId);
+        removed.set(selfId, (removed.get(selfId) || 0) + 1);
+    }
+    for (const [id, removed] of affected) forgetLoans(db, id, removed, at);
+    for (const clanId of returned) db.prepare(`UPDATE clan_simulation_clans SET updatedAt=?,
+        stateJson=json_set(stateJson,'$.warehouseRevision',COALESCE(json_extract(stateJson,'$.warehouseRevision'),0)+1,
+            '$.updatedAt',?) WHERE clanId=?`).run(at, at, clanId);
+}
+
 function wipeWithConnection(db, scope, onWiped = null) {
     const normalizedScope = validateScope(scope);
     const target = targetClause(normalizedScope);
@@ -91,8 +160,11 @@ function wipeWithConnection(db, scope, onWiped = null) {
     try {
         preview = previewWithConnection(db, normalizedScope);
         const ids = db.prepare(`SELECT id FROM characters WHERE ${target.sql}`).all(...target.params).map((row) => Number(row.id)).filter(Boolean);
-        let clanIds = [];
+        const placeholders = ids.map(() => '?').join(', ');
+        const clanIds = ids.length && normalizedScope !== 'all'
+            ? db.prepare(`SELECT id FROM clans WHERE leaderId IN (${placeholders})`).all(...ids).map(row => Number(row.id)) : [];
         wipeMeetings(db, ids, normalizedScope === 'all');
+        wipeClanGear(db, ids, clanIds, normalizedScope === 'all');
         if (normalizedScope === 'all') {
             // Character-owned rows use ON DELETE CASCADE, including migrated
             // interaction memory. Independent world projections need cleanup.
@@ -107,9 +179,6 @@ function wipeWithConnection(db, scope, onWiped = null) {
                     OR key IN ('boardDealCountsReady','boardCounterCountsReady')`);
         }
         if (ids.length) {
-            const placeholders = ids.map(() => '?').join(', ');
-            clanIds = db.prepare(`SELECT id FROM clans WHERE leaderId IN (${placeholders})`).all(...ids)
-                .map((row) => Number(row.id)).filter(Boolean);
             if (clanIds.length) {
                 const clanPlaceholders = clanIds.map(() => '?').join(', ');
                 db.prepare(`UPDATE characters SET clanId = 0, clanPrivileges = 0 WHERE clanId IN (${clanPlaceholders})`).run(...clanIds);

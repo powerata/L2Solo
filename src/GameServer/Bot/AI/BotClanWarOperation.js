@@ -6,7 +6,8 @@ function tick(session, bot, party, now = Date.now()) {
     if (session.pvpDefense || session.pvpRevenge || session.pvpEncounter) return false;
     if (bot.state?.fetchCasts?.() || !invoke('GameServer/Effects/EffectRestrictions').canUseBasicAction(bot)) return true;
     const returning = op.status === 'returning' || now >= op.expiresAt || Number(bot.fetchClanId?.()) !== op.clanId
-        || !invoke('GameServer/Clan/ClanWarRuntime').view.between(op.clanId, op.enemyClanId).mutual;
+        || !require('../../Clan/ClanWarPolicy').guard(op)
+            && !invoke('GameServer/Clan/ClanWarRuntime').view.between(op.clanId, op.enemyClanId).mutual;
     const spotId = returning ? op.homeSpotId : op.targetSpotId;
     const template = invoke('GameServer/Bot/AI/SpotService').findById(spotId) || invoke('GameServer/Bot/Population/SpotProfiles').findById(spotId);
     const point = returning ? Home.point(op, template) : op.targetLoc;

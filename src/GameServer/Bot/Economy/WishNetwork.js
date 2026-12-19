@@ -414,6 +414,13 @@ function createSolver({ nodes, hourAdena = 0, riskWeight = 1, stockFor = null, w
                 const local = allocation && !leaf ? { rootKey: allocation.rootKey, used: new Map(allocation.used) } : null;
                 let price = nonnegative(path.price) * units, effort = effortPerUnit * units,
                     available = true, height = 0, awaitingIncoming = !command && incomingHeld > 0;
+                // A finite craft consumes only its share of a fresh crystal
+                // batch. Keep the whole pair in the cash requirement, and
+                // never book a sale of the balance left in the inventory.
+                if (planning && path.improvement?.kind === 'dual_crystals' && Number.isFinite(adenaToHours)) {
+                    const used = Math.min(amount, units * path.productCount);
+                    effort -= Math.max(0, price - used * path.improvement.unitPrice) * adenaToHours;
+                }
                 if (allocation && !command && ownValue > 0) effort += ownValue * adenaToHours;
                 let executable = path.executable !== false;
                 // Own step now: a seller, NPC, recipe, workshop capacity, farm.

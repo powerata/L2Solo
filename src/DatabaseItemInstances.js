@@ -21,7 +21,7 @@ function create({ all, write, inTransaction, bagRevisionSet, now }) {
                 if (!hasInstances) {
                     // The count also includes untouched single copies. Bind all
                     // physical identities before completing pending +0 loot.
-                    const copies = all(`SELECT id, enchant, equipped, slot FROM items
+                    const copies = all(`SELECT id, enchant, equipped, slot, clanOwnerId FROM items
                         WHERE characterId = ? AND selfId = ? ORDER BY id`, [characterId, Number(item.selfId)]);
                     const worn = copies.filter(copy => copy.equipped && Number(copy.slot) > 0).map(copy => Number(copy.slot));
                     const equippedSlots = Array.isArray(item.equippedSlots) ? item.equippedSlots
@@ -29,6 +29,7 @@ function create({ all, write, inTransaction, bagRevisionSet, now }) {
                             : worn.length ? worn : item.equipped && Number(item.slot) > 0 ? [Number(item.slot)] : [];
                     source = { ...item, equippedSlots, instances: copies.map(copy => ({
                         id: Number(copy.id), amount: 1, enchant: Number(copy.enchant || 0),
+                        ...(copy.clanOwnerId ? { clanOwnerId: copy.clanOwnerId } : {}),
                         equipped: !!copy.equipped, slot: Number(copy.slot || 0)
                     })) };
                 }

@@ -124,10 +124,9 @@ const Demand = require('../src/GameServer/Bot/Economy/ShotTradeDemand');
         assert.equal(native.exit.type, 'listing');
         assert.equal(native.exit.repeatable, false, 'observed demand is a forecast, never perpetual funding');
         if (recipeId === 20) {
-            // Replacement prices now fund a larger personal stock. Give this
-            // fixture enough MP to refill it and still serve public customers.
+            // The smith must cover personal stock and the public lot from real materials.
             const held = 500;
-            const producer = { ...state, level: 52, vitals: { ...state.vitals, mp: 3000, maxMp: 3000 }, inventory: {
+            const producer = { ...state, level: 52, vitals: { ...state.vitals, mp: 0 }, inventory: {
                 ...Object.fromEntries(recipe.materials.map(row => [row.selfId,
                     { selfId: row.selfId, amount: row.amount * 64, stackable: true }])),
                 [recipe.productId]: { selfId: recipe.productId, amount: held, stackable: true },

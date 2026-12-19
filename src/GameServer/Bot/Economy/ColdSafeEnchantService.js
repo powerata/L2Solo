@@ -4,6 +4,7 @@ const LifeState = invoke('GameServer/Bot/Population/BotLifeState');
 const DataCache = invoke('GameServer/DataCache');
 const EnchantRules = invoke('GameServer/Items/C4EnchantRules');
 const GearGrade = invoke('GameServer/Bot/AI/GearGradeRule');
+const { globalMarket } = require('../../AfkTrade/BoardRules');
 
 const MAX_OPERATIONS = 64;
 
@@ -62,7 +63,7 @@ function targetNeeds(state = {}, options = {}) {
             ? item.equippedSlots
             : [item.slot];
         const instances = Array.isArray(item.instances)
-            ? item.instances.filter((instance) => instance?.equipped)
+            ? item.instances.filter((instance) => instance?.equipped && !instance.clanOwnerId)
             : equippedSlots.slice(0, Math.max(1, Number(item.equippedCount || 1))).map((slot) => ({
                 enchant: Number(item.enchant || 0),
                 slot: Number(slot || item.slot || 0)
@@ -94,11 +95,16 @@ function inventoryScrolls(state = {}) {
 // Enchant Weapon of its worn C, B or A weapon's grade, for the tries to the safe
 // level its held scrolls do not cover, paid from at most `money`: what keeps its
 // money after the scrolls above ENCHANT_WALLET_WEAPONS times the weapon's price.
-// weaponPrice(selfId): the weapon's cheapest fixed price (0: not sold, no
-// purchase). No store sells the scroll (C4: drop, spoil and raid bosses only):
-// the purchase reads the board's asks. Our rule (the model's weaponEnchant).
+// The global market uses past trades or an initial estimate. Legacy worlds
+// use weaponPrice(selfId), the weapon's cheapest fixed price. The purchase
+// reads the board's asks in both cases.
 const ENCHANT_WALLET_WEAPONS = 3;
 const NORMAL_WEAPON_SCROLL = Object.freeze({ C: 951, B: 947, A: 729 });
+function marketValue(selfId) {
+    const prices = require('./MarketCounters');
+    const { logMedian } = prices.itemPriceEvidence(selfId);
+    return Number.isFinite(logMedian) ? Math.round(Math.exp(logMedian)) : Number(prices.firstPrice(selfId)) || 0;
+}
 function scrollPurchase(state = {}, weaponPrice = () => 0) {
     const needs = targetNeeds(state), held = inventoryScrolls(state);
     for (const grade of BOUGHT_WEAPON_GRADES) {
@@ -106,10 +112,17 @@ function scrollPurchase(state = {}, weaponPrice = () => 0) {
         if (!missing) continue;
         const weapon = Object.values(state.inventory || {}).find((item) => item?.equipped
             && itemRank(item).toUpperCase() === grade && itemKind(item).startsWith('Weapon.'));
-        const floor = ENCHANT_WALLET_WEAPONS * Number(weaponPrice(Number(weapon?.selfId)) || 0);
+        const id = Number(weapon?.selfId);
+        // Upper grades have no reserve shop on the exchange. Keep the same
+        // wallet protection using observed deals, then the item's starting price.
+        const exchange = globalMarket();
+        const floor = ENCHANT_WALLET_WEAPONS * (exchange ? marketValue(id) : Number(weaponPrice(id) || 0));
         const money = Math.floor(Number(state.adena || 0) - floor - 1);
-        return floor > 0 && money > 0 ? { selfId: NORMAL_WEAPON_SCROLL[grade], amount: missing, money,
-            weaponSelfId: Number(weapon.selfId) } : null;
+        if (!(floor > 0 && money > 0)) return null;
+        const selfId = NORMAL_WEAPON_SCROLL[grade];
+        const maxPrice = exchange ? marketValue(selfId) : null;
+        if (exchange && !(maxPrice > 0)) return null;
+        return { selfId, amount: missing, money, weaponSelfId: id, ...(maxPrice ? { maxPrice } : {}) };
     }
     return null;
 }
@@ -191,7 +204,7 @@ function plan(rows = [], options = {}) {
         amount: Math.max(0, Number(row.amount || 0)),
         rule: EnchantRules.resolveScroll(row.selfId)
     })).filter((row) => scrollEnchants(row.rule) && row.amount > 0);
-    const targets = rows.filter((row) => Number(row.equipped) === 1 && Number(row.amount) === 1)
+    const targets = rows.filter((row) => !row.clanOwnerId && Number(row.equipped) === 1 && Number(row.amount) === 1)
         .map((row) => ({ row: { ...row }, item: adapterFor(row) }))
         .filter(({ item }) => enchantable(item.rank.toUpperCase(), item.kind));
     const operations = [];
@@ -281,6 +294,7 @@ function consumedInventory(state = {}, operations = []) {
 const RESTOCK_HELD = 3;
 const RESTOCK_WALLET_COSTS = 2;
 function scrollRestock(state = {}, sold = () => false, price = () => 0) {
+    if (globalMarket()) return [];
     const adena = Math.max(0, Number(state.adena || 0));
     return Object.entries(NORMAL_WEAPON_SCROLL).flatMap(([grade, selfId]) => {
         const unit = Number(price(selfId) || 0);

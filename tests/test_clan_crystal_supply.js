@@ -1,6 +1,7 @@
 'use strict';
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+process.env.BOT_GLOBAL_MARKET = 'true';
 require('./helpers/databaseIsolation');
 const isolated = require('./helpers/isolatedSocialDatabase')('clan-crystal-supply');
 require('../src/Global');
@@ -106,6 +107,15 @@ async function run() {
             [targetId]: { selfId: targetId, amount: 1, equipped: false } } }),
             'a delivered target cannot start another crystal trip while native equipment selection retains its current set');
         const operations = [];
+        if (targetId === 2406) {
+            const board = new BoardIndex();
+            board.put({ id: 910880, ownerId: 910881, storeType: 1, kind: 'shop', custodyPolicy: 0,
+                town: 'Giran', status: 'active', revision: 1,
+                lines: [{ id: 9108800, lineId: 9108800, selfId: 1459, count: 1000, price: 1800 }] });
+            const direct = context(state, { board }).network.activity;
+            assert.deepEqual([direct?.kind, direct?.itemId], ['buy', 1459],
+                'the clan buys affordable ready crystals instead of paying for a pair of swords');
+        }
         for (let step = 0; step < 16; step++) {
             const economy = context(state), leaf = economy.network.activity;
             assert(leaf, 'accepted clan crystal demand must select a physical supply operation');
@@ -128,6 +138,12 @@ async function run() {
             } else {
                 assert.equal(leaf.activity, 'improving', JSON.stringify(leaf));
                 const packet = Decision.capture(economy, state);
+                if (targetId === 2406) {
+                    assert.equal(packet.activity.improvement.kind, 'dual_crystals');
+                    assert.equal(packet.activity.improvement.amount, 1);
+                    assert.equal(packet.activity.price, 1989900, 'fund the entire pair for a partial crystal requirement');
+                    assert.equal(Decision.ownItem(packet.activity), 1459);
+                }
                 const result = await Improvements.reviewCold(state, { decide: () => packet });
                 assert(result.changed, `${leaf.kind}: ${result.reason}`);
                 state = result.state; operations.push(leaf.kind);
@@ -135,9 +151,15 @@ async function run() {
             if (targetId === 608 && state.inventory[608]?.equipped) break;
             if (targetId === 2406 && Number(state.inventory[1459]?.amount) >= 95) break;
         }
-        assert(operations.includes('buy') && operations.includes('crystallize') && operations.includes('luxury_exchange'));
-        if (targetId === 608) assert(state.inventory[608]?.equipped, 'native exchange delivers and equips the requested C gloves');
-        else assert(Number(state.inventory[1459]?.amount) >= 95, 'native D purchase, D crystallization, C exchange and C crystallization fund the B recipe');
+        if (targetId === 608) {
+            assert(operations.includes('buy') && operations.includes('crystallize') && operations.includes('luxury_exchange'));
+            assert(state.inventory[608]?.equipped, 'native exchange delivers and equips the requested C gloves');
+        } else {
+            assert.deepEqual(operations, ['crystallize']);
+            assert.equal(state.inventory[1459]?.amount, 666, 'the station delivers the physical remainder after its fee');
+            assert.equal(state.adena, 30000000 - 1989900);
+            assert.equal(Supply.requirement(state), null, 'the clan does not need another pair');
+        }
         assert(state.adena < 30000000 && state.adena >= 0, 'all inputs are physically paid for');
         assert((await DB.fetchItems(id)).some(row => row.equipped && row.slot !== 9), 'worn equipment survives crystallization');
         console.log(targetId, operations.join(' -> '));

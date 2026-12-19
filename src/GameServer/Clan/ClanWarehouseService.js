@@ -53,7 +53,8 @@ async function depositHot(member, clan, rows, demand, limit, goalKey, supplyGoal
     await invoke('GameServer/Persistence/CharacterWriteQueue').flushCharacter(member.characterId);
     const items = actor.backpack.fetchItems();
     const snapshots = items.map(item => ({ id: item.fetchId(), selfId: item.fetchSelfId(), amount: item.fetchAmount(),
-        kind: item.fetchKind(), name: item.fetchName(), equipped: item.fetchEquipped?.(), enchant: item.fetchEnchantLevel?.() || 0 }));
+        kind: item.fetchKind(), name: item.fetchName(), equipped: item.fetchEquipped?.(),
+        clanOwnerId: item.fetchClanOwnerId?.(), enchant: item.fetchEnchantLevel?.() || 0 }));
     const candidates = Policy.depositCandidates(member, snapshots, rows, { ...Config, demand, goalKey }).slice(0, limit);
     if (!candidates.length) return [];
     const moved = [];
@@ -94,7 +95,9 @@ async function wornByClan(clan) {
     clanWorn.set(number(clan.id), input);
     const rows = new Map();
     for (const member of clan.members || []) {
-        if (member.phase === 'cold') rows.set(number(member.characterId), await Database.fetchItems(member.characterId, 'clan_warehouse_worn'));
+        if (member.phase === 'cold' || member.phase === 'hot' || member.isPlayer && clan.state?.mode === 'autonomous') {
+            rows.set(number(member.characterId), await Database.fetchItems(member.characterId, 'clan_warehouse_worn'));
+        }
     }
     if (clanWorn.get(number(clan.id)) === input) {
         input.at = Date.now(); input.rows = rows;
@@ -118,7 +121,7 @@ function spareWearableIds(member) {
 // compensates 0-25% of the price by the giver's generosity (25% while it saves
 // for its own purchase) from its free money, else it is a gift; the giver is paid
 // before it gives, so a busy giver keeps the item for the next pass. The warehouse
-// exchange then hands the item out. Hot members are skipped.
+// exchange then compares every eligible recipient. Only a free cold bot can give.
 async function offerSpareGear(clan, member, warehouseRows, warehouseRevision) {
     const id = number(member.characterId);
     // A party holds the member's data: it offers once it is free.
@@ -156,7 +159,8 @@ async function offerSpareGear(clan, member, warehouseRows, warehouseRevision) {
             const fit = ExchangePolicy.plan(entry.mate, worn.get(number(entry.mate.characterId)), { selfId: offer.selfId, amount: 1, enchant: 0, reservedAmount: 0 });
             if (fit && (!best || fit.score > best.score)) best = { ...fit, stance: entry.stance, mateId: number(entry.mate.characterId) };
         }
-        const row = best && rows.find((item) => number(item.selfId) === offer.selfId && !item.equipped);
+        const row = best && rows.find((item) => number(item.selfId) === offer.selfId && !item.equipped && !item.clanOwnerId
+            && (!offer.objectIds?.length || offer.objectIds.includes(number(item.id))));
         if (!row) { handled.add(offer.selfId); continue; }
         const share = best.stance === 'friendly' ? 0 : saving ? 0.25 : 0.25 * DuesPolicy.askedShare(traits);
         let price = Math.floor(number(offer.price) * share);

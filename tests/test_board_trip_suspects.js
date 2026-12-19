@@ -7,6 +7,7 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
+process.env.BOT_GLOBAL_MARKET = 'false'; // Local shops and conditional ads require a visit.
 require('../src/Global');
 
 const AfkTrade = invoke('GameServer/AfkTrade/AfkTradeService');
@@ -172,7 +173,7 @@ async function run() {
 run().catch((error) => {
     console.error(error);
     process.exitCode = 1;
-}).finally(() => {
-    try { Database.close?.(); } catch (_) { /* closed */ }
+}).finally(async () => {
+    await Database.close();
     clean();
 });

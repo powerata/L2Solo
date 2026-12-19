@@ -151,8 +151,9 @@ assert.deepEqual(Profit.materials([{ id: 1, selfId: STEM, amount: 6 }], {
 'one physical unit cannot serve duplicate ingredient entries');
 assert.deepEqual(Profit.materials([{ id: 1, selfId: STEM, amount: 10 }, { id: 1, selfId: STEM, amount: 10 }], {
     materials: [{ selfId: STEM, amount: 5 }, { selfId: STEM, amount: 5 }] }), [{ id: 1, selfId: STEM, amount: 10 }]);
-assert.equal(Profit.mpHours({ mpCost: 0 }, 1, {}), 0);
-assert.equal(Profit.mpHours({ mpCost: 10 }, 1, {}), null);
+const freeCraft = Profit.craftFacts({ mpCost: 10, productCount: 1, successRate: 100,
+    materials: [{ selfId: STEM, amount: 1 }] }, { batches: 1 });
+assert.equal(freeCraft.labourHours, 0);
 
 const emptyBoard = new BoardIndex();
 const unknownMarket = PriceDecision.marketFor(STEM, { board: emptyBoard, ownerId: 1, timestamp: now });

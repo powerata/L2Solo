@@ -25,6 +25,7 @@ function evidence(input) {
     }
     return { episode: input.episode, sourceClanId: input.sourceClanId, targetClanId: input.targetClanId,
         responsibility: input.responsibility, significant: input.significant === true,
+        ...(input.guardClanId > 0 && input.guardClanId === input.targetClanId ? { guardClanId: input.guardClanId } : {}),
         ...(input.warRevision ? { warRevision: input.warRevision } : {}) };
 }
 function relation(row, at) {
@@ -82,6 +83,8 @@ function apply(snapshot, event, at, context = {}) {
     const positive = type.trust > 0;
     // Lawful war combat remains personal memory, but is not clan misconduct.
     if (!positive && context.authorisedWar === true) return snapshot;
+    if (own && !observed && fact.guardClanId === snapshot.clanId && fact.responsibility === 'aggression'
+        && ['attacked', 'killed'].includes(event.type)) return snapshot;
     if (event.type === 'aided_opponent' && !fact.significant) return snapshot;
     if (positive && event.type !== 'hunted_together' && !fact.significant) return snapshot;
     const factor = positive ? 1 : fact.responsibility === 'aggression' ? 1 : fact.responsibility === 'provoked' ? 0.4 : 0;

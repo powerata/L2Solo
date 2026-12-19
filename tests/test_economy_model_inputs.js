@@ -21,7 +21,8 @@ const snapshot = Inputs.extract({ preset: 'x50', lines: [line, '2', caster], lev
 assert.equal(snapshot.header.rates.drop, 50, 'the preset\'s rates');
 assert.ok(snapshot.recipes.length > 700, 'recipes are read wherever the script starts');
 const ssd = snapshot.recipes.find(row => row.productId === 1463);
-assert.equal(ssd.productCount / ssd.mpCost, 3.9);
+assert.equal(ssd.productCount, 156);
+assert.ok(snapshot.recipes.every(recipe => recipe.mpCost === 0), 'all crafting is free of MP');
 
 const DeathExperience = invoke('GameServer/Progression/DeathExperience');
 assert.equal(snapshot.deathExp[40 - 1], DeathExperience.calculateLoss({ level: 40, exp: Number.MAX_SAFE_INTEGER }).expLost, 'the death exp is the game\'s rule');

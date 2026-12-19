@@ -10,6 +10,8 @@ const World = invoke('GameServer/World/World');
 const MarketEconomyOverview = require('../../../MarketEconomyOverview');
 const MarketCounters = invoke('GameServer/Bot/Economy/MarketCounters');
 const TownTransitPolicy = invoke('GameServer/Bot/AI/TownTransitPolicy');
+const BoardRules = require('../../AfkTrade/BoardRules');
+const Production = require('./ProductionPolicy');
 
 function emptyTown() {
     return { dynamicWts: 0, dynamicWtb: 0, fixedWts: 0, fixedWtb: 0, sellLines: 0, buyLines: 0, sellUnits: 0, buyUnits: 0 };
@@ -74,7 +76,7 @@ function snapshot() {
     });
 
     const fixed = { wts: 0, wtb: 0 };
-    Object.values(MerchantStoreConfigs).forEach((store) => {
+    if (!BoardRules.globalMarket()) Object.values(MerchantStoreConfigs).forEach((store) => {
         if (Number(store?.storeType) === 1) fixed.wts += 1;
         else if (Number(store?.storeType) === 3) fixed.wtb += 1;
         if (![1, 3].includes(Number(store?.storeType)) || !store.town) return;
@@ -156,6 +158,7 @@ function storeRow({ id, source, ownerId = null, ownerName, storeType, title = ''
 }
 
 function fixedStores(itemsById) {
+    if (BoardRules.globalMarket()) return [];
     const TradeService = invoke('GameServer/Bot/TradeService');
     return Object.entries(MerchantStoreConfigs).flatMap(([ownerName, store]) => {
         if (![1, 3].includes(Number(store?.storeType))) return [];
@@ -204,6 +207,7 @@ function playerStores(sessions, itemsById) {
 
 function afkStores(shops, itemsById) {
     return (shops || []).flatMap((shop) => {
+        if (Production.inactiveStation(shop?.ownerAccount)) return [];
         if (![1, 3].includes(Number(shop?.storeType))) return [];
         const items = normalizeStoreItems(shop.lines, itemsById);
         if (!items.length) return [];
@@ -250,7 +254,7 @@ function publicBuyOffers(stores) {
     return bids;
 }
 
-function buildDetail({ states = [], stores = [], transactions = MarketTelemetry.transactions(), history = null, now = Date.now(), itemsById = cachedItemsById() } = {}) {
+function buildDetail({ stores = [], transactions = MarketTelemetry.transactions(), history = null, now = Date.now(), itemsById = cachedItemsById() } = {}) {
     const items = new Map();
     const bids = publicBuyOffers(stores);
     const ensure = (selfId) => {

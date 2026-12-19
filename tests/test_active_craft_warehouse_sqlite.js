@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 require('./helpers/databaseIsolation');
 const fixture = require('./helpers/isolatedSocialDatabase')('active-craft-warehouse');
+process.env.BOT_GLOBAL_MARKET = 'false';
 require('../src/Global'); fixture.assertConfigured(options.default);
 const Data = invoke('GameServer/DataCache'), Database = invoke('Database');
 const Life = invoke('GameServer/Bot/Population/BotLifeState');

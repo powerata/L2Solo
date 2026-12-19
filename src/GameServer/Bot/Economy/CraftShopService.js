@@ -3,6 +3,7 @@ const C4RecipeItems = invoke('GameServer/Items/C4RecipeItems');
 const DataCache = invoke('GameServer/DataCache');
 const BotEconomyPricing = invoke('GameServer/Bot/Economy/BotEconomyPricing');
 const { isServiceCrafter, craftLevelFor, canCraft } = require('./CraftEligibility');
+const { globalMarket } = require('../../AfkTrade/BoardRules');
 const ProgressionCap = invoke('GameServer/Progression/ProgressionCap');
 
 const ShopPlaces = invoke('GameServer/Bot/Economy/ShopPlaces');
@@ -157,7 +158,7 @@ function productPrice(recipe) {
     // A manufacture fee must remain a fee, not silently turn a player-supplied
     // recipe into an NPC shop. The cap also keeps malformed item prices from
     // producing unusable C4 dialogs. Fee and bounds follow the server's Adena rate.
-    return BotEconomyPricing.scalePrice(Math.max(100, Math.min(1000000, Math.round(value * 0.03) + Number(recipe.mpCost || 0) * 10)));
+    return BotEconomyPricing.scalePrice(Math.max(100, Math.min(1000000, Math.round(value * 0.03))));
 }
 
 // The Giran station crafters: level-70 Warsmiths, seeded at the content cap.
@@ -229,6 +230,13 @@ function stationRecipes(station, allowedRecipes) {
     return station.category === 'weapons' ? topWeaponRecipes(station.grade, allowedRecipes) : [];
 }
 
+// The layout remains available to the legacy world and its tooling. A catalogue
+// entry is not an offer: only active stations may appear in a production plan.
+const NO_STATIONS = Object.freeze({ recipes: EMPTY_RECIPES, ids: new Set(), stationByRecipeId: new Map() });
+function stationOffers() {
+    return globalMarket() ? NO_STATIONS : module.exports.publishedStationRecipes();
+}
+
 // What the Giran stations publish for a top station crafter: each recipe once,
 // with the first station (in station order) that publishes it.
 function publishedStationRecipes() {
@@ -286,7 +294,7 @@ function isStationService(state = {}) {
 // The caller may add its learned clan recipes. Keys use the current raw rows,
 // numeric LAST and Map insertion order, just as the former consumer copy did.
 function publishedRecipeIndex() {
-    return new Map(publishedStationRecipes().recipes.map(recipe => [Number(recipe.recipeId), recipe]));
+    return new Map(stationOffers().recipes.map(recipe => [Number(recipe.recipeId), recipe]));
 }
 
 function profileFor(state = {}) {
@@ -316,6 +324,7 @@ function profileFor(state = {}) {
 // The record the bot holds (stats.workshop): the one it holds when nothing moved, none
 // when it offers nothing and held none.
 function listing(state, book, rivalFees = () => []) {
+    if (globalMarket() && isStationService(state)) return null;
     const held = state.stats?.workshop, previous = held?.entries || [];
     const prior = new Map(previous.map(entry => [Number(entry.recipeId), entry]));
     const fees = isStationService(state) ? new Map(profileFor(state).entries.map(entry => [Number(entry.recipeId), entry.price])) : null;
@@ -334,6 +343,9 @@ function listing(state, book, rivalFees = () => []) {
 }
 
 function ensureRecipes(characterId, profile) {
+    // A legacy activation may still carry a saved station portfolio. Only
+    // physical scrolls can add recipes to the book in the global economy.
+    if (globalMarket()) return Promise.resolve(null);
     const recipeIds = [...new Set((profile?.entries || []).map((entry) => Number(entry.recipeId)).filter(Number.isSafeInteger))];
     return recipeIds.reduce((chain, recipeId) => (
         chain.then(() => invoke('Database').setCharacterRecipe(characterId, recipeId, 'dwarven'))
@@ -361,6 +373,7 @@ module.exports = {
     availableRecipes,
     stationRecipes,
     publishedStationRecipes,
+    stationOffers,
     publishedRecipeIndex,
     profileFor,
     ensureRecipes

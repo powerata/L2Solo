@@ -66,6 +66,9 @@ function execute(session, actor, target, skill, context = {}) {
         combat: target?.state?.fetchCombats?.() === true };
     const finish = () => {
         if (result.heal > 0 || result.resurrected) invoke('GameServer/Social/CombatHelpMemory').record(actor, target, result, beforeHelp);
+        else if (beforeHelp.combat && result.effect?.type === 'buff' && actor !== target) {
+            require('../Clan/ClanMemberPerformance').aid(actor, target, Date.now());
+        }
         // Caster failure (158) also covers a resisted secondary effect on a
         // damaging skill; target-side resisted magic (159) is a separate packet.
         if (!actor.fetchKind && session?.dataSendToMe && (result.resisted || result.effectResisted)) {

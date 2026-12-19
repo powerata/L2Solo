@@ -4,6 +4,7 @@ const { siegeMaterials, supplyList, formPartyPlan } = require('./BotAttackPlan')
 const { defensePost } = require('./BotDefense');
 const { planRoster } = require('./BotSiegeReadiness');
 const Social = require('../Clan/ClanSocialPolicy');
+const Alliance = require('../Clan/BotAlliancePolicy');
 const Assault = require('./BotAssault');
 const Travel = require('./BotSiegeTravel');
 const { profileFor } = require('./BotSiegeProfiles');
@@ -25,11 +26,12 @@ function rankedTargets(sieges, clan, clans, at) {
     let diplomacy;
     for (const siege of sieges) {
         const { owner, registrations } = siege.state;
-        if (owner === clan.id || registrations[clan.id] || !enlistmentOpen(siege, at)) continue;
+        if (owner === clan.id || registrations[clan.id] || !enlistmentOpen(siege, at)
+            || Alliance.opposesAlly(siege.state, clan, 'attacker', clans)) continue;
         let priority = 4; // An unclaimed castle is always the first choice.
         if (owner) {
             const lord = clans.findById(owner);
-            if (!lord || clan.allyId > 0 && clan.allyId === lord.allyId) continue;
+            if (!lord) continue;
             diplomacy ??= siege.store.castleSiegeDiplomacy(clan.id);
             const row = diplomacy.relations.find(r => r.kind === 'clan' && r.targetId === owner);
             const stance = Social.stance(row, at);

@@ -360,6 +360,11 @@ function activeDemand(clan) {
     return demand && goal && goal.goalKey === demand.goalKey && goal.status !== 'completed'
         && goal.controlledBy !== 'player' ? demand : null;
 }
+function reservedSlots(state, memberIds) {
+    const pending = new Set((activeDemand({ state })?.newMemberIds || []).map(Number));
+    for (const id of memberIds) pending.delete(Number(id));
+    return pending.size;
+}
 function intakeContext(candidate, clan) {
     if (clan.state?.mode !== 'autonomous') return null;
     const demand = activeDemand(clan);
@@ -391,5 +396,5 @@ function intakeContext(candidate, clan) {
 }
 
 module.exports = { memberFingerprint, ownFingerprint, ownJoinFingerprint, ownerSection, sourceFingerprint, goalFingerprint, scanKey, scanSources, scanKeyForSources, hash, neededKinds, proofRow, activeDemand,
-    prepare, decoratedRaid, raidDecoration, buildDemand, fullRoster, intakeContext, recipeIds, economicRequirements, economicRequest, discoveryOptions,
+    prepare, decoratedRaid, raidDecoration, buildDemand, fullRoster, intakeContext, reservedSlots, recipeIds, economicRequirements, economicRequest, discoveryOptions,
     conditionalOptions, economicTeam, economicCapable, economicSourceCurrent, economicPlan, ownedSpoilCapability, retainedEconomicProspects };

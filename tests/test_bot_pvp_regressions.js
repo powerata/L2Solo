@@ -143,6 +143,7 @@ Potions.tryUseInCombat = () => false;
     World.insertUser(session(extra, { accountId: 'player', aiActive: false }));
     Threats.record(bot, enemy, now); tick(own); Threats.record(bot, extra, now); tick(own);
     extra.hp = 20;
+    enemy.x = 1150;
     extra.effects.sleep = { key: 'sleep', type: 'debuff', expiresAt: Date.now() + 10000 };
     tick(own);
     assert.strictEqual(own.currentTargetId, enemy.id, 'a weaker sleeping off-target must not steal party focus');

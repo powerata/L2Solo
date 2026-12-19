@@ -1,5 +1,6 @@
 const { isDeepStrictEqual } = require('node:util');
 const Sources = require('../../Items/ItemAcquisitionCatalog');
+const ClanGear = require('../../Items/ClanGear');
 const ClanCrafting = require('../../Clan/ClanCraftingPolicy');
 const ItemTemplateIndex = require('../../Item/ItemTemplateIndex');
 const GameCatalogue = require('../../Knowledge/GameDataCatalogue').native();
@@ -150,10 +151,10 @@ function isCraftService(state = {}) {
         && (Boolean(state.stats?.craftStationId) || Number(state.stats?.generatedIndex || 0) >= 10000);
 }
 
-function inventoryMap(inventory = {}) {
+function inventoryMap(inventory = {}, materials = false) {
     return Array.isArray(inventory)
-        ? new Map(inventory.map((item) => [Number(item.selfId), Number(item.amount || 0)]))
-        : new Map(Object.values(inventory).map((item) => [Number(item.selfId), Number(item.amount || 0)]));
+        ? new Map(inventory.map((item) => [Number(item.selfId), materials ? ClanGear.owned(item) : Number(item.amount || 0)]))
+        : new Map(Object.values(inventory).map((item) => [Number(item.selfId), materials ? ClanGear.owned(item) : Number(item.amount || 0)]));
 }
 
 function inventoryItems(inventory = {}) {
@@ -537,7 +538,7 @@ function equipInventoryUpgrades(state = {}, inventory = {}) {
     const id = invoke('GameServer/Bot/Economy/ItemDisposition').kitGear(state), held = id ? inventory?.[id] : null;
     if (!held || !(Number(held.amount) > Number(held.equippedCount || (held.equipped ? 1 : 0)))) return equipFrom(state, inventory);
     const instances = held.instances;
-    const kept = Array.isArray(instances) ? instances.filter(row => !row.equipped && !Number(row.enchant))
+    const kept = Array.isArray(instances) ? instances.filter(row => !row.equipped && !row.clanOwnerId && !Number(row.enchant))
         .sort((a, b) => Number(b.id) - Number(a.id))[0] : !Number(held.enchant) ? {} : null;
     if (!kept) return equipFrom(state, inventory);
     const visible = { ...inventory };
@@ -752,7 +753,7 @@ function preferredTarget(state = {}, options = {}) {
     const ownedItems = inventoryItems(state.inventory);
     const craftRecipes = options.craftRecipes
         ? options.craftRecipes.filter((recipe) => recipe.type === 'dwarven' && allowedCraftRecipe(recipe, options.craftProviders?.[recipe.recipeId]))
-        : CraftShopService.publishedStationRecipes().recipes;
+        : CraftShopService.stationOffers().recipes;
     // Origin admission sees the canonical recipe. A real clan provider's
     // learning scroll is the existing material cost, added only afterwards.
     const canonicalRecipes = [...craftRecipes, ...C4DualSwordCombinations.loadRecipes()].filter(recipe => allowedCraftRecipe(recipe, options.craftProviders?.[recipe.recipeId]));
@@ -1611,7 +1612,7 @@ function recipeNeedsExcludedMaterial(recipe, state, excluded, seen = new Set()) 
     if (!excluded.size || !recipe || seen.has(recipe.recipeId)) return false;
     const nextSeen = new Set(seen).add(recipe.recipeId);
     return (recipe.materials || []).some((material) => {
-        if (Number(state.inventory?.[material.selfId]?.amount || 0) >= Number(material.amount)) return false;
+        if (ClanGear.owned(state.inventory?.[material.selfId]) >= Number(material.amount)) return false;
         return excluded.has(Number(material.selfId))
             || recipeNeedsExcludedMaterial(C4RecipeItems.resolveByProductId(material.selfId), state, excluded, nextSeen);
     });
@@ -2921,14 +2922,16 @@ function sourceNpcHuntable(npcId) {
 }
 
 function stationRecipeIds() {
-    return CraftShopService.publishedStationRecipes().ids;
+    return CraftShopService.stationOffers().ids;
 }
 
-// This is route evidence for the clan planner; the shared wish graph owns
-// the purchases and both physical crystallizations. Only authored NPC stock
-// and Luxury exchanges can establish this renewable material source.
+// The clan planner compares the full price of renewable batches. The wish
+// graph owns the trip, shop purchases and actual crystal conversion.
 function crystalSupplyForMaterial(state, requiredAmount, options) {
-    if (Number(state.level) < 52) return null;
+    const offers = options.npcOffersFor || (options.findNpcOffer || options.findMarketOffer
+        ? id => [npcOfferForTarget(catalogItem(id), state, options)].filter(Boolean) : undefined);
+    const dual = invoke('GameServer/Bot/Economy/DualCrystalSupply').best(state, offers);
+    if (!dual && Number(state.level) < 52) return null;
     const Crystals = invoke('GameServer/Bot/Economy/BotCrystallization');
     const Luxury = invoke('GameServer/Bot/Economy/BotLuxuryExchange');
     let inputs = options.sourceCache?.get('crystal_supply_inputs');
@@ -2953,8 +2956,7 @@ function crystalSupplyForMaterial(state, requiredAmount, options) {
         inputs = d ? { d, dOffer, choices } : null;
         options.sourceCache?.set('crystal_supply_inputs', inputs);
     }
-    if (!inputs) return null;
-    const { d, dOffer, choices } = inputs;
+    const { d, dOffer, choices = [] } = inputs || {};
     const costs = choices.filter(row => row.selfId).map(row => {
         const exchange = Luxury.recipes().get(row.selfId);
         if (!exchange) return Infinity;
@@ -2962,12 +2964,13 @@ function crystalSupplyForMaterial(state, requiredAmount, options) {
         const needD = Math.max(0, exchange.materials[0].amount * batches - Number(state.inventory?.[1458]?.amount || 0));
         return Math.ceil(needD / d.net) * Number(dOffer?.price || 0);
     });
+    if (dual) costs.push(dual.price * Math.ceil(requiredAmount / dual.net));
     const price = Math.min(...costs);
     if (!Number.isFinite(price)) return null;
     return { kind: 'crystal_supply', itemId: 1459, requiredAmount,
         requiredTotal: requiredAmount + Number(state.inventory?.[1459]?.amount || 0),
         effort: 16 + (price <= PurchaseFunding.spendable(state, options.buyOrderEscrow, { upperBound: true })
-            ? 4 : marketEffort({ ...dOffer, price }, state)) };
+            ? 4 : marketEffort({ price }, state)) };
 }
 
 function farmSourceForMaterial(itemId, state, spots, allowedRecipeIds, requiredAmount = 1, visited = new Set(), options = {}) {
@@ -2996,7 +2999,7 @@ function farmSourceForMaterial(itemId, state, spots, allowedRecipeIds, requiredA
     const crafts = Math.max(1, Math.ceil(requiredAmount / Math.max(1, Number(component.productCount || 1))));
     const routes = [];
     for (const ingredient of component.materials || []) {
-        const owned = Number(state.inventory?.[ingredient.selfId]?.amount || 0);
+        const owned = ClanGear.owned(state.inventory?.[ingredient.selfId]);
         const required = Number(ingredient.amount || 0) * crafts;
         if (owned >= required) continue;
         const source = farmSourceForMaterial(ingredient.selfId, state, spots, allowedRecipeIds, required - owned, nextVisited, options);
@@ -3014,21 +3017,21 @@ function hasReadyCraftComponent(recipe, state, allowedRecipeIds, visited = new S
     if (!recipe || visited.has(Number(recipe.recipeId))) return false;
     const nextVisited = new Set(visited).add(Number(recipe.recipeId));
     for (const material of recipe.materials || []) {
-        const owned = Number(inventoryMap(state.inventory).get(Number(material.selfId)) || 0);
+        const owned = Number(inventoryMap(state.inventory, true).get(Number(material.selfId)) || 0);
         if (owned >= Number(material.amount || 0)) continue;
         const preparedComponent = options.recipeCatalog?.get(Number(material.selfId));
         const nativeComponent = preparedComponent || C4RecipeItems.resolveByProductId(material.selfId);
         const component = preparedComponent || nativeComponent && ClanCrafting.recipeForProvider(nativeComponent, options.craftProviders?.[nativeComponent.recipeId]);
         if (!component || !allowedRecipeIds.has(Number(component.recipeId))) continue;
         if ((component.materials || []).every((ingredient) => (
-            Number(inventoryMap(state.inventory).get(Number(ingredient.selfId)) || 0) >= Number(ingredient.amount || 0)
+            Number(inventoryMap(state.inventory, true).get(Number(ingredient.selfId)) || 0) >= Number(ingredient.amount || 0)
         )) || hasReadyCraftComponent(component, state, allowedRecipeIds, nextVisited, options)) return true;
     }
     return false;
 }
 
 function missingMaterials(recipe, inventory) {
-    const owned = inventoryMap(inventory);
+    const owned = inventoryMap(inventory, true);
     return (recipe?.materials || []).map((material) => ({
         selfId: Number(material.selfId),
         amount: Number(material.amount || 0),

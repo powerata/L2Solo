@@ -141,6 +141,8 @@ for (const selfId of [1864, 1872, 9000]) {
 const DataCache = invoke('GameServer/DataCache');
 const Database = invoke('Database');
 const World = invoke('GameServer/World/World');
+const Config = invoke('GameServer/Bot/Population/PopulationConfig');
+const originalMode = Config.globalMarket;
 const originalFetchAfkTradeShops = Database.fetchAfkTradeShops;
 const originalUser = World.user;
 
@@ -148,6 +150,10 @@ const originalUser = World.user;
     DataCache.init();
     Database.fetchAfkTradeShops = () => Promise.resolve([]);
     World.user = { sessions: [] };
+    Config.globalMarket = true;
+    assert.deepStrictEqual((await MarketSnapshot.detail()).stores, []);
+    assert.deepStrictEqual(MarketSnapshot.snapshot().fixed, { wts: 0, wtb: 0 });
+    Config.globalMarket = false;
     const liveDetail = await MarketSnapshot.detail();
     assert(liveDetail.stores.some((store) => store.source === 'fixed'), 'the live market endpoint must include fixed traders');
     assert(liveDetail.items.some((item) => item.selfId === 1864), 'the live market endpoint must merge active planned demand');
@@ -156,6 +162,7 @@ const originalUser = World.user;
     console.error(error);
     process.exitCode = 1;
 }).finally(() => {
+    Config.globalMarket = originalMode;
     Database.fetchAfkTradeShops = originalFetchAfkTradeShops;
     World.user = originalUser;
 });

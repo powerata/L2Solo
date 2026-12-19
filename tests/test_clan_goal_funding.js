@@ -195,6 +195,9 @@ async function main() {
         assert.strictEqual(Number(errand?.amount), 2, 'one errand for both blades');
         assert.strictEqual((await arrive(GLADIATOR)).purchased, true);
         assert.strictEqual(await blades(), 2, 'the clan bought both blades on one trip');
+        const [product] = await Database.execute(['SELECT itemId,slot,receivedId FROM clan_gear_commissions WHERE characterId=?', [GLADIATOR]]);
+        assert.deepStrictEqual(product, { itemId: dual.combine.resultId, slot: 14, receivedId: null },
+            'the clan claims the finished dual sword and leaves both blades available for combining');
 
         // The goal is done: the completion event picks the next goal at once.
         await Database.execute([`UPDATE clan_simulation_clans SET stateJson = json_set(stateJson, '$.productionGoal', json(?)) WHERE clanId = 91`,

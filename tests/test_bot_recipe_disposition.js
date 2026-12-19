@@ -187,8 +187,9 @@ async function run() {
         inventory: { ...materialCrafter.inventory, 2250: craftState.inventory[2250] }, stats: { classId: 56 } };
     await ColdMarketListingService.open({ ...paused, stats: { ...paused.stats, marketSellSeen: ItemDisposition.saleSeen(paused) } },
         { now: 1000, forcedCleanup: { reason: 'npc_only_inventory' } });
-    assert.deepStrictEqual(calls, ['learn', ['npc', 2250]],
-        'a sale pause still allows ordinary NPC liquidation after evaluating market alternatives');
+    const globalMarket = invoke('GameServer/Bot/Population/PopulationConfig').globalMarket;
+    assert.deepStrictEqual(calls, globalMarket ? ['learn'] : ['learn', ['npc', 2250]],
+        'a sale pause permits NPC cleanup only for recipes outside the global market');
 
     console.log('Bot recipe disposition checks passed');
 }

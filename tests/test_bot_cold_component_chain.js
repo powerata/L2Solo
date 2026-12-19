@@ -1,5 +1,6 @@
 const assert = require('assert');
 
+process.env.BOT_GLOBAL_MARKET = 'false';
 require('../src/Global');
 
 const DataCache = invoke('GameServer/DataCache');

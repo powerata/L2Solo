@@ -1,4 +1,5 @@
 // N79 line observations survive bounded history replay, backlog and retention.
+process.env.BOT_GLOBAL_MARKET = 'false'; // Includes migration of legacy conditional bids.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');

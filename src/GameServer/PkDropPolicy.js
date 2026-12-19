@@ -1,4 +1,5 @@
 'use strict';
+const ClanGear = require('./Items/ClanGear');
 
 // The C4 death drop of a PK (Lisvus L2PcInstance.onDieDropItem, Rates and PVP
 // properties): with karma and at least MinimumPKRequiredToDrop PKs, one
@@ -21,7 +22,7 @@ function eligible(item) {
     const id = Number(value(item, 'fetchSelfId', 'selfId', 0));
     const kind = String(value(item, 'fetchKind', 'kind', ''));
     const data = item?.model || item || {};
-    return id > 0 && ![57, 5575].includes(id) && !STARTER_IDS.has(id) && !HERO_IDS.has(id)
+    return id > 0 && !ClanGear.isLoan(item) && ![57, 5575].includes(id) && !STARTER_IDS.has(id) && !HERO_IDS.has(id)
         && !BeginnerShots.isRestricted(id)
         && !/quest|shadow|hero/i.test(kind) && !data.quest && !data.questItem
         && !data.shadow && !data.hero && !data.starter && !data.newbie

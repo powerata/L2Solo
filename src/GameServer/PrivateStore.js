@@ -1,3 +1,4 @@
+const ClanGear = require('./Items/ClanGear');
 const ServerResponse = invoke('GameServer/Network/Response');
 const posture = invoke('GameServer/Actor/Generics/Posture');
 const { ITEM: { seal: CLAN_AMBITION_SEAL } } = require('./Clan/ClanAmbitionRules');
@@ -79,7 +80,7 @@ function publishSell(session, packageSale, rows) {
     const items = rows.map((row) => {
         const item = actor.backpack.fetchItemRaw(row.objectId);
         if (item?.fetchSelfId() === CLAN_AMBITION_SEAL || require('./Siege/CastleServices').isRegalia(item?.fetchSelfId())) return null;
-        if (!item || item.fetchPetLocked?.() || item.fetchEquipped() || item.fetchSelfId() === 57 || !Number.isSafeInteger(row.count) || row.count < 1 || row.count > item.fetchAmount() || !Number.isSafeInteger(row.price) || row.price < 0 || ids.has(item.fetchId())) return null;
+        if (!item || ClanGear.locked(item) || item.fetchEquipped() || item.fetchSelfId() === 57 || !Number.isSafeInteger(row.count) || row.count < 1 || row.count > item.fetchAmount() || !Number.isSafeInteger(row.price) || row.price < 0 || ids.has(item.fetchId())) return null;
         ids.add(item.fetchId());
         return { objectId: item.fetchId(), selfId: item.fetchSelfId(), count: row.count, price: row.price,
             enchant: Number(item.fetchEnchantLevel?.() || 0) };

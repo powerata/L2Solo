@@ -1,7 +1,8 @@
 'use strict';
 const Html = require('../World/Generics/HtmlKit');
 const { SELL, BUY } = require('./BoardIndex');
-const { isKind } = require('./BoardRules');
+const { isKind, fee, feePercent } = require('./BoardRules');
+const Orders = require('./PlayerBoardOrders');
 const Native = require('./NativeBoard');
 const { TRADE_TYPES, matchesType } = require('./PlayerBoardService');
 // C4 puts adjacent links on separate lines outside table cells. Keep pages
@@ -44,8 +45,12 @@ function create({ service = () => require('./PlayerBoardService'),
     waypoints = () => invoke('GameServer/World/Generics/NativeItemLocations'),
     meeting = session => require('./PlayerBoardMeeting').status(session) } = {}) {
     const itemName = id => text(afk().itemName(id), 'Unknown item');
+    const globalMarket = () => service().exchange?.enabled() === true;
+    const ordersAvailable = session => service().exchange?.manageable(session.actor) === true;
+    const orders = Orders.create({ exchange: () => service().exchange, page, model, send, itemName,
+        marketCommand: session => command(session.playerBoardView || normalize(session), session.playerBoardView?.cursor) });
     function normalize(session, query = {}) {
-        return { side: sideOf(query.side), town: Object.hasOwn(query, 'town') ? query.town || null : townOf(session.actor),
+        return { side: sideOf(query.side), town: Object.hasOwn(query, 'town') ? query.town || null : globalMarket() ? null : townOf(session.actor),
             selfId: integer(query.selfId) || 0, cursor: query.cursor || null,
             tradeType: sideOf(query.side) === 'workshop' ? 'all' : TRADE_TYPES.includes(query.tradeType) ? query.tradeType : 'all' };
     }
@@ -104,10 +109,11 @@ function create({ service = () => require('./PlayerBoardService'),
             });
         }
         return [...new Set([query.town, townOf(session.actor), ...listed])]
-            .filter(town => typeof town === 'string' && town && town !== '*' && town.length <= 64 && !/[;\x00-\x1f]/.test(town)).sort();
+            .filter(town => typeof town === 'string' && town && town !== '*' && town.length <= 64 && !/[;\p{Cc}]/u.test(town)).sort();
     }
     function header(session, query) {
-        let body = Html.font('Market Board', Html.COLOR.title) + '<br>';
+        let body = Html.font('Market Board', Html.COLOR.title)
+            + (ordersAvailable(session) ? '   ' + Html.link('My orders', 'board orders') : '') + '<br>';
         body += Html.columns([SELL, BUY, 'workshop'].map(side => Html.cell(Html.link(side === SELL ? 'Buy items' : side === BUY ? 'Sell items' : 'Craft',
             command({ ...query, side, cursor: null }), { color: query.side === side ? Html.COLOR.title : Html.COLOR.link }), { width: 90, align: 'center' }))) + '<br1>';
         const selected = query.town || 'All towns';
@@ -117,7 +123,7 @@ function create({ service = () => require('./PlayerBoardService'),
             Html.cell(Html.button('Set town', 'board town $board_town', { width: 76 }), { width: 86 })
         ]) + '<br1>';
         if (query.side !== 'workshop') {
-            const label = { all: 'All offers', meeting: 'Meetings', shop: 'Private shops' };
+            const label = { all: globalMarket() ? 'Global market' : 'All offers', meeting: 'Meetings', shop: 'Private shops' };
             body += Html.columns([
                 Html.cell('<combobox var="board_type" width=174 height=17 list="' +
                     [query.tradeType, ...TRADE_TYPES.filter(type => type !== query.tradeType)].map(type => label[type]).join(';') + '">', { width: 184 }),
@@ -144,6 +150,7 @@ function create({ service = () => require('./PlayerBoardService'),
         return [action('Buy items', command({ ...query, side: SELL }), 'sell'),
             action('Sell items', command({ ...query, side: BUY }), 'buy'),
             action('Craft', command({ ...query, side: 'workshop' }), 'workshop'),
+            ...(ordersAvailable(session) ? [action('My orders', 'board orders', 'primary')] : []),
             ...(query.selfId ? [action('All items', command({ ...query, selfId: 0 }), 'all')] : []),
             ...(session.tradeMeetingPresence?.actorId === Number(session.actor.fetchId()) ? [action('Cancel trade', 'board cancel', 'cancel')] : []),
             ...(session.playerBoardWaypoint ? [action('Stop tracking', 'board untrack', 'untrack')] : [])];
@@ -165,14 +172,18 @@ function create({ service = () => require('./PlayerBoardService'),
         const request = requestOf(entry);
         const item = Html.link((entry.enchant ? '+' + amount(entry.enchant) + ' ' : '') + name, command({ ...query, selfId: entry.selfId }));
         const action = workshop ? 'Craft' : query.side === BUY ? 'Sell' : 'Buy';
-        const mode = workshop ? 'Crafting fee' : entry.conditional ? 'Meeting offer' : entry.kind === 'shop' ? 'Private shop' : 'Advertisement';
+        const mode = offerMode(entry);
         // Let the native Chat window supply its translucent background.
         return Html.table([
             Html.row([Html.cell(item, { width: 192, align: 'left' }), Html.cell(Html.link(action, 'board answer ' + request), { width: 78, align: 'right' })]),
             `<tr><td width=270 colspan=2 align=left>${Html.font(amount(entry.price) + (workshop ? ' a fee' : ' a each'), Html.COLOR.title)}${workshop ? '' : ' | ' + amount(entry.count) + (query.side === BUY ? ' wanted' : ' available')}</td></tr>`,
             Html.row([Html.cell(`${Html.esc(owner)} (${Html.esc(town)})<br1>${Html.font(mode)}`, { width: 192, align: 'left' }),
-                Html.cell(Html.link('Location', 'board locate ' + request), { width: 78, align: 'right' })])
+                Html.cell(entry.exchange ? '' : Html.link('Location', 'board locate ' + request), { width: 78, align: 'right' })])
         ]) + '<br1>' + Html.line('L2UI.SquareGray') + '<br1>';
+    }
+    function offerMode(entry) {
+        return entry.kind === 'workshop' ? 'Crafting fee' : entry.conditional ? 'Meeting offer' : entry.exchange ? 'Global market'
+            : entry.kind === 'shop' ? 'Private shop' : 'Advertisement';
     }
     function search(session, offset = 0) {
         const query = session.playerBoardView || normalize(session);
@@ -213,6 +224,8 @@ function create({ service = () => require('./PlayerBoardService'),
     }
     function show(session, input = {}, message = '') {
         if (!session?.actor) return null;
+        session.playerBoardOrders = undefined;
+        if (session.playerBoardPreparation?.exchange) session.playerBoardPreparation = undefined;
         const query = normalize(session, input);
         // Filters and cursor references only; all offers are read fresh.
         session.playerBoardView = query;
@@ -237,10 +250,10 @@ function create({ service = () => require('./PlayerBoardService'),
             visible.push({ itemId: entry.selfId, name: (entry.enchant ? '+' + amount(entry.enchant) + ' ' : '') + (workshop ? itemName(entry.selfId) : text(entry.itemName, 'Unknown item')),
                 owner: text(entry.ownerName, 'Merchant', 64), town: text(entry.town, query.town || 'the local town', 64),
                 price: amount(entry.price) + (workshop ? ' a fee' : ' a each'), quantity: workshop ? '' : amount(entry.count) + (query.side === BUY ? ' wanted' : ' available'),
-                mode: workshop ? 'Crafting fee' : entry.conditional ? 'Meeting offer' : entry.kind === 'shop' ? 'Private shop' : 'Advertisement',
+                mode: offerMode(entry),
                 select: action('Compare', command({ ...query, selfId: entry.selfId })),
                 primary: action(workshop ? 'Craft' : query.side === BUY ? 'Sell' : 'Buy', 'board answer ' + requestOf(entry)),
-                locate: action('Location', 'board locate ' + requestOf(entry)) });
+                locate: entry.exchange ? null : action('Location', 'board locate ' + requestOf(entry)) });
         }
         const actions = navigation(session, query);
         if (back !== undefined) actions.push(action('Previous', command(query, back), 'prev'));
@@ -261,6 +274,9 @@ function create({ service = () => require('./PlayerBoardService'),
         return search(session);
     }
     function refresh(session) {
+        const ordersView = session.playerBoardOrders;
+        if (ordersView && ordersAvailable(session) && !ordersView.draft && !ordersView.id)
+            return orders.list(session, ordersView.side, ordersView.start, ordersView.query);
         if (session.nativeBoardModel?.screen === 'search') return search(session, session.nativeBoardSearchOffset || 0);
         if (session.nativeBoardModel?.screen === 'detail') {
             const current = { ...session.nativeBoardModel, meeting: meeting(session) };
@@ -310,6 +326,24 @@ function create({ service = () => require('./PlayerBoardService'),
                 [['Price', amount(request.price) + ' a' + (workshop ? ' fee' : ' each')], ['Merchant', result.ownerName], ['Town', result.town],
                     ['Radar', marked ? 'Location marked' : 'Location unavailable']],
                 [...(result.action === 'meet' ? [action('Try again', 'board answer ' + requestOf(request), 'primary')] : []), action('Back to market', command(query, query.cursor), 'back')]));
+        } else if (result.ok && result.action === 'confirm_trade' && result.exchange) {
+            const selling = result.side === BUY, verb = selling ? 'Sell' : 'Buy';
+            const details = [...(result.enchant ? [['Enchant', '+' + result.enchant]] : []),
+                ['Quantity', amount(result.amount) + ' of ' + amount(result.available)],
+                ['Unit price', amount(result.price) + ' a'], ['Total', amount(result.total) + ' a'],
+                ...(selling ? [['Fee (' + feePercent() + '%)', amount(fee(result.total)) + ' a'],
+                    ['You receive', amount(result.total - fee(result.total)) + ' a']] : []),
+                ['Merchant', text(result.ownerName, 'Merchant', 80)]];
+            const confirm = `board fill ${request.id} ${request.lineId} ${request.revision} ${result.amount}`;
+            const title = verb + ' on the global market', message = 'Confirm to trade immediately in this town.';
+            const body = Html.font(title, Html.COLOR.title) + '<br>' + Html.font(itemName(result.selfId)) + '<br>'
+                + tradeDetails(details.map(([label, value]) => [label, Html.esc(value)])) + '<br>'
+                + Html.columns([Html.cell('<edit var="board_quantity" width=140 height=15 length=16>', { width: 150 }),
+                    Html.cell(Html.button('Set quantity', 'board quantity $board_quantity', { width: 110 }), { width: 120 })])
+                + '<br>' + message;
+            const actions = [action(verb + ' now', confirm, 'primary'), action('Back', command(query, query.cursor), 'back')];
+            send(session, page(body, Html.actionFooter(actions)), detail(session, title, request, result, message, details,
+                [...actions, action('Set quantity', 'board quantity', 'quantity')]));
         } else if (result.ok && result.action === 'confirm_trade') {
             const owner = text(result.ownerName, 'Merchant', 100);
             const verb = result.side === BUY ? 'Sell' : 'Buy';
@@ -343,16 +377,19 @@ function create({ service = () => require('./PlayerBoardService'),
                     [action('Cancel trade', 'board cancel', 'cancel'), action('Market Board', command(query, query.cursor), 'back')]));
         } else if (result.ok && result.action === 'confirm') {
             const name = itemName(result.productId), owner = text(result.ownerName, 'Merchant', 100);
+            const terms = 'You supply the materials and the crafting fee. No MP required.';
+            const risk = result.successRate != null && result.successRate < 100
+                ? 'Materials and the fee are spent even if crafting fails.' : '';
             let body = Html.font('Confirm craft', Html.COLOR.title) + '<br>' + Html.keyValueRows([
                 ['Product', Html.esc(name)], ['Quantity', amount(result.productCount || 1)], ['Fee', amount(result.price) + ' a'],
                 ['Crafter', Html.esc(owner)], ...(result.successRate == null ? [] : [['Success', amount(result.successRate) + '%']])
-            ]) + '<br>' + 'You supply the materials and the crafting fee.<br1>';
+            ]) + '<br>' + terms + '<br1>';
             if (result.materials?.length) body += Html.keyValueRows(result.materials.map(row => [amount(row.amount), Html.esc(itemName(row.selfId))]), { labelWidth: 60 }) + '<br>';
-            if (result.successRate != null && result.successRate < 100) body += Html.font('Materials and the fee are spent even if crafting fails.', Html.COLOR.warn) + '<br>';
+            if (risk) body += Html.font(risk, Html.COLOR.warn) + '<br>';
             send(session, page(body, Html.actionFooter([
                 { label: 'Craft', command: `board craft ${result.ownerId} ${result.recipeId} ${result.price} ${result.revision}` },
                 { label: 'Back', command: command(query, query.cursor) }])), detail(session, 'Confirm craft', request, result,
-                    result.successRate != null && result.successRate < 100 ? 'Materials and the fee are spent even if crafting fails.' : 'You supply the materials and the crafting fee.',
+                    risk ? 'No MP required. ' + risk : terms,
                     [['Quantity', amount(result.productCount || 1)], ['Fee', amount(result.price) + ' a'], ['Crafter', owner], ...(result.successRate == null ? [] : [['Success', amount(result.successRate) + '%']])],
                     [action('Craft', `board craft ${result.ownerId} ${result.recipeId} ${result.price} ${result.revision}`, 'primary'), action('Back to market', command(query, query.cursor), 'back')],
                     (result.materials || []).map(row => ({ itemId: row.selfId, name: itemName(row.selfId), quantity: amount(row.amount), mode: 'Required material' }))));
@@ -371,9 +408,12 @@ function create({ service = () => require('./PlayerBoardService'),
                         merchant_declined: 'The merchant cannot accept these terms now. No goods or payment were reserved.',
                         trade_unavailable: 'The trade could not be agreed. Please try again.',
                         craft_busy: 'A craft is already in progress. Please wait for its result.',
-                        craft_unavailable: 'Crafting is unavailable. Check the materials and try again.', location_unavailable: 'The merchant location is unavailable.' })[result.reason] || 'This offer is unavailable.'
+                        craft_unavailable: 'Crafting is unavailable. Check the materials and try again.', location_unavailable: 'The merchant location is unavailable.' })[result.reason] || Orders.messages[result.reason] || 'This offer is unavailable.'
                 : result.action === 'crafted' ? 'Craft completed.'
                     : result.action === 'craft_failed' ? 'Crafting failed. Materials and the fee were spent; no item was produced.'
+                    : result.action === 'completed' && result.exchange ? result.selling
+                        ? `Sold ${amount(result.amount)} units. Received ${amount(result.total - result.fee)} Adena after fees.`
+                        : `Bought ${amount(result.amount)} units for ${amount(result.total)} Adena.`
                     : result.action === 'completed' ? 'Trade completed. Goods and payment are delivered.'
                     : result.action === 'cancelled' ? 'Trade cancelled. Unused goods and payment are returned.'
                     : result.action === 'agreed' ? 'Agreed. Wait here for the merchant. Leaving cancels the trade.'
@@ -392,10 +432,15 @@ function create({ service = () => require('./PlayerBoardService'),
         const epoch = session?.nativeBoardEpoch;
         try {
             if (!session?.actor) return;
-            if (session.playerBoardAgreePending || session.playerBoardCraftPending) return;
+            if (session.playerBoardAgreePending || session.playerBoardCraftPending || session.playerBoardOrderPending) return;
+            if ((parts[1] === 'orders' || parts[1] === 'search' && session.playerBoardOrders?.side) && ordersAvailable(session)) {
+                if (session.playerBoardPreparation?.exchange) session.playerBoardPreparation = undefined;
+                return await orders.handle(session, parts);
+            }
+            session.playerBoardOrders = undefined;
             if (parts[1] === 'type') {
                 const value = parts.slice(2).join(' ');
-                const type = ({ 'All offers': 'all', Meetings: 'meeting', 'Private shops': 'shop' })[value] || value;
+                const type = ({ 'All offers': 'all', 'Global market': 'all', Meetings: 'meeting', 'Private shops': 'shop' })[value] || value;
                 const query = session.playerBoardView || normalize(session);
                 if (!TRADE_TYPES.includes(type) || query.side === 'workshop') return;
                 return applyFilter(session, { ...query, tradeType: type, cursor: null });
@@ -407,7 +452,7 @@ function create({ service = () => require('./PlayerBoardService'),
             }
             if (parts[1] === 'search') {
                 const searchText = parts.slice(2).join(' ').trim();
-                if (!searchText || searchText.length > 48 || /[\x00-\x1f$]/.test(searchText)) return show(session, session.playerBoardView || {}, 'Enter part of an item name to search.');
+                if (!searchText || searchText.length > 48 || /[\p{Cc}$]/u.test(searchText)) return show(session, session.playerBoardView || {}, 'Enter part of an item name to search.');
                 session.playerBoardSearch = searchText;
                 return search(session);
             }
@@ -437,9 +482,18 @@ function create({ service = () => require('./PlayerBoardService'),
                 if (cancelled?.ok === false) return show(session, session.playerBoardView || {}, 'The trade could not be cancelled. Try again.');
                 return show(session, session.playerBoardView || {}, 'Trade cancelled. Unused goods and payment are returned.');
             }
+            if (parts[1] === 'fill' && parts.length === 6 && globalMarket()) {
+                const prepared = session.playerBoardPreparation;
+                if (!prepared?.exchange || parts[2] !== String(prepared.id) || parts[3] !== String(prepared.lineId)
+                    || parts[4] !== String(prepared.revision) || parts[5] !== String(prepared.amount))
+                    return show(session, session.playerBoardView || {}, 'This offer has changed.');
+                session.playerBoardAgreePending = prepared;
+                try { return await answer(session, { ...prepared, confirmed: true }); }
+                finally { if (session.playerBoardAgreePending === prepared) session.playerBoardAgreePending = undefined; }
+            }
             if (parts[1] === 'agree' && parts.length === 2) {
                 const prepared = session.playerBoardPreparation;
-                if (!prepared) return show(session, session.playerBoardView || {}, 'This offer is unavailable.');
+                if (!prepared || prepared.exchange) return show(session, session.playerBoardView || {}, 'This offer is unavailable.');
                 session.playerBoardAgreePending = prepared;
                 try {
                     session.dataSendToMe(response().systemMessage.text('Trade in progress. Checking goods and payment.'));

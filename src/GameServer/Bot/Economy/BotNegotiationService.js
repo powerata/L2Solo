@@ -48,7 +48,7 @@ function templateFor(selfId) {
 }
 
 function safeItem(item) {
-    if (!item || item.fetchEquipped?.()) return false;
+    if (!item || item.fetchEquipped?.() || require('../../Items/ClanGear').isLoan(item)) return false;
     const kind = String(item.fetchKind?.() || '');
     if (Number(item.fetchSelfId?.() || 0) === 57) return false;
     if (kind === 'Other.Quest' || kind.endsWith('.Quest')) return false;

@@ -232,10 +232,20 @@ function shotRecipeInvestment(state, network, wish, row, survivalReserve) {
         || wish.plan?.kind !== 'craft' || Number(wish.plan.recipeId) !== row.recipeId) return row;
     const leaf = wish.plan.requirements?.find(input => input.key === `item:${row.itemId}`)?.plan;
     if (!leaf || leaf.missingAmount !== 1 || !Number.isFinite(wanted.inputCash) || wanted.inputCash < 0) return row;
-    const inputCash = wanted.inputCash;
+    // A series can change its source between acceptance and publication.
+    // Pay for whole pairs up front. Only crystals consumed by the order
+    // reduce its margin, as in the production planner.
+    const dual = wish.plan.requirements.find(input => input.plan?.improvement?.kind === 'dual_crystals')?.plan;
+    const inputCash = dual ? Math.max(wanted.inputCash, wish.price - (leaf.basePrice || 0)) : wanted.inputCash;
+    const retained = dual ? Math.max(0, dual.batches * dual.improvement.net - dual.missingAmount) * dual.improvement.unitPrice : 0;
+    // The wallet's marginal value may fall after a large purchase. It
+    // cannot raise a recipe bid above the series' actual cash receipts.
+    const seriesLimit = network.hourAdena > 0 && Number.isFinite(wish.fullValueHours)
+        ? wish.fullValueHours * network.hourAdena : Infinity;
     const funded = { ...state, stats: { ...state.stats,
         money: Funding.packetFor(network, network.hourAdena, survivalReserve ?? Funding.operatingReserve(state)) } };
-    const cap = Math.max(0, Math.floor(Math.min(Number(wanted.maxSpend), wish.valueHours / network.moneyPrice - inputCash,
+    const cap = Math.max(0, Math.floor(Math.min(Number(wanted.maxSpend),
+        Math.min(seriesLimit, wish.valueHours / network.moneyPrice) - Math.max(0, inputCash - retained),
         Funding.spendable(funded, 0, Funding.intentTerms(row)) - inputCash)));
     return { ...row, worth: cap, valueHours: cap * network.moneyPrice, shotRecipeInvestment: true };
 }

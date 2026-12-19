@@ -6,7 +6,6 @@ const Recipes = invoke('GameServer/Items/C4RecipeItems');
 const Codec = require('../src/GameServer/Bot/Economy/RecipeBookCodec');
 const { rowOf } = require('../src/GameServer/AfkTrade/BoardIndex');
 const probe = require('./helpers/workerEconomyDecision');
-const Craft = require('../src/GameServer/Bot/Economy/WealthCraftPolicy');
 const recipe = Recipes.resolveByRecipeId(79);
 const state = { characterId: 910001, accountName: 'bot_pop_recipe_test', name: 'RecipeSmith', phase: 'cold',
     activity: 'shopping', currentRegion: 'Giran', homeRegion: 'Giran', level: 60, adena: 1000000,
@@ -33,9 +32,7 @@ const pages = rows => [{ tables: [{ name: 'board', from: null, to: 0, full: true
     assert(!known.selected.wealth.scroll, 'learned scroll is not bought twice');
     // The planner's answer per mode stands while what it reads holds: an ask of
     // another mode keeps the route rows; a visit's plan serves its step's clock only.
-    const level = invoke('GameServer/Bot/Economy/CraftEligibility').craftLevelFor(state);
-    const baseMp = Array.from({ length: 300 }, (_, k) => 1000 - k).find(mp => Craft.sameCraftMp(level, mp, mp + 1));
-    const crafter = { ...state, vitals: { ...state.vitals, mp: baseMp } };
+    const crafter = { ...state, vitals: { ...state.vitals, mp: 0 } };
     const reuse = await probe(crafter, { recipes: { recipeBook: Codec.pack([recipe.recipeId]) }, tablePages: pages(withoutScroll),
         plannerReuse: {} });
     assert.deepEqual(reuse.first, { wish: 1, showcase: 1 }, 'one build per mode; the step\'s second visit plan ask joins');

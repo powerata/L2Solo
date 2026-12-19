@@ -55,11 +55,11 @@ Object.assign(adapters, { 'GameServer/Bot/Economy/PersonalWarehouseIndex': { sal
     'GameServer/Inventory/ShotStock': { keptAmounts: () => ({}) },
     'GameServer/Bot/AI/HealingPotionStock': { keptAmounts: () => ({}) },
     'GameServer/Bot/Travel/ScrollStock': { keptAmounts: () => ({}) } });
-// Task 2 readers: MP per hour, exit value, combat profile and spoil
+// Task 2 readers: craft executor, exit value, combat profile and spoil
 // eligibility come from their own modules (one reader each).
 Object.assign(adapters, {
     'GameServer/Bot/Population/ColdOccupationSources': {
-        craftLabour: state => ({ executor: state.phase === 'hot' ? 'hot' : 'cold', mpCapacity: 1000, mpPerHour: 120000 }),
+        craftLabour: state => ({ executor: state.phase === 'hot' ? 'hot' : 'cold' }),
         exitValue: function* () { return 0; } },
     'GameServer/Bot/Population/ColdKillRewards': { spoilerFor: () => false } });
 adapters['GameServer/Bot/Population/ColdCombatProfile'].profileFor = () => ({ maxMp: 1000 });
@@ -96,6 +96,7 @@ const network = load('WishNetwork.js', name => {
     throw Error(name);
 });
 const provider = load('WishProviders.js', name => {
+    if (name === '../../AfkTrade/BoardRules') return require('../src/GameServer/AfkTrade/BoardRules');
     if (name === '../../Items/SoulCrystalProgression') return adapters['GameServer/Items/SoulCrystalProgression'];
     if (name === '../../Items/C4DualSwordCombinations') return adapters['GameServer/Items/C4DualSwordCombinations'];
     if (name === './PurchaseFunding') return require('../src/GameServer/Bot/Economy/PurchaseFunding');
@@ -113,6 +114,7 @@ const provider = load('WishProviders.js', name => {
     if (name.endsWith('BoardIndex')) return { SELL: 1 };
     if (name === './BotImprovementPolicy') return { isCaster: () => false };
     if (name === './BotLuxuryExchange') return { recipes: () => new Map() };
+    if (name === './CrafterRecipeLibrary') return { isCrafter: () => false };
     if (name === './WishPurchaseEvidence') return require('../src/GameServer/Bot/Economy/WishPurchaseEvidence');
     if (name === './WealthCraftDecision') return { freeAmount: (state, row) => Number(row.amount || 0) };
     throw Error(name);
@@ -366,32 +368,30 @@ console.log('PASS native capture/transport/view: rich funded urgency, unknown ar
     stub.craftLabour = Occupation.craftLabour;
     Object.assign(recipe, { mpCost: 30, successRate: 70 });
     state.stats = { ...state.stats, classId: 1, recipes: [301] };
-    state.vitals = { hp: 1000, maxHp: 1000, mp: 1000, maxMp: 1000 };
+    state.vitals = { hp: 1000, maxHp: 1000, mp: 0, maxMp: 1000 };
     try {
-        assert.equal(Occupation.craftLabour({ ...state, vitals: {} }, 1, () => ({ maxMp: 600 })).mpCapacity, 600,
-            'no stored MP cap: the combat profile supplies it');
         for (const phase of ['cold', 'hot']) {
             state.phase = phase;
-            const labour = Occupation.craftLabour(state, 1);
-            assert(labour.mpPerHour > 0, phase);
+            const labour = Occupation.craftLabour(state);
+            assert.deepEqual(labour, { executor: phase });
             const path = run(true).nodes.find(row => row.key === 'item:101').paths.find(row => row.kind === 'craft');
             assert(path, phase);
             const direct = Profit.craftFacts(recipe, { batches: 1, ...labour });
             // The producer's own context builder carries the same labour facts.
             const producerContext = Profit.contextFor(state, 1);
-            for (const field of ['executor', 'mpCapacity', 'mpPerHour']) assert.equal(producerContext[field], labour[field], `${phase} ${field}`);
+            assert.equal(producerContext.executor, phase);
             const producer = Basket.basketFor(recipe, whole, () => null, 1, { ...labour, hourAdena: 100 }).facts;
             for (const facts of [direct, producer]) {
                 assert.equal(facts.status, 'ready', phase);
                 assert.equal(path.successProbability, facts.successProbability, phase);
                 assert.equal(path.perCommand, facts.perCommand, phase);
                 assert.equal(path.productCount, facts.productCount, phase);
-                assert.equal(path.costHours, facts.labourHours, phase);
+                assert.equal(path.costHours, 1 / 3600, 'one action step per craft command');
+                assert.equal(facts.labourHours, 0, 'old recipe MP cannot limit a craft or price recovery time');
                 assert.deepEqual(path.grossRequirements.map(row => [row.key, row.amount]),
                     [...facts.gross].map(([id, amount]) => [`item:${id}`, amount]), phase);
             }
-            // floor(1000 MP / 30 per batch) = 33 batches per cold command; a hot bot crafts one.
-            assert.equal(path.perCommand, phase === 'hot' ? 1 : 33, phase);
+            assert.equal(path.perCommand, phase === 'hot' ? 1 : 64, phase);
             assert.equal(path.successProbability, .7, phase);
         }
     } finally {
@@ -402,7 +402,7 @@ console.log('PASS native capture/transport/view: rich funded urgency, unknown ar
         if (saved.phase === undefined) delete state.phase;
     }
 }
-console.log('PASS identical craft facts: wish path = craftFacts = producer basket, cold 33 per command, hot 1');
+console.log('PASS identical craft facts at zero MP, cold 64 per command, hot 1');
 
 // A fighter buys a published service instead of pretending to learn a dwarf recipe.
 ownCraft = false;

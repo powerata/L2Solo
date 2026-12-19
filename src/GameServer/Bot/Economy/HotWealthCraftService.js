@@ -14,7 +14,7 @@ function canStart(session, leaf) {
     // body does not try it again each tick (WealthCraftDecision.refused).
     return !!recipe && Number(recipe.productId) === Number(leaf.rootKey.slice(7))
         && !require('./WealthCraftDecision').refused({ stats: DecisionEvents.statsFor(session) }, recipe.recipeId)
-        && !actor.isDead?.() && Number(actor.fetchHp?.()) > 0 && Number(actor.fetchMp?.()) >= Number(recipe.mpCost)
+        && !actor.isDead?.() && Number(actor.fetchHp?.()) > 0
         && Number(actor.fetchPrivateStoreType?.() || 0) === 0 && !actor.state?.fetchHits?.() && !actor.state?.fetchCasts?.()
         && !session.currentTargetId && !session.partyCompanion && !session.followPlayerSession && !session.hotBackgroundPartyId;
 }
@@ -37,7 +37,7 @@ function review(session, context) {
         const permitted = state => registered?.actor === actor && registered?.session === session && registered.retired !== true
             && World.registeredActorById(Number(actor.fetchId())) === registered && session.actor === actor
             && actor.fetchIsOnline?.() !== false && !actor.isDead?.() && state.phase === 'hot'
-            && state.vitals.hp > 0 && state.vitals.mp >= Number(recipe.mpCost)
+            && state.vitals.hp > 0
             && Number(actor.fetchPrivateStoreType?.() || 0) === 0 && !actor.state?.fetchHits?.() && !actor.state?.fetchCasts?.()
             && !session.currentTargetId && !session.partyCompanion && !session.followPlayerSession
             && !session.hotBackgroundPartyId && !state.party?.partyId && !state.partyId
@@ -56,14 +56,14 @@ function review(session, context) {
             return opportunity && opportunity.basket.purchases.length === 0 ? opportunity : null;
         };
         // A craft refused at the act is not picked again until the next town look
-        // (WealthCraftDecision.refusedMark), as a far bot's; short of MP is no fault
-        // of the craft. Only a refusal of the decision the body still holds marks it: a
+        // (WealthCraftDecision.refusedMark), as a far bot's.
+        // Only a refusal of the decision the body still holds marks it: a
         // newer decision was built on newer facts. The mark is a body key: the near post
         // the rejection raised runs after this turn and carries it.
         const reject = state => {
-            if (DecisionEvents.rejectSession(session, accepted, `wealth:${refusal.reason || 'source'}`)
-                && refusal.reason !== 'mp_changed') DecisionEvents.replaceStats(session, { ...DecisionEvents.statsFor(session),
-                wealthRefused: require('./WealthCraftDecision').refusedMark(state, recipe.recipeId) });
+            if (DecisionEvents.rejectSession(session, accepted, `wealth:${refusal.reason || 'source'}`))
+                DecisionEvents.replaceStats(session, { ...DecisionEvents.statsFor(session),
+                    wealthRefused: require('./WealthCraftDecision').refusedMark(state, recipe.recipeId) });
         };
         const packet = context.statsPacket || DecisionEvents.statsFor(session);
         const accepted = { characterId: Number(actor.fetchId()), stats: { decisionSeq: packet.decisionSeq, activityLeaf: packet.activityLeaf,

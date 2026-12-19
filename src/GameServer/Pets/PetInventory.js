@@ -1,3 +1,4 @@
+const ClanGear = require('../Items/ClanGear');
 const ItemTemplateIndex = require('../Item/ItemTemplateIndex');
 const Rules = require('./PetRules');
 const { gear } = require('../../../data/Pets/c4-gear.json');
@@ -73,7 +74,7 @@ function transfer(session, itemId, amount, direction) {
         if (active(session) !== pet) throw new Error('Pet changed');
         const item = direction === 'deposit' ? session.actor.backpack.fetchItemRaw(itemId) : items(pet).find(item => item.fetchId() === itemId);
         if (!item || !Number.isSafeInteger(amount) || amount < 1 || amount > item.fetchAmount() || (!item.fetchStackable() && amount !== 1)) throw new Error('Invalid item transfer');
-        if (item.fetchKind().includes('Quest') || Rules.TYPES[item.fetchSelfId()] || item.fetchEquipped()) throw new Error('Item cannot be transferred');
+        if (item.fetchKind().includes('Quest') || Rules.TYPES[item.fetchSelfId()] || item.fetchEquipped() || ClanGear.isLoan(item)) throw new Error('Item cannot be transferred');
         if (direction === 'deposit' && items(pet).reduce((sum, entry) => sum + entry.fetchMass() * entry.fetchAmount(), 0) + item.fetchMass() * amount > Rules.POLICY.inventoryWeight) throw new Error('Pet weight limit');
         return apply(pet, { direction, itemId, amount, stackable: item.fetchStackable() });
     });

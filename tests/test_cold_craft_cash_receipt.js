@@ -2,6 +2,7 @@
 const assert = require('node:assert/strict');
 require('./helpers/databaseIsolation');
 const isolated = require('./helpers/isolatedSocialDatabase')('cold-craft-cash-receipt');
+process.env.BOT_GLOBAL_MARKET = 'false';
 require('../src/Global');
 isolated.assertConfigured(options.default);
 const DataCache = invoke('GameServer/DataCache');

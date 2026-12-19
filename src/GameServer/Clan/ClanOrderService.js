@@ -174,20 +174,14 @@ async function deliveryContext(order, clan) {
         clanMemberStates(clan)
     ]);
     const deliveredAmount = deliveries.reduce((sum, entry) => sum + Math.max(0, number(entry.amount)), 0);
-    const item = itemTemplate(order.itemId);
-    const scored = states
-        .map((state) => ({
-            state,
-            score: PartyLootAllocator.recipientScore(state, {
-                selfId: number(order.itemId),
-                name: String(order.itemName || item?.template?.name || `Item ${order.itemId}`),
-                kind: String(item?.template?.kind || '')
-            }, new Map())
-        }))
-        .filter((candidate) => Number.isFinite(candidate.score))
-        .sort((left, right) => right.score - left.score
-            || number(left.state.characterId) - number(right.state.characterId));
-    const next = scored[0]?.state || null;
+    const exchange = require('./ClanWarehouseEquipmentService');
+    const available = await Database.fetchClanWarehouseItems(clan.id);
+    const stock = available.find(row => row.selfId === order.itemId && row.amount > row.reservedAmount)
+        || { selfId: Number(order.itemId), amount: 1 };
+    const roster = await exchange.rosterFor(clan);
+    const eligible = roster.filter(row => states.some(state => state.characterId === row.member.id));
+    const winner = exchange.rank(clan, eligible, stock, [], available)[0];
+    const next = winner && states.find(state => state.characterId === winner.member.id);
     const recipientStates = new Map(states.map((state) => [number(state.characterId), state]));
     const recipients = deliveries.map((entry) => ({
         ...(deliveryMember(recipientStates.get(number(entry.characterId))) || {
@@ -200,6 +194,13 @@ async function deliveryContext(order, clan) {
         deliveredAt: number(entry.createdAt) || null
     }));
     const nextRecipient = deliveryMember(next);
+    // Ordering one piece is a valid way to collect a set over several
+    // orders. It stays in stock until the entire outfit can be issued.
+    if (!winner && require('./ClanArmorSet').isPart(order.itemId) && (warehouseAmount || !deliveredAmount)) {
+        const total = Math.min(number(order.amount), deliveredAmount + warehouseAmount);
+        return { kind: 'clan_warehouse', status: total >= order.amount ? 'delivered' : 'collecting',
+            warehouseAmount, deliveredAmount: total, recipients, nextRecipient: null };
+    }
     const remaining = Math.max(0, number(order.amount) - deliveredAmount);
     const busy = !!next && (String(next.phase || '') !== 'cold'
         || !!String(next.party?.partyId || ''));
@@ -211,6 +212,9 @@ async function deliveryContext(order, clan) {
                 : warehouseAmount > 0 && busy ? 'waiting_member'
                     : warehouseAmount > 0 ? 'ready' : 'collecting',
         warehouseAmount,
+        ...(winner?.fit.parts ? { productId: winner.fit.parts.find(p => p.warehouseId === stock.id)?.selfId } : {}),
+        ...(winner?.fit.setId ? { setId: winner.fit.setId, warehouseIds: winner.fit.parts.filter(p => p.warehouseId)
+            .map(p => p.warehouseId) } : {}),
         deliveredAmount: Math.min(number(order.amount), deliveredAmount),
         recipients,
         nextRecipient
@@ -232,28 +236,17 @@ async function deliverAvailable(order, clan) {
         const state = await LifeState.findByCharacterId(delivery.nextRecipient.memberId);
         if (!state) return { delivered, code: 'no_equipment_beneficiary' };
         const copyIndex = delivery.deliveredAmount;
-        const transfer = await Database.transferClanWarehouseToMember({
-            clanId: clan.id,
-            characterId: state.characterId,
-            selfId: order.itemId,
-            amount: 1,
-            goalKey: `player-order:${number(order.id)}:delivery:${copyIndex}:${number(state.characterId)}`,
-            expectedSimulationRevision: number(state.simulation?.revision)
+        const stock = (await Database.fetchClanWarehouseItems(clan.id))
+            .find(row => row.selfId === order.itemId && row.amount > row.reservedAmount);
+        if (!stock || state.phase !== 'cold' || state.party?.partyId) return { delivered, code: 'waiting_member' };
+        const transfer = await require('./ClanWarehouseEquipmentService').exchangeCold({
+            clanId: clan.id, characterId: state.characterId, warehouseId: stock.id, expectedPhase: 'cold',
+            setId: delivery.setId, warehouseIds: delivery.warehouseIds, productId: delivery.productId,
+            orderKey: `player-order:${number(order.id)}:delivery:${copyIndex}:${number(state.characterId)}`
         });
         lastCode = String(transfer?.code || 'warehouse_transfer_failed');
         if (!transfer?.ok) return { delivered, code: lastCode };
-        invoke('GameServer/Bot/AI/BotClanChat').onWithdrawal(state, transfer);
-        if (lastCode !== 'warehouse_withdraw_already_applied') {
-            const refreshed = await LifeState.refreshInventory({
-                ...state,
-                simulation: {
-                    ...(state.simulation || {}),
-                    revision: number(transfer.simulationRevision, number(state.simulation?.revision))
-                }
-            }, { equip: true });
-            await LifeState.upsertState(refreshed, 'clan_order_delivery');
-            delivered += Math.max(0, number(transfer.amount));
-        }
+        delivered++;
     }
     return { delivered, code: 'clan_order_delivered' };
 }
@@ -305,7 +298,7 @@ async function buildGoal(order, clan, options = {}) {
         ? await OrderCrafting.planFor(order, clan, number(order.amount) - acquisitionProgress, options)
         : planFor(order, clan, acquisitionProgress, options);
     if (delivery.kind === 'best_upgrade' && progress < number(order.amount)) {
-        if (!delivery.nextRecipient) {
+        if (!delivery.nextRecipient && !require('./ClanArmorSet').isPart(order.itemId)) {
             plan = { ...plan, kind: 'prepare', reasonCode: 'no_equipment_beneficiary', selectedAt: Date.now(),
                 ...(plan.craft ? { craft: { ...plan.craft, stage: 'blocked' } } : {}) };
         } else if (acquisitionProgress >= number(order.amount)) {

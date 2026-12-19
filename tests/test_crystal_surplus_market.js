@@ -1,4 +1,5 @@
 'use strict';
+process.env.BOT_GLOBAL_MARKET = 'false'; // Exercises conditional quotes and delivery at trade meetings.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 require('./helpers/databaseIsolation');
@@ -436,4 +437,4 @@ async function run() {
         'the newer project does not claim the older project’s purchase');
     console.log('Crystal surplus: market-only sales, full board, review, reservations, native publication and settlement passed');
 }
-run().then(() => process.exit(0)).catch(error => { console.error(error); process.exit(1); });
+run().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => { await Database.close(); });

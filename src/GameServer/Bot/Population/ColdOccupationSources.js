@@ -14,12 +14,11 @@ const OfferQuery = require('../Economy/OfferQuery');
 const ShotSalePolicy = require('../Economy/ProductionSalePolicy');
 const { QUOTE_DEPTH } = Price;
 const EMPTY = Object.freeze([]);
-let npcOfferView, mpRates, townByName, townOrdinal, gearByRank;
+let npcOfferView, townByName, townOrdinal, gearByRank;
 const npcOffersFor = id => npcOfferView?.offersFor(id) || EMPTY;
 
 function initialise() {
-    if (mpRates) return;
-    mpRates = new Map();
+    if (npcOfferView) return;
     gearByRank = new Map();
     townByName = new Map(); townOrdinal = new Map();
     for (const town of Object.values(Towns.towns)) { townOrdinal.set(town.name, townOrdinal.size); townByName.set(town.name, town); }
@@ -28,9 +27,6 @@ function initialise() {
     npcOfferView = require('../../Knowledge/GameDataCatalogue').native().npcTownOffers();
     require('../../Knowledge/CrystalCatalog').coldGearByRank(Data.items || [],
         item => invoke('GameServer/Bot/Economy/MarketCounters').counterOf(item.selfId), gearByRank);
-    // Exact native seated recovery is static in class/level on this branch.
-    const Rest = invoke('GameServer/Bot/Population/ColdRest');
-    require('../../Knowledge/RecoveryCatalog').seatedMpRates(Data.classTemplates, Rest, mpRates);
 }
 
 // What a build holds back is the owner's reading, the one the act and the
@@ -90,22 +86,9 @@ function* exitValue(state, id, board = null) {
     return Number.isFinite(value) ? Math.max(0, value) : NaN;
 }
 
-// Seated MP recovery per hour, one reader for the wish and the producer.
-function mpPerHour(state) {
-    initialise();
-    return mpRates.get(Number(state.stats?.classId ?? state.classId))?.[Number(state.level)];
-}
-
-// The native craft executor's facts, one reader for the wish and the
-// producer: a hot bot crafts one batch per command; a cold command is bound
-// by the MP cap the executor's vitals carry (the combat profile only when
-// none is stored); seated recovery prices the labour.
-function craftLabour(state, timestamp = Date.now(), profile = null) {
-    if (state.phase === 'hot') return { executor: 'hot', mpCapacity: Infinity, mpPerHour: mpPerHour(state) };
-    const stored = Number(state.vitals?.maxMp);
-    const mpCapacity = stored > 0 ? stored : Number((profile ? profile()
-        : invoke('GameServer/Bot/Population/ColdCombatProfile').profileFor(state, timestamp))?.maxMp);
-    return { executor: 'cold', mpCapacity, mpPerHour: mpPerHour(state) };
+// Executors still have different batch limits. Neither needs to rest for crafting.
+function craftLabour(state) {
+    return { executor: state.phase === 'hot' ? 'hot' : 'cold' };
 }
 
 // A bot with no plan hunts on and shops nothing: each reason says so once per
@@ -143,7 +126,7 @@ function* prepare(state, { board, timestamp, read = () => {}, readScope = () => 
     const readyTrip = Array.isArray(readyRows) && readyRows.length === EconomicTrip.towns.length
         ? EconomicTrip.preparedReader(readyRows, { hourAdena: Number(Packet.hourAdena(packet)) }) : null;
     const context = { timestamp, state, insideContext: true, hourAdena: Number(Packet.hourAdena(packet)), moneyPrice: Number(Packet.moneyPrice(packet)),
-        refillReserve: Number(Packet.refillReserve(packet)), ...craftLabour(state, timestamp),
+        refillReserve: Number(Packet.refillReserve(packet)), ...craftLabour(state),
         independentPrice: id => ownStock.get(Number(id))?.unitValue ?? NaN, worth: id => ownStock.get(Number(id))?.unitValue ?? NaN };
     const ensureTrip = function* (town) {
         const index = townOrdinal.get(town);
@@ -167,14 +150,15 @@ function* prepare(state, { board, timestamp, read = () => {}, readScope = () => 
             Math.max(0, Number(stock.target || 0))));
         ownStock.set(id, { count: amount, unitValue: value }); yield 'stock';
     }
-    const prepareExits = function* (owner, recipe, template) {
+    const prepareExits = function* (owner, recipe) {
         const result = []; read(recipe.productId);
         for (const line of Price.productionBids(board, recipe.productId)) {
             if (Number(line.ownerId) === Number(owner.characterId) || Number(line.enchant || 0)
                 || !personalOfferAllowed(line, owner)) { yield 'quote'; continue; }
-            const details = yield* ensureTrip(line.town);
-            result.push({ type: 'afk', conditional: line.custodyPolicy === 1, offer: line, price: Number(line.price), count: Number(line.count), town: line.town,
-                trip: trip(line.town), tripDetails: details, repeatable: false });
+            const town = ShotSalePolicy.deliveryTown(owner, line);
+            const details = yield* ensureTrip(town);
+            result.push({ type: 'afk', conditional: line.custodyPolicy === 1, offer: line, price: Number(line.price), count: Number(line.count), town,
+                trip: trip(town), tripDetails: details, repeatable: false });
             yield 'quote';
         }
         for (const exit of result) {
@@ -245,7 +229,7 @@ function* prepare(state, { board, timestamp, read = () => {}, readScope = () => 
                 if (Number(line.ownerId) !== Number(state.characterId) && !Number(line.enchant || 0) && Number(line.price) > 0
                     && OfferQuery.admits(line, state)) {
                     yield { ...gear, source: 'afk', price: Number(line.price), cash: Number(line.price), count: Number(line.count),
-                        town: line.town, ownerId: Number(line.ownerId), offer: line };
+                        town: ShotSalePolicy.deliveryTown(state, line), ownerId: Number(line.ownerId), offer: line };
                 } else yield null;
             }
         }

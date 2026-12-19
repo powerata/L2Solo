@@ -916,10 +916,45 @@ try {
         'the final combat boundary must reject raid minion templates even without a live boss link');
     assert.strictEqual(protectedMinionGenerics.attacks.length, 0, 'a bot must not basic-attack a raid minion');
 
-    const groupCaster = bot(15, [skill(1177, { spell:true, mp:5 })], 100, 'Weapon.Blunt');
+    const groupCaster = bot(12, [skill(1230, { spell:true, mp:5 })], 100, 'Weapon.Blunt');
     const groupSession = {};
     BotAI.executePvPCombat(groupSession, groupCaster, npc(11125), generics(), {party:true});
     assert(groupSession.lastCombatDecision.reasons.includes('class_mode:party_pvp'), 'resolved party context reaches native offensive scoring for the leader');
+    const healer = bot(15, [skill(1177, { spell:true, mp:5 })], 100, 'Weapon.Blunt');
+    const healerActions = generics();
+    BotAI.executePvPCombat({}, healer, npc(11126), healerActions, {party:true});
+    assert.strictEqual(healerActions.skills.length + healerActions.attacks.length, 0, 'party cleric must not nuke or swing');
+
+    const policy = invoke('GameServer/Bot/AI/BotPvpPolicy');
+    for (const id of [15, 16, 17, 29, 30, 42, 43, 97, 98]) assert(policy.supportOnly({ classId: id, level: 76 }));
+    for (const id of [21, 34, 51, 52]) assert(!policy.supportOnly({ classId: id, level: 76 }));
+    assert(!policy.supportOnly({ classId: 15, level: 19 }));
+    for (const [classId, threshold, old, learned] of [
+        [11, 20, 1177, 1220], [12, 40, 1220, 1230], [27, 40, 1175, 1235], [40, 40, 1178, 1239],
+        [9, 40, 56, 19], [24, 40, 56, 19], [37, 40, 56, 19], [8, 40, 16, 263]
+    ]) {
+        const trainee = bot(classId, [skill(old)]);
+        trainee.level = threshold;
+        const ids = () => policy.kit(trainee).attacks.map(s => s.fetchSelfId());
+        assert.deepStrictEqual(ids(), [old], 'no replacement learned yet');
+        trainee.skillset.skills.push(skill(learned));
+        assert.deepStrictEqual(ids(), [learned], 'learning invalidates cached PvP choices');
+        trainee.level--;
+        assert.deepStrictEqual(new Set(ids()), new Set([old, learned]), 'threshold applies to this profession');
+        const profile = { classId, level: threshold, skills: [{ selfId: old }, { selfId: learned }] };
+        assert.deepStrictEqual(policy.coldProfile(profile).skills, [{ selfId: learned }]);
+        assert.strictEqual(profile.skills.length, 2, 'shared PvE profile is intact');
+    }
+    const promoted = bot(92, [skill(56, { power: 9999 }), skill(19)], 100, 'Weapon.Bow');
+    promoted.level = 76;
+    const shots = generics();
+    BotAI.executePvPCombat({}, promoted, npc(11127), shots);
+    assert.strictEqual(shots.skills[0].selfId, 19, 'third profession inherits the hard filter');
+    promoted.canUseSkill = sk => sk.fetchSelfId() !== 19;
+    const waiting = generics();
+    BotAI.executePvPCombat({}, promoted, npc(11128), waiting);
+    assert.strictEqual(waiting.skills.length, 0, 'reuse does not re-enable a retired skill');
+    assert.strictEqual(waiting.attacks.length, 1, 'fall back to the bow');
 
     console.log('Bot combat skill selection checks passed');
 } finally {

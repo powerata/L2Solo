@@ -39,7 +39,8 @@ function sealedHeld(inventory, accept = null) {
     let found = null;
     for (const key in inventory) {
         const item = inventory[key];
-        if (Number(item?.amount) > 0 && bySource.has(Number(item.selfId)) && (!accept || accept(item))) {
+        if (Number(item?.amount) > 0 && bySource.has(Number(item.selfId)) && !item.clanOwnerId
+            && !(item.instances?.length && item.instances.every(copy => copy.clanOwnerId)) && (!accept || accept(item))) {
             found = item;
             break;
         }

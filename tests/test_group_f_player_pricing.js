@@ -1,3 +1,4 @@
+process.env.BOT_GLOBAL_MARKET = 'false'; // Compares fixed merchant prices with untaxed local board fills.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');

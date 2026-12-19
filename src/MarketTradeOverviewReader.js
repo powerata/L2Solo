@@ -86,4 +86,13 @@ function read(nextPath, options = {}) {
 // Counters of the worker's window reuse and its heap, as of its last answer.
 function stats() { return { ...workerStats, v8Heap: workerHeap }; }
 
-module.exports = { read, stats };
+async function close() {
+    const instance = worker;
+    worker = null;
+    databasePath = null;
+    workerStats = workerHeap = null;
+    rejectPending(new Error('market_overview_closed'));
+    if (instance) await instance.terminate();
+}
+
+module.exports = { read, stats, close };

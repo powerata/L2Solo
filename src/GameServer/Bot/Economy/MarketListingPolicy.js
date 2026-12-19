@@ -25,7 +25,7 @@ function isGear(item = {}) {
 
 // Public interest and recent completed purchases earn scarce board space.
 // Quote depth is a ranking signal, never funded or guaranteed receipts.
-// Unobserved stock uses the old stable price order only for spare places.
+// Without a demand signal, give surplus scrolls room before other unpriced stock.
 // A graded shot in demand comes before everything else, gear in the places
 // left (our rule): the crafters are the bots' only graded shot seller, and a
 // hunter without its shots loses part of every fight, while a gear buyer
@@ -43,12 +43,14 @@ function prioritizeListings(listings = [], { board, characterId = 0, timestamp =
         const interest = bidUnits > 0 && bidPrice >= price ? 2 : bidUnits > 0 || flow ? 1 : 0;
         return [interest > 0 && !item.enchant && GRADED_SHOTS.has(Number(item.selfId)) ? 1 : 0, interest,
             Math.max(Math.min(count, bidUnits) * Math.min(price, bidPrice),
-                Math.min(count, flow?.applicableUnits || 0) * price)];
+                Math.min(count, flow?.applicableUnits || 0) * price),
+            Number(!interest && ItemDisposition.isGlobalRecipe(item))];
     };
     const scores = new Map(listings.map(item => [item, score(item)]));
     return listings.slice().sort((left, right) => scores.get(right)[0] - scores.get(left)[0]
         || scores.get(right)[1] - scores.get(left)[1]
         || scores.get(right)[2] - scores.get(left)[2]
+        || scores.get(right)[3] - scores.get(left)[3]
         || Number(right.price || 0) - Number(left.price || 0)
         || Number(right.enchant || 0) - Number(left.enchant || 0)
         || Number(isGear(right)) - Number(isGear(left))
@@ -69,7 +71,7 @@ function classify(state, item) {
     if (!invoke('GameServer/Items/ItemAcquisitionCatalog').hasSource(item.selfId) && !ItemDisposition.isSkillBookItem(item))
         return { action: 'ignore', reason: 'no_acquisition_source' };
     if (!LotPolicy.viable(item)) return { action: 'ignore', reason: 'invalid_item' };
-    if (ItemDisposition.isNpcOnlyItem(item, undefined, state)) {
+    if (ItemDisposition.isNpcOnlyItem(item)) {
         return { action: 'npc', reason: 'npc_only_item' };
     }
     return { action: 'market', reason: 'market' };
@@ -236,7 +238,7 @@ function evaluate(state, options = {}) {
     const decisions = [];
     const forBoard = [];
     const dispose = (item, canList) => {
-        const marketOnly = ItemDisposition.isGradeCrystal(item) || !!ItemDisposition.gnomeStock(state, item.selfId);
+        const marketOnly = ItemDisposition.isMarketOnly(item) || !!ItemDisposition.gnomeStock(state, item.selfId);
         const town = MarketTownPolicy.targetTownForItems(state, [item], options);
         const chosen = disposition(item, {
             town, room: canList && (options.stockQuotes === true || marketOnly) ? 1
@@ -316,9 +318,9 @@ function evaluate(state, options = {}) {
     const chosen = new Set(prioritizeListings(decisions.filter(row => row.action === 'list').map(row => row.item), ctx).slice(0, slots));
     for (const decision of decisions) {
         if (decision.action !== 'list' || chosen.has(decision.item)) continue;
-        // Grade crystals wait for a market slot; cleanup must not turn them
+        // Market-only goods wait for a slot. Cleanup must not turn them
         // into NPC receipts when more expensive loot fills the board.
-        decision.action = ItemDisposition.isGradeCrystal(decision.item) || ItemDisposition.gnomeStock(state, decision.item.selfId)
+        decision.action = ItemDisposition.isMarketOnly(decision.item) || ItemDisposition.gnomeStock(state, decision.item.selfId)
             ? 'keep' : liquidate ? 'npc' : 'warehouse';
         decision.reason = 'no_board_slot';
     }

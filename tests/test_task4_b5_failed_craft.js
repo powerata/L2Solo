@@ -26,12 +26,12 @@ const workshopLoc = { locX: 83396, locY: 147904, locZ: -3400 };
 Data.init();
 const amount = async (id, selfId) => Native.amount(await Database.fetchItems(id), selfId);
 const current = async id => Life.acceptLifecycleRow((await Database.execute(['SELECT * FROM bot_life_state WHERE characterId=?', [id]]))[0]);
-const uncertain = Object.values(Recipes.loadRecipeItems()).find(row => row.type === 'dwarven' && row.successRate < 100 && row.mpCost > 0);
+const uncertain = Object.values(Recipes.loadRecipeItems()).find(row => row.type === 'dwarven' && row.successRate < 100);
 const product = () => Data.items.find(row => Number(row.selfId) === Number(uncertain.productId));
 const productRow = batches => ({ selfId: uncertain.productId, amount: uncertain.productCount * batches,
     stackable: !!product().etc?.stackable, slot: Number(product().etc?.slot || 0) });
 
-// A crafter that knows the recipe, holds `batches` full input sets and the MP for them.
+// The crafter holds all required inputs and has zero MP.
 async function crafter(id, batches) {
     const account = `bot_b5_failed_${id}`;
     await Native.character(Database, id, 'Failed' + id, account);
@@ -43,10 +43,9 @@ async function crafter(id, batches) {
         const row = await Database.setItem(id, { selfId: m.selfId, name: 'Failure material', amount: m.amount * batches });
         materials.push({ id: row.insertId, selfId: m.selfId, amount: m.amount * batches });
     }
-    const mp = uncertain.mpCost * batches;
     await Life.upsertState({ characterId: id, accountName: account, name: 'Failed' + id, level: 60, exp: 0, sp: 0,
         adena: 10000, phase: 'cold', activity: 'crafting', homeRegion: 'Giran', currentRegion: 'Giran',
-        loc: { x: 83000, y: 148000, z: -3400 }, vitals: { hp: 100, maxHp: 100, mp, maxMp: mp },
+        loc: { x: 83000, y: 148000, z: -3400 }, vitals: { hp: 100, maxHp: 100, mp: 0, maxMp: 100 },
         stats: { classId: 57, money: [36000, 0, 0, 0] },
         inventory: Life.inventorySummaryFromItems(await Database.fetchItems(id)),
         simulation: { revision: 0 }, timing: {}, updatedAt: Date.now() }, 'b5_failed_fixture');

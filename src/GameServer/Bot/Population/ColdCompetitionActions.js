@@ -10,7 +10,7 @@ const WAIT_MS = 15000;
 const MAX_APPLIED = 4, MAX_ATTEMPTS = 8, BUDGET_MS = 75;
 const count = (map, key) => { if (!DiagnosticConfig.developerDiagnostics) return; map[key] = (map[key] || 0) + 1; };
 // A meeting of grievance peers (enemy_met, the war director): no spot pressure is its cause.
-const MEETINGS = new Set(['revenge', 'clan_war']);
+const MEETINGS = new Set(['revenge', 'clan_war', 'territory']);
 const priority = e => e.action === 'revenge' || e.pvpIntent ? 3 : e.action === 'contest' ? 1 : 0;
 
 // Consumes forecasts, not combat events. The two participant versions fence
@@ -117,7 +117,7 @@ class ColdCompetitionActions {
             if (!this.pvpEnabled()) return { ok: false, reason: 'forecast_only' };
             return require('./ColdPartyConflict').apply({ ...this, event, waitMs: 1000 });
         }
-        if (event.action === 'revenge') {
+        if (event.action === 'revenge' || event.action === 'territory') {
             if (!this.conflictsEnabled() || !this.pvpEnabled()) return { ok: false, reason: 'forecast_only' };
             return require('./ColdPartyConflict').apply({ ...this, event, waitMs: WAIT_MS });
         }

@@ -1,6 +1,7 @@
 'use strict';
 // Keep these market fixtures independent of optional reserve shot merchants.
 process.env.BOT_STATIC_SHOTS_DISABLED = 'true';
+process.env.BOT_GLOBAL_MARKET = 'true';
 const assert = require('node:assert/strict');
 const { createWorld, Database, DataCache } = require('./helpers/c4QuestHarness');
 const nativeDecision = require('./helpers/workerEconomyDecision');
@@ -28,7 +29,9 @@ const archerId = 730187;
             selfId: 626, amount: 1, enchant, equipped: enchant === 3 ? 1 : 0, slot: enchant === 3 ? 8 : 0
         });
         const shieldsBefore = (await Database.fetchItems(id)).filter(row => row.selfId === 626);
-        for (const selfId of [1786, 1792, 1793, 1800, 1803, 2143, 2151, 2173, 2174, 2175, 1867, 1869, 1870, 1871, 1872, 1873, 1880, 1897])
+        // Two surplus scrolls leave a showcase slot for the mixed-enchant shield.
+        // The second seller below has more scrolls than the entire board can fit.
+        for (const selfId of [2143, 2151, 1867, 1869, 1870, 1871, 1872, 1873])
             await Database.setItem(id, { selfId, amount: 1000, slot: 0 });
         const place = Town.marketTown('Elven Village').center;
         const spot = invoke('GameServer/Bot/Population/SpotProfiles').ensure().filter(row => row.center)
@@ -63,7 +66,8 @@ const archerId = 730187;
         assert(shieldPlans.some(row => row[4] === 1),
             'the native worker quotes the +1 spare despite a +0 copy in the bag');
         assert(!shieldPlans.some(row => row[4] === 3), 'the worn shield stays reserved');
-        const prices = plan.sell.map(row => row[2]);
+        assert.deepEqual(plan.sell.slice(0, 2).map(row => row[0]).sort(), [2143, 2151]);
+        const prices = plan.sell.slice(2).map(row => row[2]);
         assert.deepEqual(prices.slice(0, 3), prices.slice().sort((a, b) => b - a).slice(0, 3));
         assert(plan.sell.every(row => Number.isSafeInteger(row[5]) && row[5] > 0),
             'every quoted row carries the width of the belief its price was decided with');
@@ -83,7 +87,8 @@ const archerId = 730187;
         assert.equal(shop.town, 'Elven Village');
         assert.deepEqual(shop.lines.map(row => row.selfId), plan.sell.slice(0, 3).map(row => row[0]));
         const ads = Afk.ownerRecords(id).filter(row => row.kind === 'sell_ad');
-        assert(ads.length > 0 && ads.length <= 5, 'overflow becomes conditional board ads');
+        assert(ads.length > 0 && ads.length <= 5 && ads.every(ad => ad.custodyPolicy === 0),
+            'overflow becomes backed board ads');
         const own = Afk.boardIndex().ownerLines(id);
         assert.equal(new Set(own.map(line => `${line.selfId}:${line.enchant}`)).size, own.length);
         assert(!own.some(line => line.selfId === 1), 'the worn weapon cannot be offered');
@@ -107,9 +112,7 @@ const archerId = 730187;
         console.log('PASS native ordinary town visit: real worker prices, mixed enchants, physical custody, reserved equipment, main handoff');
 
         // E304: the same visit on a sale trip (the departure marker says it came to
-        // sell). The worker showcase must not skip open: the static buyers, the
-        // junk sale and the 30-min sale retry exist only there. The seller is a gnome
-        // (Scavenger): the fixed buyers take a bot's materials from a gnome only.
+        // sell). The town listing path handles the junk sale and the sale retry.
         await Database.createAccount('bot_native_sale_visit', 'fixture');
         await Database.execute(['UPDATE characters SET username=? WHERE id=?', ['bot_native_sale_visit', sellerId]]);
         await Database.setItem(sellerId, { selfId: 57, amount: 1000000, slot: 0 });
@@ -117,7 +120,8 @@ const archerId = 730187;
         for (const enchant of [0, 1, 3]) await Database.setItem(sellerId, {
             selfId: 626, amount: 1, enchant, equipped: enchant === 3 ? 1 : 0, slot: enchant === 3 ? 8 : 0
         });
-        for (const selfId of [1786, 1792, 1793, 1800, 1803, 2143, 2151, 2173, 2174, 2175, 1867, 1869, 1870, 1871, 1872, 1873, 1880, 1897])
+        const scrolls = [1786, 1792, 1793, 1800, 1803, 2143, 2151, 2173, 2174, 2175];
+        for (const selfId of [...scrolls, 1867, 1869, 1870, 1871, 1872, 1873, 1880, 1897])
             await Database.setItem(sellerId, { selfId, amount: 1000, slot: 0 });
         const bagOf = async () => (await Database.fetchItems(sellerId)).reduce((sum, row) => {
             sum[row.selfId] = (sum[row.selfId] || 0) + Number(row.amount || 0);
@@ -172,6 +176,13 @@ const archerId = 730187;
         ]);
         const offered = Afk.ownerRecords(sellerId).filter(row => row.kind === 'sell_ad').flatMap(row => row.lines)
             .concat(saleShop.lines);
+        const bag = await bagOf();
+        const warehouse = await Database.fetchWarehouseItems(sellerId);
+        for (const id of scrolls) {
+            const posted = offered.filter(row => row.selfId === id).reduce((sum, row) => sum + row.count, 0);
+            const stored = warehouse.filter(row => row.selfId === id).reduce((sum, row) => sum + row.amount, 0);
+            assert.equal(posted + stored + (bag[id] || 0), 1000, `all copies of scroll ${id} survive a full board`);
+        }
 
         const unbacked = offered.filter(line => sold.has(variant(line)));
         assert.deepEqual(unbacked.map(variant), [], 'sold variants are gone; another enchant of the same item can remain offered');
@@ -191,7 +202,11 @@ const archerId = 730187;
                 item.template?.kind === 'Weapon.Bow' && item.etc?.rank === 'd').selfId : 1;
             await Database.setItem(characterId, { selfId: weaponId, amount: 1, equipped: 1, slot: 7 });
             for (const item of extraItems) await Database.setItem(characterId, item);
-            for (const selfId of [1786, 1792, 1793, 1800, 1803, 2143, 2151, 2173, 2174, 2175, 1867, 1869, 1870, 1871, 1872, 1873, 1880, 1897])
+            // Give the archer only scrolls for the board. Spare materials
+            // would trigger a separate liquidation goal to fund a new bow.
+            const stock = [...scrolls];
+            if (classId !== 9) stock.push(1867, 1869, 1870, 1871, 1872, 1873, 1880, 1897);
+            for (const selfId of stock)
                 await Database.setItem(characterId, { selfId, amount: classId === 9 ? 10 : 1000, slot: 0 });
             const visitState = await Life.upsertState({ characterId, accountName: account,
                 name: `Native${label}`, level: 20, exp: Number(DataCache.experience[19]),

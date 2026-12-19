@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const isolated = require('./helpers/isolatedSocialDatabase')('clan-economic-intake');
+process.env.BOT_GLOBAL_MARKET = 'false';
 require('../src/Global'); isolated.assertConfigured(options.default);
 const Data = invoke('GameServer/DataCache'); Data.init();
 const DB = invoke('Database'), Life = invoke('GameServer/Bot/Population/BotLifeState');

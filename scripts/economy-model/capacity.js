@@ -1,10 +1,9 @@
 'use strict';
 
-// Crafter capacity from game data alone: the shots a cohort fires per hour at
-// its best spots, against the seated MP of its crafter twins and the
-// materials (ore at the NPC price, crystals through NPC gear). Answers how
-// many twins keep shots supplied, and what the inputs cost, before any market
-// runs. No World, no database, no market: a static read per band.
+// The shots a cohort fires per hour at its best spots, the Create Item level
+// needed to make them, and the materials (ore at the NPC price, crystals
+// through NPC gear). Crafting costs no MP. Skill coverage assumes recipes
+// and materials are available and says nothing about actual throughput.
 //
 //   node scripts/economy-model/capacity.js [--preset x1,x10,x50]
 //        [--bands 20-29:1123,30-39:573] [--hunt-share 0.2]
@@ -35,7 +34,7 @@ function parseBands(text) {
 // One band's demand and twin supply. Pure: world gives
 //   hour(line, level)  -> { shotId, shots } one bot's shots per hunting hour at its best spot, or null
 //   recipe(shotId)     -> { productCount, mpCost, level, materials: [{ selfId, amount }] } or null
-//   twin(level)        -> { classId, mp, createItem } a twin's seated MP per hour and Create Item level
+//   twin(level)        -> { createItem } a twin's Create Item level
 //   crystalIds         -> Set of the crystal item ids
 // Bots spread evenly over the band's levels and by weight over the lines; a
 // twin sits at its main's level and serves the band only if its Create Item
@@ -61,30 +60,28 @@ function bandDemand(band, weights, twinShare, world, huntShare = 1) {
         const recipe = world.recipe(shotId);
         if (!recipe) { noRecipe.push({ shotId, units: count }); continue; }
         const crafts = count / recipe.productCount;
-        products.push({ shotId, units: count, crafts, mp: crafts * recipe.mpCost, recipeLevel: recipe.level, recipe });
-        mp += crafts * recipe.mpCost;
-        recipeLevel = Math.max(recipeLevel, recipe.level);
+        const cost = crafts * (recipe.mpCost ?? 0);
+        products.push({ shotId, units: count, crafts, mp: cost, recipeLevel: recipe.level, recipe });
+        mp += cost;
+        if (crafts > 0) recipeLevel = Math.max(recipeLevel, recipe.level);
         for (const { selfId, amount } of recipe.materials) {
             const into = world.crystalIds.has(selfId) ? crystals : ores;
             into.set(selfId, (into.get(selfId) || 0) + crafts * amount);
         }
     }
-    let twins = 0, twinsAble = 0, mpHeld = 0, mpSum = 0;
+    let twins = 0, twinsAble = 0;
     for (let level = lo; level <= hi; level++) {
         const twin = world.twin(level), count = perLevel * twinShare;
         twins += count;
-        mpSum += twin.mp;
-        if (twin.createItem >= recipeLevel) { twinsAble += count; mpHeld += count * twin.mp; }
+        if (twin.createItem >= recipeLevel) twinsAble += count;
     }
-    const meanTwinMp = mpSum / levels;
+    const crafts = products.reduce((total, row) => total + row.crafts, 0);
     return {
         band, huntShare, bots: population, noRow, noShot, products, noRecipe, ores, crystals, mp,
-        crafts: products.reduce((total, row) => total + row.crafts, 0),
-        twins, twinsAble, mpHeld, meanTwinMp, recipeLevel,
-        twinsNeeded: mp / meanTwinMp,
-        coverage: mp > 0 ? Math.min(1, mpHeld / mp) : null,
-        // The share of the band's accounts that would need a twin crafting nonstop.
-        twinShareForFull: population > 0 ? mp / meanTwinMp / population : null
+        crafts, twins, twinsAble, recipeLevel,
+        // A band with demand needs at least one qualified crafter. The
+        // weights yield an expected headcount, which can be fractional.
+        coverage: crafts > 0 ? Math.min(1, twinsAble) : null
     };
 }
 
@@ -216,9 +213,8 @@ function printBand(preset, full, shared, costFull, costShared, world, prices) {
     console.log(`  MP/h ${pair(full.mp, shared.mp)}; crafts/h ${pair(full.crafts, shared.crafts)}`);
     const [loClass, hiClass] = [lo, hi].map(Weights.twinClass);
     const twinName = loClass !== hiClass ? 'Artisan/Warsmith' : loClass === Weights.ARTISAN ? 'Artisan' : 'Warsmith';
-    console.log(`  twins by the weights ${fmt(full.twins)} (${twinName}, mean seated MP/h ${fmt(full.meanTwinMp)}, `
-        + `${fmt(full.twinsAble)} with Create Item >= ${full.recipeLevel}); nonstop twins needed ${pair(full.twinsNeeded, shared.twinsNeeded)}; `
-        + `coverage ${pair(full.coverage, shared.coverage)}; twin share for full coverage ${pair(full.twinShareForFull * 100, shared.twinShareForFull * 100)} %`);
+    console.log(`  twins by the weights ${fmt(full.twins)} (${twinName}, `
+        + `${fmt(full.twinsAble)} with Create Item >= ${full.recipeLevel}), skill coverage ${fmt(full.coverage)}`);
     const ores = [...full.ores].map(([id, count]) => `${world.name(id)} ${pair(count, shared.ores.get(id))} at ${fmt(prices.npc(id))}`);
     console.log(`  ore/h: ${ores.join('; ') || 'none'}; NPC adena/h ${pair(costFull.oreAdena, costShared.oreAdena)}`);
     const crystals = [...full.crystals].map(([id, count]) => {
@@ -247,19 +243,18 @@ function main(argv) {
         + 'demand at each preset\'s best income spots (today\'s rates, the spot table)');
     for (const preset of presets) {
         Boot.usePreset(preset);
-        const total = { mp: 0, mpShared: 0, twins: 0, needed: 0, neededShared: 0, crystals: 0, crystalAdena: 0 };
+        const total = { crafts: 0, craftsShared: 0, twins: 0, crystals: 0, crystalAdena: 0 };
         for (const band of bands) {
             const full = bandDemand(band, weights, share, world, 1);
             const shared = bandDemand(band, weights, share, world, huntShare);
             const costFull = bandCosts(full, prices), costShared = bandCosts(shared, prices);
             printBand(preset, full, shared, costFull, costShared, world, prices);
-            total.mp += full.mp; total.mpShared += shared.mp; total.twins += full.twins;
-            if (full.mp > 0) { total.needed += full.twinsNeeded; total.neededShared += shared.twinsNeeded; }
+            total.crafts += full.crafts; total.craftsShared += shared.crafts; total.twins += full.twins;
             total.crystals += [...full.crystals.values()].reduce((sum, count) => sum + count, 0);
             total.crystalAdena += costFull.crystalAdena.taxed;
         }
-        console.log(`[${preset}] total: MP/h ${pair(total.mp, total.mpShared)}; nonstop twins needed ${pair(total.needed, total.neededShared)} `
-            + `of ${fmt(total.twins)} twins; crystals/h ${fmt(total.crystals)} at share 1, ${fmt(total.crystalAdena)} adena/h taxed`);
+        console.log(`[${preset}] total: crafts/h ${pair(total.crafts, total.craftsShared)}, `
+            + `${fmt(total.twins)} twins, crystals/h ${fmt(total.crystals)} at share 1, ${fmt(total.crystalAdena)} adena/h taxed`);
     }
 }
 

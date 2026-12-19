@@ -185,8 +185,7 @@ async function run() {
         assert(Math.abs(context.hourAdena - Hunt.netIncome(row, Hunt.consumablePrices(state))) < 1,
             'the hunting hour deducts paid shots and healing');
         assert(context.moneyPrice >= 1 / context.hourAdena);
-        assert(Profit.margin({ productCount: 100, successRate: 100, mpCost: 5 }, 10, 500,
-            { ...context, mpPerHour: 1000 }));
+        assert(Profit.margin({ productCount: 100, successRate: 100, mpCost: 0 }, 10, 500, context));
     }
     const gladiator = Economy.forState(equippedFixture(1202, 2, 50, 1000000), kitDeps);
     const gladiatorHunt = Hunt.huntIncome(gladiator.state, gladiator.timestamp);
@@ -615,9 +614,9 @@ async function run() {
     }
     const Workshop = invoke('GameServer/Bot/Economy/CraftWorkshopService');
     const shopRecipe = Object.values(invoke('GameServer/Items/C4RecipeItems').loadRecipeItems())
-        .find(row => row.type === 'dwarven' && Number(row.mpCost) > 0);
+        .find(row => row.type === 'dwarven');
     const shopOwner = { ...base, characterId: 1801, simulation: { revision: 1 },
-        vitals: { ...base.vitals, mp: shopRecipe.mpCost * 5 },
+        vitals: { ...base.vitals, mp: 0 },
         stats: { ...base.stats, workshop: { entries: [{ recipeId: shopRecipe.recipeId, price: 100 }] } } };
     const shopSaved = changes => Workshop.register({ ...shopOwner, ...changes,
         simulation: { ...shopOwner.simulation, revision: shopOwner.simulation.revision + 1 } });
@@ -628,7 +627,7 @@ async function run() {
         const shopContext = Economy.forState(base, shopDeps());
         const shopBase = { ...base, stats: { ...base.stats, ...shopContext.statsPacket } };
         assert.equal(Economy.forState(shopBase, shopDeps()).plan, shopContext.plan);
-        shopSaved({ vitals: { ...shopOwner.vitals, mp: shopRecipe.mpCost * 6 } });
+        shopSaved({ vitals: { ...shopOwner.vitals, mp: 600 } });
         assert.equal(Economy.forState(shopBase, shopDeps()).plan, shopContext.plan,
             'a workshop owner save without an offer change keeps the customer cache hit');
     } finally { Workshop.remove(shopOwner.characterId); }
@@ -694,7 +693,8 @@ async function run() {
         assert.equal(Shot.keptAmounts(rated)[stock.itemId], stock.target);
         assert.equal(invoke('GameServer/Bot/Economy/PurchaseFunding').operatingReserve({ level: 78, adena: 1e9 }),
             Economy.basics({ level: 78, adena: 1e9 }).refillReserve, 'a bot without a packet reserves its kit, not a share of its wallet');
-        const plan = Shot.restockPlan({ ...rated, adena: 1e8 }, { unitPrice: 10 });
+        const plan = Shot.restockPlan({ ...rated, adena: 1e8 }, { unitPrice: 10,
+            offers: [{ selfId: stock.itemId, price: 10, count: stock.target, sourceType: 'afk_bot_store' }] });
         assert.equal(plan.targetAmount, stock.target);
         assert(plan.amount >= stock.survivalMissing && plan.amount <= stock.target, 'the floor permits survival and only worthwhile extra stock');
         assert.equal(plan.reserve, context.refillReserve);
@@ -778,8 +778,9 @@ async function run() {
         Planner.sourceFacts = function (...args) { walks++; walked?.add(Number(args[1])); return walk.apply(this, args); };
         try {
             const T = Date.now();
-            let bot = { ...equippedFixture(990031, 2, 44, 20000), spotId: near.id, loc: near.center };
-            bot.stats = { ...bot.stats, coldCombat: Profile.legacySnapshot(bot, Profile.skillRecordsFromTree(2, 44), T) };
+            // Both Excuro routes must pass the solo hunt check for the test kit.
+            let bot = { ...equippedFixture(990031, 2, 45, 20000), spotId: near.id, loc: near.center };
+            bot.stats = { ...bot.stats, coldCombat: Profile.legacySnapshot(bot, Profile.skillRecordsFromTree(2, bot.level), T) };
             for (let n = 0; n < 3; n++) for (const spot of [near, far]) bot = { ...bot, stats: { ...bot.stats,
                 huntEfficiency: Hunt.record(bot, { spotId: spot.id, timestamp: T, cycleMs: 60000, adena: 900, costs: 50, exp: 300, kills: 10 }) } };
             const built = Economy.forState(bot, { timestamp: T, spots: keptSpots });
@@ -986,12 +987,12 @@ async function run() {
         try {
             check(crafter, steps);
             // A bot at 30 weighs its C pieces for the kit it prepares (level 40).
-            // Its 100000 Adena sit under its kit's refill reserve (the shots it
+            // Its 10000 Adena sit under its kit's refill reserve (the shots it
             // buys come first): no piece is in reach and a wallet change that
             // leaves it so keeps them; money that brings pieces into reach, or a
             // C piece in its bag (worn in the preparation), weighs them again.
             // Its D kit worn (paired jewellery on both sides), so no gap is required.
-            const preparing = { ...equippedFixture(990042, 1, 30, 100000), inventory: {} };
+            const preparing = { ...equippedFixture(990042, 1, 30, 10000), inventory: {} };
             for (const entry of invoke('GameServer/Bot/AI/BotGear').planFor({ classId: 1, level: 20 }).items) {
                 const row = preparing.inventory[entry.selfId] ||= { selfId: Number(entry.selfId), amount: 0, equipped: true, equippedCount: 0,
                     equippedSlots: [], slot: Number(entry.slot), enchant: 0 };
@@ -1004,7 +1005,7 @@ async function run() {
                 && !preparing.inventory[item.selfId] && Progression.preparation({ ...preparing,
                     inventory: { ...preparing.inventory, [item.selfId]: { selfId: Number(item.selfId), amount: 1 } } })?.inventory[item.selfId]?.equippedCount > 0);
             assert(piece, 'fixture: a C piece the preparation would wear');
-            check(preparing, [['same', {}, false], ['wallet', { adena: 1 }, false], ['gear in reach', { adena: 100000 }, true],
+            check(preparing, [['same', {}, false], ['wallet', { adena: 1 }, false], ['gear in reach', { adena: 500000 }, true],
                 ['C piece in bag', { bag: Number(piece.selfId) }, true],
                 ['C piece back', {}, true]]);
             // Whether its buyer takes an ad of a C piece it asks the market for (Demon's Boots)
@@ -1012,7 +1013,7 @@ async function run() {
             // can no longer pay its way to the ad's town, the lines the same, weighs the list
             // again, and so does its return.
             const ad = { line: [2435, 1000], giran: true };
-            check(preparing, [['C piece ad', ad, true], ['same ad', ad, false], ['seller short', { ...ad, seller: true }, true],
+            check({ ...preparing, adena: 75000 }, [['C piece ad', ad, true], ['same ad', ad, false], ['seller short', { ...ad, seller: true }, true],
                 ['seller back', ad, true]]);
         } finally { Planner.considerable = considerable; }
         console.log('PASS kept gear candidates: same inputs served, each moved input weighed again, same decision, reads and proof');

@@ -3,6 +3,14 @@ const Demand = require('./MarketDemand');
 const Price = require('./PriceDecision');
 const Belief = require('./PriceBelief');
 const { isShot } = require('./ShotTradeDemand');
+const BoardRules = require('../../AfkTrade/BoardRules');
+
+// Keep the quoted town on the original line for identity and settlement.
+// Only the leg to a backed exchange order can be fulfilled in this town.
+function deliveryTown(owner, line) {
+    return owner.activity === 'shopping' && owner.currentRegion && BoardRules.globalMarket()
+        && !line.conditional && line.custodyPolicy !== 1 ? owner.currentRegion : line.town;
+}
 
 // Production and native rechecks share the seller's ordinary price decision
 // and finite public demand evidence. No accepted buyer is invented here.
@@ -51,7 +59,13 @@ function* exits(state, recipe, { board, timestamp, trip, prepareTrip, npcOffersF
     const lot = Number(recipe.productCount);
     const baseExisting = Math.max(0, Number(existing) || 0);
     const reserveCount = Math.max(0, Number(reserve) || 0);
-    for (const town of isShot(id) ? Demand.towns(id, board, timestamp) : board?.demandTowns?.(id) || []) {
+    // Escrow demand is the same at every broker. Read it once locally,
+    // keeping the history of completed sales separate from open orders.
+    const here = board?.exchange && state.activity === 'shopping' && state.currentRegion
+        && board.backedBids?.(id)?.length ? state.currentRegion : null;
+    const towns = here ? new Set([here, ...(isShot(id) ? require('./ShotTradeDemand').towns(id, timestamp) : [])])
+        : isShot(id) ? Demand.towns(id, board, timestamp) : board?.demandTowns?.(id) || [];
+    for (const town of towns) {
         if (prepareTrip) yield* prepareTrip(town);
         yield 'trip';
         const terms = { board, town, timestamp, trip,
@@ -77,4 +91,4 @@ function* exits(state, recipe, { board, timestamp, trip, prepareTrip, npcOffersF
     }
     return result;
 }
-module.exports = { exit, exits };
+module.exports = { exit, exits, deliveryTown };

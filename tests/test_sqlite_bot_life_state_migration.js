@@ -561,8 +561,10 @@ if (process.argv[2] === '--bootstrap') {
         'v80 drops the build hint and the per-target lists and keeps every other value as stored');
 
     // Sorted, as the world reports them.
-    const namedMigrations = ['bot-economy-intents', 'bot-items-synced', 'c4-grand-boss-respawn-windows', 'castle-autonomous-finances',
-        'castle-tax-income', 'character-party-presets', 'drop-bot-goal-state', 'drop-capacity-backoffs-and-solo-avoid',
+    const namedMigrations = ['bot-alliance-terms', 'bot-economy-intents', 'bot-items-synced', 'c4-grand-boss-respawn-windows',
+        'castle-autonomous-finances', 'castle-tax-income', 'character-party-presets', 'clan-gear-loans', 'clan-gear-sets',
+        'clan-member-performance',
+        'drop-bot-goal-state', 'drop-capacity-backoffs-and-solo-avoid',
         'drop-kit-targets', 'drop-revenge-and-conflict-windows', 'drop-unused-bot-life-indexes', 'drop-war-supply-tickets',
         'gludio-castle-siege', 'player-autopilot-goals'];
     const freshPath = path.join(outputDir, 'fresh.sqlite');

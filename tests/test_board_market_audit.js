@@ -13,6 +13,7 @@ const defaultConfig = fs.readFileSync(path.resolve('config/default.ini'), 'utf8'
 const laterSections = defaultConfig.indexOf('[AuthServer]'); assert(laterSections > 0);
 fs.writeFileSync(fixtureConfig, `[Database]\npath = ${databasePath}\nhistoryPath = ${historyPath}\n\n${defaultConfig.slice(laterSections)}`);
 process.env.L2NODE_CONFIG_FILE = fixtureConfig; delete process.env.L2NODE_SHARED_CONFIG_FILE;
+process.env.BOT_GLOBAL_MARKET = 'false'; // Local shops and conditional ads require a visit.
 require('../src/Global');
 assert.strictEqual(options.default.Database.path, databasePath);
 assert.strictEqual(options.default.Database.historyPath, historyPath);

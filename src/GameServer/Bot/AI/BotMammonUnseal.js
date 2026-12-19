@@ -1,3 +1,4 @@
+const ClanGear = require('../../Items/ClanGear');
 const refreshPartyMemberships = require('../../World/PartyMembershipPublication');
 const Catalog = invoke('GameServer/Items/C4Unseal');
 const Mammon = invoke('GameServer/World/GiranMammon');
@@ -26,7 +27,7 @@ function candidate(state) {
 }
 function plan(session,bot,town,state) {
     if (town?.name !== 'Giran') return null;
-    const item = bot.backpack.fetchItems().find(i=>recipeFor(i.fetchSelfId(),state));
+    const item = bot.backpack.fetchItems().find(i=>!ClanGear.isLoan(i) && recipeFor(i.fetchSelfId(),state));
     if (!item) return null;
     const npc = (invoke('GameServer/World/World').npc?.spawns || []).find(n=>n.fetchSelfId()===Mammon.npcId);
     if (!npc) return null;
@@ -44,7 +45,7 @@ async function execute(session,bot,errand) {
         session.activeNpcTalk = {objectId:errand.target.actorId,selfId:Mammon.npcId};
         Service.nearby(session);
         const item = bot.backpack.fetchItemRaw(errand.objectId);
-        if (!item) throw Error('unseal_item_missing');
+        if (!item || ClanGear.isLoan(item)) throw Error('unseal_item_missing');
         if (item.fetchEquipped()) bot.backpack.unequipGear(session,item.fetchSlot());
         await Service.exchange(session,errand.objectId,errand.productId,() => {
             if (session.actor !== bot || session.companionShopping !== errand || session.plan !== 'shopping') throw Error('unseal_errand_interrupted');
@@ -90,7 +91,7 @@ async function finish(state,timestamp=Date.now()) {
     if (near) {
         for (const item of await Database.fetchItems(state.characterId, 'mammon_unseal')) {
             const recipe = recipeFor(item.selfId,state);
-            if (!recipe || Number(item.amount)!==1) continue;
+            if (!recipe || item.clanOwnerId || Number(item.amount)!==1) continue;
             if (item.equipped) await Database.updateItemEquipState(state.characterId,item.id,false,item.slot);
             await Database.unsealInventoryItem(state.characterId,item.id,recipe.productId);
             converted.set(item.selfId,(converted.get(item.selfId)||0)+1);

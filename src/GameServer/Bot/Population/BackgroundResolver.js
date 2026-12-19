@@ -916,7 +916,12 @@ function castPartyBuffs(fighters, timestamp, options = {}) {
         const effect = coldBuffEffect(action.skill, timestamp + durationMs);
         action.recipients.forEach((actor) => {
             const target = actor.fighter;
-            refreshFighterProfile(target, replaceColdBuff(target.profile.effects, effect, timestamp + durationMs), timestamp + durationMs);
+            const effects = replaceColdBuff(target.profile.effects, effect, timestamp + durationMs);
+            if (provider !== target && effects !== target.profile.effects && !provider.clanHelpId) {
+                const clan = provider.state.clanId || provider.state.stats?.clanId;
+                if (clan && clan === (target.state.clanId || target.state.stats?.clanId)) provider.clanHelpId = target.state.characterId;
+            }
+            refreshFighterProfile(target, effects, timestamp + durationMs);
         });
         provider.vitals.mp = Math.max(0, provider.vitals.mp - cost);
         provider.cooldowns[action.skill.fetchSelfId()] = timestamp + durationMs
@@ -942,6 +947,7 @@ function castHuntPartyBuffs(members, timestamp) {
     if (buffCasts === 0) return { buffCasts, members };
     return {
         buffCasts,
+        clanHelpers: fighters.filter(f => f.clanHelpId).map(f => [Number(f.state.characterId), f.clanHelpId]),
         members: fighters.map((fighter) => ({
             ...fighter.state,
             vitals: { ...fighter.vitals },
@@ -2329,7 +2335,10 @@ function resolvePartyFight({ members, spot, targetNpcId = 0, rng = Math.random, 
                 const before = target.vitals.hp;
                 if (!pet) target.vitals.hp = Math.max(0, before - action.damage);
                 mobHp = Math.max(0, mobHp - (action.reflected || 0));
-                if (target.vitals.hp < before) lastVictim = { fighter: target, at: time };
+                if (target.vitals.hp < before) {
+                    if (target === tank && targets.length > 1) target.tanked = true;
+                    lastVictim = { fighter: target, at: time };
+                }
                 if (mobHp <= 0) {
                     lastKiller = target;
                     rescued(target);

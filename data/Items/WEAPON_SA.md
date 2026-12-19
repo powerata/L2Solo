@@ -1,8 +1,8 @@
 # C4 weapon special abilities
 
-The runtime covers 352 ordinary weapon SA variants (including old client IDs) and 91 C–S dual-sword templates. Dual bonuses require +4. Hero weapons are outside this Soul Crystal catalog; their existing equipment passives remain separate.
+The runtime covers 349 ordinary weapon SA variants (including old client IDs) and 91 C–S dual-sword templates. Dual bonuses require +4. Hero weapons are outside this Soul Crystal catalog; their existing equipment passives remain separate.
 
-`weapon_sa.json` stores passive links, inline modifiers, conditions and proc definitions. `Weapons/c4_sa_catalog.json` adds 340 templates absent from the existing catalogs. Generate both with:
+`weapon_sa.json` stores passive links, inline modifiers, conditions and proc definitions. `Weapons/c4_sa_catalog.json` adds 337 templates absent from the existing catalogs. Generate both with:
 
 ```sh
 python3 scripts/generate-c4-weapon-sa.py /path/to/l2j-lisvus
@@ -57,11 +57,11 @@ also states that SA does not alter weapon enchantment.
 
 - Eight source-listed village blacksmiths offer 243 C/B-grade installations.
 - Blacksmith of Mammon (8126, including the permanent Giran service) offers
-  85 A/S-grade installations and 352 removals. His unsealing menu is retained.
+  82 A/S-grade installations and 349 removals. His unsealing menu is retained.
 - Black Marketeer of Mammon (8092) offers 298 sourced removal recipes, charging
   their exact Ancient Adena amounts. Mammon's own removal recipes are free.
 - **Current installation policy for every grade:** only the weapon and the exact
-  color/stage Soul Crystal are required. All 328 C/B/A/S installations exclude
+  color/stage Soul Crystal are required. All 325 C/B/A/S installations exclude
   gemstones, Adena and Ancient Adena from their costs. The preview
   and transaction use the same filtered costs; owned waived materials are not
   consumed. Original recipes remain in the catalog for later restoration.
@@ -72,13 +72,11 @@ also states that SA does not alter weapon enchantment.
   The smith quotes the territorial castle tax before confirmation. The exchange
   debits that amount in Adena and credits the castle, including Aden's tribute.
 
-The source has 36 installation entries outside this project's C4 catalog;
-they are explicitly listed as excluded and cannot be produced. Four canonical
-variants omitted from Mammon's removal list use the inverse of their exact
-installation recipe (Carnage Bow Quick Recovery and three Shining Bows).
+The source has 39 installation entries outside this project's C4 catalog;
+they are explicitly listed as excluded and cannot be produced. Carnage Bow Quick Recovery uses the inverse of its installation recipe for removal.
 Twenty old client SA aliases can also be removed to the matching base weapon;
 installation produces only the canonical variants in the source lists.
-Knuckle Duster (4233), Shining Bow (6368) and Ancient Adena (5575) receive the
+Knuckle Duster (4233) and Ancient Adena (5575) receive the
 previously missing templates. Adding Ancient Adena as an item does not implement
 the Seven Signs currency acquisition cycle.
 
@@ -91,8 +89,8 @@ SQLite consumes materials and updates the weapon template in one transaction.
 Its object id, enchantment and other persisted instance fields remain intact;
 no intermediate +0 weapon is created. No extra inventory slot is needed.
 
-`tests/test_weapon_sa_exchange.js` validates all 978 recipes and executes all
-328 installation/removal round trips with +0/+3/+7/+16 weapons. It also checks
+`tests/test_weapon_sa_exchange.js` validates all 972 recipes and executes all
+325 installation/removal round trips with +0/+3/+7/+16 weapons. It also checks
 multiple identical weapons, exact costs, split stacks, rollback after payment,
 replay, stale state, nearby NPC restrictions, dialog routing and inventory reload.
 It compares base combat stats and resource costs for every installable pair.

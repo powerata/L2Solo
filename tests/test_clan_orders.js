@@ -325,6 +325,12 @@ async function main() {
         });
         assert.strictEqual(farmCompletion.ok, true);
 
+        const collected = await OrderService.syncProgress(await projection(), 0, 'party_reward_applied');
+        assert.strictEqual(collected.goal.plan.delivery.kind, 'clan_warehouse');
+        assert.strictEqual(collected.goal.plan.delivery.warehouseAmount, 1, 'a tunic waits for the rest of Karmian');
+        await Database.execute([`INSERT INTO clan_warehouse_items(clanId,selfId,name,kind,amount,enchant)
+            VALUES (6300001,471,'Karmian Stockings','Armor.Fabric',1,0),
+                   (6300001,2454,'Karmian Gloves','Armor.Wear',1,0)`, []]);
         const delivered = await OrderService.syncProgress(await projection(), 0, 'party_reward_applied');
         assert.strictEqual(delivered.ok, true);
         assert.strictEqual(delivered.goal.progress, 1);
@@ -362,13 +368,15 @@ async function main() {
         assert.match(deliveryLedger[0].resolveKey, new RegExp(`^player-order:${farmOrder.order.id}:delivery:0:${beneficiaryId}$`));
 
         const [equippedKarmian] = await Database.execute([`
-            SELECT selfId, amount, equipped, slot
+            SELECT selfId, amount, equipped, slot, clanOwnerId
             FROM items WHERE characterId = ? AND selfId = 439
             ORDER BY id LIMIT 1
         `, [beneficiaryId]], 'test:clan-order-delivery');
-        assert.deepStrictEqual(equippedKarmian, { selfId: 439, amount: 1, equipped: 1, slot: 10 });
+        assert.deepStrictEqual(equippedKarmian, { selfId: 439, amount: 1, equipped: 1, slot: 10, clanOwnerId: 6300001 });
         const beneficiary = await LifeState.findByCharacterId(beneficiaryId);
         assert.strictEqual(beneficiary.inventory[439].equipped, true);
+        assert(beneficiary.inventory[471].equipped && beneficiary.inventory[2454].equipped,
+            'one order hands the recipient a complete wearable set');
         assert.deepStrictEqual(beneficiary.inventory[439].equippedSlots, [10]);
 
         console.log('Clan order lifecycle checks passed');

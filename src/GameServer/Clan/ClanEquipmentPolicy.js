@@ -1,4 +1,5 @@
 const { rankOf: rankFor } = invoke('GameServer/Bot/AI/GearGradeRule');
+const Value = require('./ClanEquipmentValue');
 
 function number(value, fallback = 0) {
     const parsed = Number(value);
@@ -9,15 +10,6 @@ function number(value, fallback = 0) {
 // must keep walking nearby members/targets until it finds an actionable plan;
 // mandatory clan-progression items use the separate clan goal policy.
 const PLAN_STATUSES = new Set(['active', 'component_ready', 'ready_to_craft']);
-const ROLE_PRIORITY = Object.freeze({
-    tank: 45,
-    healer: 40,
-    buffer: 20,
-    dps: 8,
-    mage: 8,
-    crafter: 4,
-    spoiler: 4
-});
 
 function memberId(member) {
     return number(member?.characterId ?? member?.id);
@@ -55,11 +47,6 @@ function planPriority(plan) {
         + Math.max(0, 40 - Math.min(40, effort / 25));
 }
 
-function memberRole(member, options = {}) {
-    if (typeof options.roleFor === 'function') return String(options.roleFor(member) || 'dps');
-    return String(member?.stats?.role || member?.party?.role || 'dps');
-}
-
 function equippedItems(member) {
     const summarized = Array.isArray(member?.stats?.equipment) ? member.stats.equipment : [];
     if (summarized.length) return summarized;
@@ -83,33 +70,14 @@ function slotMatches(left, right) {
 }
 
 function equipmentPriority(member, plan, options = {}) {
-    const items = equippedItems(member);
-    const targetSlot = number(plan?.target?.slot);
-    const targetRank = rankFor(plan?.grade);
-    const currentTargetRank = items.reduce((best, item) => (
-        itemSlots(item).some((slot) => slotMatches(slot, targetSlot))
-            ? Math.max(best, itemRank(item))
-            : best
-    ), 0);
-    const representedSlots = new Set(items.flatMap(itemSlots).filter((slot) => slot > 0));
-    const overallStrength = items.reduce((sum, item) => sum + itemRank(item), 0);
-    const expectedStrength = Math.max(1, targetRank) * 8;
-    const overallDebt = Math.max(0, expectedStrength - overallStrength);
-    const targetDebt = Math.max(1, targetRank - currentTargetRank);
-    const missingTargetSlot = ![...representedSlots].some((slot) => slotMatches(slot, targetSlot));
-    const readiness = {
-        ready_to_craft: 24,
-        component_ready: 14,
-        active: 8,
-        blocked: -100
-    }[String(plan?.status || '')] || 0;
-    const role = memberRole(member, options);
-    return targetDebt * 100
-        + overallDebt * 5
-        + (missingTargetSlot ? 20 : 0)
-        + (ROLE_PRIORITY[role] || 0)
-        + readiness;
+    if (!isAcquisitionPlan(plan)) return 0;
+    if (options.priorities?.has(memberId(member))) return options.priorities.get(memberId(member));
+    return Value.score(options.clan, member, plan.target, { plan, role: options.roleFor?.(member),
+        profile: options.profile, at: options.at });
 }
+
+const recipientId = goal => number(goal?.target?.recipientId || goal?.target?.memberId);
+const eligible = member => member?.isPlayer || ['cold', 'hot'].includes(member?.phase);
 
 function goalKey(clanId, member, plan) {
     return [
@@ -122,6 +90,7 @@ function goalKey(clanId, member, plan) {
 }
 
 function targetFulfilled(member, goal, equippedSlotsFor, itemRankFor = null) {
+    if (goal?.target?.setId) return require('./ClanArmorSet').complete(member, goal.target.setId);
     const itemId = number(goal?.target?.itemId);
     const slot = number(goal?.target?.slot);
     const item = member?.inventory?.[String(itemId)];
@@ -152,21 +121,21 @@ function targetFulfilled(member, goal, equippedSlotsFor, itemRankFor = null) {
 }
 
 function selectTargetMember(members = [], plans = new Map(), previousGoal = null, options = {}) {
-    const previousMemberId = number(previousGoal?.target?.memberId);
+    const previousMemberId = recipientId(previousGoal);
     const previousMember = members.find((member) => memberId(member) === previousMemberId);
     const previousPlan = plans.get(previousMemberId);
 
     const ranked = members
-        .filter((member) => member?.phase === 'cold'
-            && (!member?.partyId || memberId(member) === previousMemberId))
+        .filter(eligible)
         .map((member) => {
             const plan = plans.get(memberId(member));
             return { member, plan, priority: equipmentPriority(member, plan, options) };
         })
-        .filter((entry) => isAcquisitionPlan(entry.plan))
+        .filter((entry) => entry.priority > 0 && isAcquisitionPlan(entry.plan))
         .sort((left, right) => (
             right.priority - left.priority
             || planPriority(right.plan) - planPriority(left.plan)
+            || Number(!!left.member.delegated) - Number(!!right.member.delegated)
             || number(left.member.level) - number(right.member.level)
             || memberId(left.member) - memberId(right.member)
         ));
@@ -175,7 +144,7 @@ function selectTargetMember(members = [], plans = new Map(), previousGoal = null
 
     // Keep a current beneficiary through small changes in equipment debt,
     // but let a materially worse-equipped member take over at the next review.
-    if (previousMember && isAcquisitionPlan(previousPlan)
+    if (eligible(previousMember) && isAcquisitionPlan(previousPlan)
         && previousPlan.status !== 'blocked'
         && previousGoal?.status !== 'completed'
         && !options.previousFulfilled) {
@@ -183,7 +152,7 @@ function selectTargetMember(members = [], plans = new Map(), previousGoal = null
         // Small score fluctuations (level changes, a ready component, one
         // minor slot) must not bounce the assignment between two members.
         // A full grade of debt remains enough to preempt the current target.
-        if (memberId(selected.member) === previousMemberId || previousPriority + 30 >= selected.priority) {
+        if (memberId(selected.member) === previousMemberId || previousPriority * 1.12 >= selected.priority) {
             return { member: previousMember, plan: previousPlan, priority: previousPriority, preserved: true };
         }
     }
@@ -202,6 +171,8 @@ function buildGoal(clan, selection, previousGoal = null, timestamp = Date.now(),
     const itemId = number(plan.target?.selfId);
     const sameTarget = previousGoal?.type === 'equipment'
         && number(previousGoal.target?.memberId) === memberIdValue
+        && recipientId(previousGoal) === memberId(selection.recipient || member)
+        && number(previousGoal.target?.setId) === number(plan.setId)
         && number(previousGoal.target?.itemId) === itemId
         && number(previousGoal.target?.slot) === number(plan.target?.slot);
     const route = routeFor(plan);
@@ -229,8 +200,11 @@ function buildGoal(clan, selection, previousGoal = null, timestamp = Date.now(),
         target: {
             memberId: memberIdValue,
             memberName: String(member.name || ''),
+            ...(selection.recipient ? { recipientId: memberId(selection.recipient),
+                recipientName: String(selection.recipient.name || '') } : {}),
             memberLevel: number(member.level),
             itemId,
+            ...(plan.setId ? { setId: plan.setId, setPartId: plan.setPartId } : {}),
             itemName: String(plan.target?.name || `Item ${itemId}`),
             slot: number(plan.target?.slot),
             grade: String(plan.grade || 'none'),
@@ -262,7 +236,7 @@ function buildGoal(clan, selection, previousGoal = null, timestamp = Date.now(),
         reasonCodes: [`clan_equipment_${route}`],
         goalKey: goalKey(clan.id, member, plan),
         priorityScore: number(selection.priority),
-        beneficiaryRole: String(options.roleFor?.(member) || member?.stats?.role || 'dps'),
+        beneficiaryRole: String(options.roleFor?.(selection.recipient || member) || selection.recipient?.stats?.role || member?.stats?.role || 'dps'),
         createdAt: sameTarget ? number(previousGoal.createdAt, timestamp) : timestamp,
         progressAt: sameTarget && !progressed
             ? number(previousGoal.progressAt || previousGoal.createdAt, timestamp) : timestamp,
@@ -278,6 +252,8 @@ module.exports = {
     hasTarget,
     isAcquisitionPlan,
     equipmentPriority,
+    recipientId,
+    eligible,
     planPriority,
     routeFor,
     selectTargetMember,

@@ -1,10 +1,12 @@
 // Pure equipment calculation shared by the main-thread harnesses and the worker.
 const GearAcquisitionPlanner = invoke('GameServer/Bot/AI/GearAcquisitionPlanner');
 const PurchaseFunding = invoke('GameServer/Bot/Economy/PurchaseFunding');
-const DataCache = invoke('GameServer/DataCache');
 const Policy = require('./ClanEquipmentPolicy');
 const Config = require('./ClanSimulationConfig');
 const Crafting = require('./ClanCraftingPolicy');
+const Armor = require('./ClanArmorSet');
+const Value = require('./ClanEquipmentValue');
+const Catalog = require('../Item/ItemTemplateIndex');
 const PersonalWarehouse = invoke('GameServer/Bot/Economy/PersonalWarehouseIndex');
 const number = (value, fallback = 0) => Number.isFinite(Number(value)) ? Number(value) : fallback;
 
@@ -24,7 +26,8 @@ function plannerState(member) {
 // The clan's purchase budget for a member: what the member can pay itself
 // plus the clan's free money (options.clanShare).
 function clanBudget(state, options = {}) {
-    return PurchaseFunding.spendable(state, 0, { upperBound: true }) + Math.max(0, number(options.clanShare));
+    const own = state.isPlayer || state.delegated ? 0 : PurchaseFunding.spendable(state, 0, { upperBound: true });
+    return own + Math.max(0, number(options.clanShare));
 }
 
 function existingPlanFor(member) {
@@ -240,16 +243,27 @@ function calculate(member, spots = [], warehouseRows = [], options = {}) {
     return { status: 'blocked', reason: 'clan_market_unfunded', strategy: 'none', target: null };
 }
 
-function planForMember(member, spots = [], warehouseRows = [], options = {}) {
+function singlePlan(member, spots, warehouseRows, options) {
+    // A beneficiary can have a real paperdoll without contributing a purse,
+    // personal materials, party orders or a saved private acquisition plan.
+    if (member.isPlayer || member.delegated) {
+        member = { ...member, adena: 0, partyId: null,
+            inventory: Object.fromEntries(Object.entries(member.inventory || {}).filter(([, item]) => item?.equipped)),
+            stats: { ...member.stats, equipmentPlan: undefined, clanPartyObjective: undefined, partyRequest: undefined } };
+        options = { ...options, allowRaidSources: false };
+    }
     const inventory = member.inventory || {};
     const pooled = Crafting.stockInventory(inventory, warehouseRows);
     // Recalculate craft shortages against the pooled inventory before routing.
-    const previous = member.stats?.equipmentPlan;
+    const saved = member.stats?.equipmentPlan;
+    const previous = saved?.clanGoal?.recipientId ? null : saved;
     const state = { ...member, inventory: pooled, stats: { ...(member.stats || {}) } };
-    const target = options.strategicTarget;
+    const request = member.gearRequest;
+    const target = options.strategicTarget || (request && !(options.excludedTargetIds || []).includes(number(request.itemId))
+        ? request : null);
     const matchesTarget = !target || Number(previous?.target?.selfId) === Number(target.itemId)
         && Number(previous?.target?.slot) === Number(target.slot);
-    if (previous?.strategy === 'craft' || !matchesTarget) delete state.stats.equipmentPlan;
+    if (!previous || previous.strategy === 'craft' || !matchesTarget) delete state.stats.equipmentPlan;
     const oldRecipeId = Number(previous?.recipeId || 0);
     // A saved clan plan can refer to a 60% recipe that no live provider
     // offers. Keep the equipment target, but let the published alternative
@@ -269,10 +283,15 @@ function planForMember(member, spots = [], warehouseRows = [], options = {}) {
         && GearAcquisitionPlanner.acquisitionTargetAllowed(state, previous)
         && !(options.excludedTargetIds || []).map(Number).includes(Number(previous.target?.selfId))
         ? oldRecipeId : null;
-    const plan = calculate(state, spots, [], { ...options, recipeId: retainedRecipe });
-    if (target && (Number(plan?.target?.selfId) !== Number(target.itemId)
-        || Number(plan?.target?.slot) !== Number(target.slot))) return {
-        status: 'blocked', reason: 'clan_target_unavailable', strategy: 'none', target: null };
+    let plan = calculate(state, spots, [], { ...options, strategicTarget: target, recipeId: retainedRecipe });
+    if (target && (!Policy.isAcquisitionPlan(plan) || Number(plan.target.selfId) !== Number(target.itemId)
+        || Number(plan.target.slot) !== Number(target.slot))) {
+        if (options.strategicTarget) return {
+            status: 'blocked', reason: 'clan_target_unavailable', strategy: 'none', target: null };
+        // A request is a preference. A sold-out or unreachable item cannot
+        // remove this player from consideration for every other upgrade.
+        plan = calculate(state, spots, [], options);
+    }
     if (plan?.strategy !== 'craft') return plan;
     const providers = {};
     const componentRecipes = {};
@@ -291,8 +310,131 @@ function planForMember(member, spots = [], warehouseRows = [], options = {}) {
     plan.craftProviders = providers;
     plan.componentRecipes = componentRecipes;
     return { ...plan, warehouseMaterials: Crafting.warehouseMaterials(plan, inventory, warehouseRows,
-        PersonalWarehouse.inventory(member)),
+        member.isPlayer || member.delegated ? {} : PersonalWarehouse.inventory(member)),
         ...(Object.keys(providers).length ? { craftProviders: providers } : {}) };
+}
+
+function annotate(plan, projected, part) {
+    return { ...plan, setId: projected.setId, setPartId: part.selfId, setGear: projected.gear,
+        setMissing: projected.missing.length, setReturned: projected.returned };
+}
+
+function slotFor(selfId) {
+    return Number(Catalog.findFinite(invoke('GameServer/DataCache').items, selfId)?.etc?.slot);
+}
+
+function plannedSet(member, target) {
+    return Armor.byId(target?.setId || target?.itemId)
+        || Armor.setsFor(target?.itemId).find(set => Armor.eligible(member, set));
+}
+
+// A projected empty slot can put the *personal* progression planner back
+// below B. The clan can still buy that exact part for a finished upgrade
+// from a real, affordable listing. Execution reprices the same offer.
+function offeredPart(member, item, options) {
+    const gear = GearAcquisitionPlanner;
+    if (!gear.isRealCatalogItem(item) || !require('../Items/ItemAcquisitionCatalog').hasSource(item.selfId)) return null;
+    const maxMarketPrice = clanBudget(member, options);
+    if (!(maxMarketPrice > 0)) return null;
+    const offer = gear.marketOfferForTarget(item, member, { maxMarketPrice });
+    if (!offer) return null;
+    const earnings = invoke('GameServer/Bot/AI/BotHuntEfficiency').hourValue(member).perKill;
+    return { status: 'active', strategy: 'market', grade: item.etc.rank, role: gear.roleFor(member),
+        phase: invoke('GameServer/Bot/AI/GearLifecycle').phaseFor(member),
+        partyNeed: 'solo_ok', requiresParty: false, partyNeedReason: 'market_fallback',
+        rateModelVersion: gear.RATE_MODEL_VERSION, rateProfileSignature: gear.rateProfileSignature(),
+        expectedKills: Math.ceil(Number(offer.price) / Math.max(1, earnings)),
+        target: { selfId: item.selfId, name: item.template.name, slot: item.etc.slot },
+        market: { town: offer.town || 'Giran', price: Number(offer.price), sourceType: offer.sourceType,
+            reserve: member.isPlayer || member.delegated ? 0 : gear.operationalAdenaReserve(member) },
+        recipeId: null, materials: [], next: null };
+}
+
+function setRoute(member, spots, warehouse, options, set, preferredId) {
+    const projected = Armor.project(member, warehouse, set, options.pendingItems);
+    if (!projected) return null;
+    const excluded = new Set((options.excludedTargetIds || []).map(Number));
+    const preferred = part => Number(preferredId === part.selfId || preferredId === part.sealed);
+    const parts = projected.missing.sort((a, b) => preferred(b) - preferred(a));
+    // At most the mandatory C4 parts of one outfit. The live planner still
+    // chooses the actual source, recipe, price, party and admission checks.
+    for (const part of parts) {
+        const sources = part.sealed ? [part.sealed, part.selfId] : [part.selfId];
+        for (const itemId of sources) {
+            if (excluded.has(itemId) || member.inventory?.[itemId]?.amount) continue;
+            const slot = slotFor(itemId);
+            if (!(slot > 0)) continue;
+            // Same-slot comparisons are for isolated upgrades. The new
+            // piece only needs to fit the complete outfit. Do not mask
+            // other armour, personal materials or a weapon used for combat.
+            const inventory = { ...member.inventory };
+            const rank = Catalog.findFinite(invoke('GameServer/DataCache').items, itemId)?.etc.rank;
+            for (const [key, row] of Object.entries(inventory)) {
+                const item = Catalog.findFinite(invoke('GameServer/DataCache').items, Number(row.selfId));
+                if (Number(item?.etc.slot) === slot && item.etc.rank === rank) delete inventory[key];
+            }
+            const plan = singlePlan({ ...member, inventory }, spots, warehouse, {
+                ...options, strategicTarget: { itemId, slot } });
+            if (Policy.isAcquisitionPlan(plan) && Number(plan.target.selfId) === itemId) return annotate(plan, projected, part);
+            const market = offeredPart(member, Catalog.findFinite(invoke('GameServer/DataCache').items, itemId), options);
+            if (market) return annotate(market, projected, part);
+        }
+    }
+    return null;
+}
+
+function partialSet(member, warehouse, pending) {
+    const sets = new Set();
+    for (const row of warehouse) {
+        if (!(row.amount > Number(row.reservedAmount || 0))) continue;
+        for (const set of Armor.setsFor(row.selfId)) sets.add(set);
+    }
+    let best, score = 0;
+    for (const set of sets) {
+        const view = Armor.project(member, warehouse, set, pending);
+        if (!view) continue;
+        const plan = annotate({}, view, view.missing[0]);
+        const value = Value.score(null, member, view.gear[0], { plan, cheap: true });
+        if (value > score) { best = set; score = value; }
+    }
+    return best;
+}
+
+function planForMember(member, spots = [], warehouseRows = [], options = {}) {
+    const requested = options.strategicTarget || member.gearRequest;
+    const previous = member.stats?.equipmentPlan;
+    const retained = !options.ignoreExistingPlan && !previous?.clanGoal?.recipientId && previous?.setId;
+    const set = plannedSet(member, requested) || !requested && Armor.byId(options.previousSetId || retained);
+    const blocked = { status: 'blocked', reason: 'clan_set_unavailable', strategy: 'none', target: null };
+    if (set) {
+        const plan = setRoute(member, spots, warehouseRows, options, set, requested?.itemId || previous?.target?.selfId);
+        if (plan) return plan;
+        if (options.strategicTarget) return blocked;
+        member = { ...member, gearRequest: null };
+        options = { ...options, ignoreExistingPlan: true };
+    }
+    const plan = singlePlan(member, spots, warehouseRows, options);
+    const id = Number(plan?.target?.selfId);
+    if (Policy.isAcquisitionPlan(plan) && Armor.isPart(id)) {
+        const match = Armor.setsFor(id).find(candidate => Armor.eligible(member, candidate));
+        const view = match && Armor.project(member, warehouseRows, match, options.pendingItems);
+        const part = view && view.missing.find(piece => piece.selfId === id || piece.sealed === id);
+        if (part) return annotate(plan, view, part);
+        // A ready set belongs to the warehouse issue path. Look for an
+        // independent route without buying another copy of a sealed piece.
+        if (options.strategicTarget) return blocked;
+        const excludedTargetIds = [...new Set([...(options.excludedTargetIds || []), id,
+            ...Armor.required(match).flatMap(selfId => [selfId, require('../Items/C4Unseal').forProduct(selfId)?.sourceId].filter(Boolean))])];
+        const other = singlePlan({ ...member, gearRequest: null }, spots, warehouseRows,
+            { ...options, excludedTargetIds, ignoreExistingPlan: true });
+        if (Armor.isPart(other?.target?.selfId)) return blocked;
+        return other;
+    }
+    if (!set && !requested && !Policy.isAcquisitionPlan(plan)) {
+        const partial = partialSet(member, warehouseRows, options.pendingItems);
+        if (partial) return setRoute(member, spots, warehouseRows, options, partial) || plan;
+    }
+    return plan;
 }
 
 module.exports = { planForMember };

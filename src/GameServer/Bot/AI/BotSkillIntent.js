@@ -52,7 +52,7 @@ function equivalentActive(target, skill, { emergency = false } = {}) {
     return equivalentIn(Effects.list(target), skill.fetchSemantic?.() || {}, skill.fetchSelfId?.(), skill.fetchLevel?.(), emergency);
 }
 
-function debuffUseful(actor, target, skill, { primary = false, fleeing = false } = {}) {
+function debuffUseful(actor, target, skill, { primary = false, fleeing = false, effects = null } = {}) {
     if (actor.session && !invoke('GameServer/Bot/AI/HotPartyCastTracker').mayCast(actor.session, target, skill)) return false;
     if (!alive(target) || !inRange(actor,target,skill)) return false;
     if (invoke('GameServer/Bot/AI/BotActionFeedback').blocked(actor,target,skill)) return false;
@@ -60,10 +60,10 @@ function debuffUseful(actor, target, skill, { primary = false, fleeing = false }
     if (semantic.undeadOnly && target.fetchUndead?.() !== true) return false;
     if (semantic.mobOnly && target.fetchAttackable?.() !== true) return false;
     if (semantic.skillType === Rules.CANCEL || semantic.skillType === Rules.BANE) {
-        return Effects.list(target).some(effect=>effect.type !== 'debuff' && effect.dispellable !== false
+        return (effects || Effects.list(target)).some(effect=>effect.type !== 'debuff' && effect.dispellable !== false
             && (!semantic.baneStackFamilies || semantic.baneStackFamilies.includes(effect.stackFamily)));
     }
-    if (equivalentActive(target,skill)) return false;
+    if (equivalentIn(effects || Effects.list(target), semantic, skill.fetchSelfId?.(), skill.fetchLevel?.())) return false;
     const effect = String(semantic.effect || '');
     if (primary && !fleeing && /sleep|fear/.test(effect)) return false;
     const classId = Roles.classIdOf(target);
@@ -72,7 +72,7 @@ function debuffUseful(actor, target, skill, { primary = false, fleeing = false }
         if (effect === 'silence' && !caster) return false;
         if (effect === 'physical_mute' && ['mage','healer'].includes(role)) return false;
     }
-    if (fleeing && !/sleep|fear|root|stun|slow/.test(effect)) return false;
+    if (fleeing && !/sleep|fear|root|stun|slow|entangle/.test(effect)) return false;
     return true;
 }
 

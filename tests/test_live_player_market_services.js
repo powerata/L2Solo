@@ -133,7 +133,8 @@ let crafter;
     crafter.actor.craftLevel = 9;
     crafter.actor.recipeBook = [recipe];
     await DB.setCharacterRecipe(crafter.actor.fetchId(), recipe.recipeId, recipe.type);
-    await DB.execute(['UPDATE characters SET mp=1000 WHERE id=?', [crafter.actor.fetchId()]]);
+    crafter.actor.mp = 0;
+    await DB.execute(['UPDATE characters SET mp=0 WHERE id=?', [crafter.actor.fetchId()]]);
     for (const row of recipe.materials) await stock(customer, row.selfId, row.amount * 4);
     crafter.actor.storeType = Manufacture.MANUFACTURE_MANAGE;
     assert.equal(Manufacture.publish(crafter, [{ recipeId: recipe.recipeId, price: 100 }]), true);
@@ -155,16 +156,17 @@ let crafter;
     assert.equal(memoryAmount(customer, recipe.productId), recipe.productCount);
     assert.equal(await sqlAmount(customer, 57), wallet - 100); assert.equal(await sqlAmount(crafter, 57), feeWallet + 100);
     assert.equal(memoryAmount(customer, 57), wallet - 100); assert.equal(memoryAmount(crafter, 57), feeWallet + 100);
-    assert.equal(crafter.actor.fetchMp(), mp - recipe.mpCost);
+    assert.equal(mp, 0);
+    assert.equal(crafter.actor.fetchMp(), mp);
     const [durableMp] = await DB.execute(['SELECT mp FROM characters WHERE id=?', [crafter.actor.fetchId()]]);
-    assert.equal(durableMp.mp, mp - recipe.mpCost);
+    assert.equal(durableMp.mp, mp);
     for (const row of recipe.materials) assert.equal(await sqlAmount(customer, row.selfId), row.amount * 3);
     const twice = await Workshops.craft(crafter.actor.fetchId(), recipe.recipeId, customer.actor.fetchId(),
         { expectedPrice: 100, batches: 2, funding: { r: 4e-5 }, random: () => 0 });
     assert.equal(twice.units, recipe.productCount * 2);
     assert.equal(await sqlAmount(customer, recipe.productId), recipe.productCount * 3);
     assert.equal(await sqlAmount(customer, 57), wallet - 300);
-    assert.equal(crafter.actor.fetchMp(), mp - recipe.mpCost * 3);
+    assert.equal(crafter.actor.fetchMp(), mp);
     for (const row of recipe.materials) assert.equal(await sqlAmount(customer, row.selfId), row.amount);
     const digest = Workshops.publicRecipeDigest(recipe.productId);
     Manufacture.shop(crafter.actor).entries[0].price = 101;
@@ -175,10 +177,7 @@ let crafter;
     await assert.rejects(Workshops.craft(crafter.actor.fetchId(), recipe.recipeId, customer.actor.fetchId(),
         { expectedPrice: 100, funding: { r: 4e-5 } }), /workshop price changed/);
     Manufacture.shop(crafter.actor).entries[0].price = 100;
-    const currentMp = crafter.actor.mp;
-    crafter.actor.mp = 0;
-    assert(!Workshops.lookup(crafter.actor.fetchId(), recipe.recipeId, customer.coldLifeState), 'a player without MP is not an available workshop');
-    crafter.actor.mp = currentMp;
+    assert(Workshops.lookup(crafter.actor.fetchId(), recipe.recipeId, customer.coldLifeState), 'a player at zero MP remains available');
     customer.actor.point.locX += 1000;
     await assert.rejects(Workshops.craft(crafter.actor.fetchId(), recipe.recipeId, customer.actor.fetchId(),
         { expectedPrice: 100, funding: { r: 4e-5 } }), /player_workshop_unavailable/);
@@ -249,8 +248,7 @@ let crafter;
     assert.deepEqual([await amounts(rollbackCustomer, recipe.productId), await amounts(crafter, recipe.productId), crafter.actor.mp], stableCraft,
         'native transaction revalidates the public price after asynchronous admission');
 
-    // A real authored 60% recipe charges the fee and MP on a failed roll,
-    // consumes its materials, and gives no product.
+    // A failed 60% roll still costs the customer materials and the fee.
     const uncertain = Object.values(Recipes.loadRecipeItems()).find(entry => entry.successRate === 60 && entry.type === 'dwarven');
     assert(uncertain);
     const unlucky = await character(true);
@@ -267,7 +265,8 @@ let crafter;
     assert.equal(failed.committed, true); assert.equal(failed.success, false); assert.equal(rolls, 1);
     assert.equal(await sqlAmount(unlucky, uncertain.productId), 0);
     assert.equal(await sqlAmount(unlucky, 57), oldCash - 10); assert.equal(await sqlAmount(crafter, 57), oldFee + 10);
-    assert.equal(crafter.actor.mp, oldMp - uncertain.mpCost);
+    assert.equal(crafter.actor.mp, oldMp);
+    assert.equal((await DB.execute(['SELECT mp FROM characters WHERE id=?', [crafter.actor.fetchId()]]))[0].mp, 0);
     for (const row of uncertain.materials) assert.equal(await sqlAmount(unlucky, row.selfId), 0);
     console.log('PASS player services: profitable local buy orders, budget/race/stale guards, native player workshop discovery, paid craft, MP/material conservation and refusal');
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {

@@ -116,6 +116,64 @@ function testScopes() {
     } finally { f.close(); }
 }
 
+function testGear() {
+    for (const scope of ['bots', 'players', 'all']) {
+        const f = fixture(), db = f.world;
+        try {
+            db.exec(`CREATE TABLE bot_items_synced (
+                characterId INTEGER PRIMARY KEY REFERENCES bot_life_state(characterId) ON DELETE CASCADE,
+                inventoryRevision INTEGER NOT NULL)`);
+            require('../src/GameServer/Clan/ClanGearRepository').install(db);
+            // Both clans have a borrower from the other group. The bot also
+            // has a personal copy with the same template and outstanding loot.
+            db.exec(`INSERT INTO characters(id,username,name,clanId,classId,race,maxHp,maxMp,sex,face,hair,hairColor,locX,locY,locZ)
+                VALUES (12,'bot_test','BotMember',8,0,0,100,100,0,0,0,0,0,0,0),
+                       (22,'player_test','PlayerMember',7,0,0,100,100,0,0,0,0,0,0,0);
+                INSERT INTO clan_simulation_clans(clanId,createdAt,updatedAt) VALUES (7,1,1),(8,1,1);
+                INSERT INTO items(id,characterId,selfId,name,clanOwnerId,clanLoanSlot,enchant,equipped,slot) VALUES
+                    (101,12,6581,'Haste',8,7,5,1,7),(102,12,6581,'Haste',0,0,3,0,0),
+                    (103,22,6581,'Haste',7,7,4,0,0),(104,22,6581,'Haste',0,0,2,1,7),
+                    (105,11,101,'Order',7,7,3,0,0),(106,11,102,'Other loan',7,6,6,1,6);
+                INSERT INTO clan_warehouse_items(id,clanId,selfId,amount,reservedAmount)
+                    VALUES (1,7,13,2,2),(2,8,13,2,2);
+                INSERT INTO clan_gear_offers(clanId,characterId,warehouseId,slot,expiresAt,reason)
+                    VALUES (7,22,1,6,100,'test'),(8,12,2,6,100,'test');
+                INSERT INTO clan_gear_commissions(characterId,clanId,recipientId,itemId,slot,goalKey,receivedId)
+                    VALUES (11,7,22,101,7,'order',105);
+                INSERT INTO bot_life_state(characterId, inventorySummary, statsJson) VALUES
+                    (11,'{"101":{"selfId":101,"amount":1,"instances":[{"id":105,"clanOwnerId":7}]}}','{}'),
+                    (12,'{"6581":{"selfId":6581,"t":1,"amount":2,"equipped":true,"equippedSlots":[7],
+                        "instances":[{"id":101,"clanOwnerId":8},{"id":102}]},"57":{"selfId":57,"amount":900}}',
+                        '{"equipment":[{"selfId":6581,"slot":7}],"keep":1}');
+                INSERT INTO bot_items_synced VALUES (11,1),(12,1)`);
+            assert.throws(() => db.exec('DELETE FROM items WHERE id=101'), /clan gear is on loan/);
+            WorldWipe.wipeWithConnection(db, scope);
+            assert.deepStrictEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+            for (const table of ['clan_gear_offers','clan_gear_commissions','bot_items_synced']) assert.strictEqual(count(db, table), 0);
+            if (scope === 'all') {
+                for (const table of ['items','clan_warehouse_items','bot_life_state']) assert.strictEqual(count(db, table), 0);
+                continue;
+            }
+            const bots = scope === 'bots';
+            const stock = db.prepare('SELECT * FROM clan_warehouse_items WHERE selfId=6581').all();
+            assert.deepStrictEqual(stock.map(row => [row.clanId,row.amount,row.enchant]), bots ? [[8,1,5]] : [[7,1,4]]);
+            assert.strictEqual(db.prepare('SELECT reservedAmount FROM clan_warehouse_items WHERE selfId=13').get().reservedAmount, 1);
+            assert.deepStrictEqual(db.prepare('SELECT * FROM items ORDER BY id').all().map(row => [row.id,row.clanOwnerId,row.enchant]),
+                bots ? [[104,0,2]] : [[102,0,3],[106,7,6]]);
+            if (!bots) {
+                const bot = db.prepare('SELECT * FROM bot_life_state WHERE characterId=12').get();
+                const bag = JSON.parse(bot.inventorySummary);
+                assert.deepStrictEqual([bag[6581].amount,bag[6581].enchant,bag[6581].equipped,bag[57].amount], [1,3,false,900]);
+                assert.deepStrictEqual(bag[6581].instances.map(row => row.id), [102]);
+                assert(!bot.inventorySummary.includes('clanOwnerId'));
+                assert.deepStrictEqual(JSON.parse(bot.statsJson), { equipment: [], keep: 1 });
+                assert.strictEqual(db.prepare('SELECT inventorySummary FROM bot_life_state WHERE characterId=11').get().inventorySummary, '{}');
+                assert.strictEqual(db.prepare('SELECT amount FROM clan_warehouse_items WHERE selfId=101').get().amount, 1);
+            }
+        } finally { f.close(); }
+    }
+}
+
 function testRecovery() {
     const f = fixture();
     try {
@@ -207,7 +265,7 @@ async function testLauncherAndCli() {
 
 (async () => {
     try {
-        testScopes(); testRecovery(); await testLauncherAndCli();
+        testScopes(); testGear(); testRecovery(); await testLauncherAndCli();
         console.log('world wipe: migrated schema, scopes, meeting references, history recovery, launcher UI/API and CLI ok');
     } finally { fs.rmSync(directory, { recursive: true,force: true }); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

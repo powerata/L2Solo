@@ -386,6 +386,7 @@ function tick(session, leaderSession, Generics) {
     // companion happens to have a lower character id.
     const availableProviders = partySessions(leaderSession)
         .filter(isAlive)
+        .filter(s => !s.playerClanParty)
         .filter(s => background || s !== leaderSession)
         .filter(s => !invoke('GameServer/Bot/AI/ClanAllianceSupportAI').leaderFor(s))
         // Background parties use learned resurrection. Do not inherit the
@@ -484,7 +485,7 @@ function shouldTownRespawn(leaderSession, deadSession, now = Date.now()) {
     // must not pause its town recovery or send support across the map.
     if (!partySessions(leaderSession).some(s => isAlive(s) && withinReviveApproach(s.actor, deadSession.actor))) return true;
     const background = !!leaderSession.hotBackgroundPartyId && !leaderSession.partyCompanion;
-    if (background && !partySessions(leaderSession).some(s => isAlive(s)
+    if (background && !partySessions(leaderSession).some(s => !s.playerClanParty && isAlive(s)
         && withinReviveApproach(s.actor, deadSession.actor) && learnedResurrectionSkills(s.actor).length > 0)) return true;
 
     // A resurrection provider cannot safely cast while the party is still
@@ -514,7 +515,7 @@ function shouldTownRespawn(leaderSession, deadSession, now = Date.now()) {
         && living.some(s => s.actor.fetchId() === attempt.providerId
             && withinReviveApproach(s.actor, deadSession.actor))) return false;
 
-    const waitedMs = now - Number(deadSession.deathTimerStart || now) -
+    const waitedMs = now - Number(deadSession.playerClanParty?.fallenAt || deadSession.deathTimerStart || now) -
         Number(deadSession.partyReviveCombatPausedMs || 0);
     return waitedMs >= PARTY_REVIVE_TIMEOUT_MS;
 }

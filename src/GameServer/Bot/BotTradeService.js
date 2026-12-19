@@ -1,3 +1,4 @@
+const ClanGear = require('../Items/ClanGear');
 const FailureLog = require('../../FailureLog');
 const BeginnerShots = require('../Items/C4BeginnerShots');
 const EnchantScrolls = require('../Items/C4EnchantScrolls');
@@ -79,7 +80,7 @@ function resolveInventoryItem(backpack, identifier) {
 }
 
 function isSafeOfferItem(item) {
-    if (!item || BeginnerShots.isRestricted(item.fetchSelfId?.()) || item.fetchPetLocked?.() || item.fetchEquipped?.()
+    if (!item || BeginnerShots.isRestricted(item.fetchSelfId?.()) || ClanGear.locked(item) || item.fetchEquipped?.()
         || require('../Siege/CastleServices').isRegalia(item.fetchSelfId?.())) return false;
     const kind = String(item.fetchKind?.() || '');
     if (kind === 'Other.Quest' || kind.endsWith('.Quest')) return false;
@@ -561,6 +562,7 @@ function applyLocalTransfers(moved, entries) {
         if (existing) existing.setAmount(Number(existing.fetchAmount()) + Number(entry.line.count));
         else if (targetBackpack.insertItem) {
             targetBackpack.insertItem(Number(record.targetItemId), entry.line.selfId, {
+                clanOwnerId: record.clanOwnerId || 0,
                 name: entry.line.name,
                 amount: entry.line.count,
                 equipped: false,

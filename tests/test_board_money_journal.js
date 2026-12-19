@@ -7,6 +7,7 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
+process.env.BOT_GLOBAL_MARKET = 'false'; // Legacy store transfers conserve the full payment.
 require('../src/Global');
 
 const AfkTrade = invoke('GameServer/AfkTrade/AfkTradeService');

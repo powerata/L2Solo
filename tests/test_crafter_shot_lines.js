@@ -12,6 +12,7 @@ const fs = require('fs');
 process.env.L2NODE_PROGRESSION_RATE = 'x50';
 require('./helpers/databaseIsolation');
 const isolated = require('./helpers/isolatedSocialDatabase')('crafter-shot-lines');
+process.env.BOT_GLOBAL_MARKET = 'false';
 require('../src/Global');
 isolated.assertConfigured(options.default);
 

@@ -46,16 +46,17 @@ async function enforceOne(coordinator) {
     const Life = invoke('GameServer/Bot/Population/BotLifeState');
     try {
         if (!await invoke('Database').isAutonomousClan(s.clanId)) return;
-        const fenced = await coordinator.fenceBot(id);
-        if (!fenced.ok) return;
-        await Life.settleWrites([id]);
+        if (await invoke('Database').isAutonomousBotMember(id, s.clanId)) {
+            const fenced = await coordinator.fenceBot(id);
+            if (!fenced.ok) return;
+            await Life.settleWrites([id]);
+        }
         const result = await invoke('Database').expelDisciplinedClanMember(s.clanId, id, s.revision);
         if (!result.ok) return;
         view.accept(result.snapshot);
-        const state = Life.acceptLifecycleRow(result.row);
+        if (result.row) Life.acceptLifecycleRow(result.row);
         result.memorySnapshots.forEach(m => invoke('GameServer/Social/InteractionMemoryRuntime').accept(m));
         ClanService.applyDisciplineRemoval(result);
-        coordinator.notifyState(state);
         utils.infoWarn('ClanSocial', 'clan %d expelled member %d after warning and probation', s.clanId, id);
     } finally {
         const state = Life.cachedState(id);
@@ -66,14 +67,14 @@ async function enforceOne(coordinator) {
 // Rebuilds the memberships copy only when ClanService's membership revision
 // moved (its writers call this on each change; refresh() re-checks it in O(1)).
 // The signature keeps a reload that brought back the same rows from resending them.
-function syncMemberships() {
+function syncMemberships(force = false) {
     const revision = ClanService.membershipRevision();
-    if (revision === syncedRevision) { Diagnostics.count('clan_social', 'memberships', 'unchanged'); return; }
+    if (force !== true && revision === syncedRevision) { Diagnostics.count('clan_social', 'memberships', 'unchanged'); return; }
     Diagnostics.count('clan_social', 'memberships', 'rebuilt');
     syncedRevision = revision;
     const clans = ClanService.all();
     activeClanIds = clans.map(c => Number(c.id));
-    const rows = clans.flatMap(c => c.members.map(m => ({ id: Number(m.id), clanId: Number(c.id) })));
+    const rows = clans.flatMap(c => c.members.map(m => membershipRow(Number(m.id), Number(c.id), c.allyId)));
     const signature = JSON.stringify([rows, activeClanIds]);
     if (signature !== lastMemberships) {
         lastMemberships = signature;
@@ -110,10 +111,13 @@ function summary(at = Date.now()) {
 function projection(s) {
     return { ...s, recent: [], relations: s.relations.map(({ evidence, budget, ...r }) => r) };
 }
+function membershipRow(id, clanId, allianceId) {
+    return allianceId > 0 ? { id, clanId, allianceId: Number(allianceId) } : { id, clanId };
+}
 function send(coordinator) {
     if (sentEpoch !== coordinator.workerEpoch) { sentEpoch = coordinator.workerEpoch; sent.clear(); sentMembershipVersion = 0; }
     if (sentMembershipVersion !== view.membershipVersion) {
-        const memberships = [...view.memberships].map(([id, clanId]) => ({ id, clanId }));
+        const memberships = [...view.memberships].map(([id, clanId]) => membershipRow(id, clanId, view.alliances.get(clanId)));
         if (!coordinator.post('clan_social_page', { rows: [], memberships, activeClanIds, membershipVersion: view.membershipVersion })) return;
         sentMembershipVersion = view.membershipVersion;
         for (const id of sent.keys()) if (!view.clans.has(id)) sent.delete(id);

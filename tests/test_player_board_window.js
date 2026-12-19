@@ -32,7 +32,7 @@ const workshop = { boardRecords: () => [{ id: 'workshop_55', kind: 'workshop', o
     } };
 const response = { npcHtml: (_id, html) => html, itemsList: rows => rows, userInfo: () => [],
     systemMessage: invoke('GameServer/Network/Response').systemMessage };
-const service = createService({ afk: () => afk, workshops: () => workshop,
+const service = createService({ globalMarket: () => false, afk: () => afk, workshops: () => workshop,
     life: () => ({ cachedState: () => ({ currentRegion: 'Dion', loc: { locX: 7000, locY: 0, locZ: 0 } }) }),
     database: () => ({ fetchItems: async () => [{ id: 91, selfId: 1459, amount: 1 }] }), response: () => response });
 const window = Window.create({ service: () => service, afk: () => afk, workshops: () => workshop,
@@ -284,10 +284,15 @@ async function main() {
         ActorGenerics.adminPanel = target => { assert.equal(target, session); adminOpened++; };
         Config.devLogPlayerChat = false;
         invoke('GameServer/Network/Opcodes').table[0x57](session);
+        assert.equal(boardOpened, 0);
+        const hub = session.nativeCommunityWindow;
+        const market = hub.actions.findIndex(a => a.kind === 'market');
+        assert(market >= 0);
+        await invoke('GameServer/World/Generics/CommunityBoard').handle(session, ['community', String(hub.revision), String(market)]);
         assert.equal(boardOpened, 1); assert.equal(adminOpened, 0);
         invoke('GameServer/Network/Request/Speak').consume(session, { kind: 0, text: '.admin' });
         assert.equal(adminOpened, 1);
     } finally { Window.open = defaultOpen; ActorGenerics.adminPanel = originalAdmin; Config.devLogPlayerChat = oldChatLog; }
-    console.log('PASS Alt+B market, admin command, 10000-line cursors, HTML bounds and workshop confirmation');
+    console.log('PASS Alt+B to market, admin command, 10000-line cursors, HTML bounds and workshop confirmation');
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

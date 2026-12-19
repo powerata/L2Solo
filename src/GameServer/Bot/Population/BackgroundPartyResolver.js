@@ -552,6 +552,7 @@ const BackgroundPartyResolver = {
         // Raid preparation casts its own buffs; an ordinary hunt casts them between fights.
         const huntBuffs = raid || pending ? null : BackgroundResolver.castHuntPartyBuffs(combatMembers, clock.at);
         if (huntBuffs) combatMembers = huntBuffs.members;
+        const clanHelpers = new Map(huntBuffs?.clanHelpers);
         // A party rests between fights, never in one, as hot (HotBackgroundParty:
         // no target, nothing incoming): a member below its line, or a summoner
         // for a pet it cannot heal (RestPolicy), sends it to rest at a fight's end.
@@ -661,6 +662,12 @@ const BackgroundPartyResolver = {
             petHeals += encounter.members.reduce((sum, member) => sum + Number(member.petHeals || 0), 0);
             for (const member of encounter.members) {
                 const id = Number(member.state.characterId);
+                if (member.tanked && !clanHelpers.has(id)) {
+                    const clan = member.state.clanId || member.state.stats?.clanId;
+                    const peer = clan && encounter.members.find(m => m !== member && m.vitals.hp > 0
+                        && clan === (m.state.clanId || m.state.stats?.clanId));
+                    if (peer) clanHelpers.set(id, peer.state.characterId);
+                }
                 memberShotActions.set(id, (memberShotActions.get(id) || 0) + Number(member.shotActions || 0));
                 if (member.drunkPotions) {
                     const drunk = memberPotions.get(id) || {};
@@ -842,6 +849,8 @@ const BackgroundPartyResolver = {
                         // state updates are persisted, so use the stable local
                         // result order to nominate exactly one aggregate owner.
                         populationTelemetryOwner: index === 0,
+                        // Only the member who held aggro or landed a buff, never the telemetry owner by default.
+                        ...(wins && clanHelpers.has(Number(state.characterId)) ? { clanHelpId: clanHelpers.get(Number(state.characterId)) } : {}),
                         shotActions: memberShotActions.get(Number(state.characterId)) || 0,
                         drunkPotions: memberPotions.get(Number(state.characterId)) || null,
                         // The worker delivers member results, not the outer

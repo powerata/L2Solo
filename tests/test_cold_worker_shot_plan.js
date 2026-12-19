@@ -52,9 +52,8 @@ module.exports.shotProbe = async () => {
     const visiting = { ...result.state, activity: 'shopping', currentRegion: 'Giran' };
     const visitEconomy = invoke('GameServer/Bot/Economy/EconomyContext').forState(visiting, { timestamp });
     const visit = await occupationFor(visiting, timestamp, { economy: visitEconomy, stock: visitEconomy.stock('shots'), caller: 'probe' }, 'showcase');
-    const regen = invoke('GameServer/Bot/Population/BackgroundResolver').coldRestRegenPerTick(result.state);
     const recipe = invoke('GameServer/Items/C4RecipeItems').resolveByRecipeId(20);
-    const candidate = require('../Economy/ShotCraftPolicy').craftCandidate(result.state, recipe, { ...market, offersFor: (...args) => index.offersFor(...args), context: { ...economy, mpPerHour: regen.mp * 1200 } });
+    const candidate = require('../Economy/ShotCraftPolicy').craftCandidate(result.state, recipe, { ...market, offersFor: (...args) => index.offersFor(...args), context: economy });
     // The crafter's own stock over the kit its first build rated (a loaded row holds no
     // rates until its build runs: the whole bag is then its own keep).
     const crafted = { ...result.state, stats: { ...result.state.stats, shotCraft: { recipeId: 20 } },
@@ -70,7 +69,7 @@ module.exports.shotProbe = async () => {
     const duplicate = index.marketSnapshot(timestamp).unlistedSupply.get(1463);
     kernel.remove(state.characterId);
     const removed = index.marketSnapshot(timestamp).unlistedSupply.get(1463);
-    return { indexHooks: { before, overlay, held, committed, duplicate, removed }, candidate, hour: economy.hourAdena, regen, demand: [...market.shotDemand.get(1463)], orePrice: market.npcPrice.get(1785), fixed: require('../Economy/StaticMerchantPricing').botPurchasePrice(1463), recipe, plan: visit?.economyPlan, state: result.state,
+    return { indexHooks: { before, overlay, held, committed, duplicate, removed }, candidate, hour: economy.hourAdena, demand: [...market.shotDemand.get(1463)], orePrice: market.npcPrice.get(1785), fixed: require('../Economy/StaticMerchantPricing').botPurchasePrice(1463), recipe, plan: visit?.economyPlan, state: result.state,
         forbiddenLoaded: Object.keys(require.cache).filter(key => /\/(?:Database|Network)\/|\/World\/World\.js$/.test(key)) };
 };`;
 const wrapper = String.raw`

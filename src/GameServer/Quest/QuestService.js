@@ -235,7 +235,7 @@ async function giveItem(session, selfId, amount) {
       equipped: false,
       slot: data.etc.slot,
     });
-    backpack.insertItem(Number(result.insertId), selfId, { amount });
+    backpack.insertItem(Number(result.insertId), selfId, { amount, clanOwnerId: result.clanOwnerId || 0 });
   }
   session.dataSendToMe(ServerResponse.itemsList(backpack.fetchItems()));
   transmitItemReceived(session, selfId, amount);
