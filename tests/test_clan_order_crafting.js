@@ -15,7 +15,6 @@ const Database = invoke('Database');
 const DataCache = invoke('GameServer/DataCache');
 const GoalService = invoke('GameServer/Clan/ClanGoalService');
 const OrderService = invoke('GameServer/Clan/ClanOrderService');
-const PartyService = invoke('GameServer/Clan/ClanPartyService');
 const LifeState = invoke('GameServer/Bot/Population/BotLifeState');
 const BackgroundPartyState = invoke('GameServer/Bot/Population/BackgroundPartyState');
 

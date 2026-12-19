@@ -11879,6 +11879,9 @@ const Database = {
         const itemId = Number(selfId || 0);
         let requested = Math.floor(Number(amount) || 0);
         const key = String(goalKey || '').trim();
+        if (require('./GameServer/Clan/ClanArmorSet').isPart(itemId)) {
+            return Promise.resolve({ ok: false, code: 'clan_set_requires_exchange' });
+        }
         if (!clan || !beneficiary || !itemId || requested <= 0 || !key
             || consumable && !Number.isSafeInteger(requested)) {
             return Promise.resolve({ ok: false, code: 'warehouse_transfer_failed' });

@@ -8,6 +8,13 @@ function owner(item) {
 function isLoan(item) {
     return owner(item) > 0;
 }
+// A set piece or courier delivery can reach the cold bag before the SQL
+// receipt is materialized. Keep that copy out of personal equipment choices.
+function awaitingStock(state, selfId) {
+    const plan = state?.stats?.equipmentPlan;
+    return !!(plan?.clanGoal?.goalKey && (plan.setId || plan.clanGoal.recipientId)
+        && Number(plan.target?.selfId) === Number(selfId));
+}
 function locked(item) {
     return isLoan(item) || !!item?.fetchPetLocked?.();
 }
@@ -48,4 +55,4 @@ function canSync(item, rows) {
     return !stale && seen.size === borrowed.size && Number(item.amount) >= seen.size && item.stackable !== true;
 }
 
-module.exports = { owner, isLoan, locked, looseLoans, owned, available, canSync };
+module.exports = { owner, isLoan, awaitingStock, locked, looseLoans, owned, available, canSync };

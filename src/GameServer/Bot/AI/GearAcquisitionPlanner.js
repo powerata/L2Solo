@@ -535,6 +535,13 @@ let equipAnswers = { items: null, length: 0, newbie: null, rows: [] };
 // (ItemDisposition.kitGear) is not worn: one unworn, unenchanted copy is kept out of
 // the choice and comes back as it was; a copy already worn stays worn.
 function equipInventoryUpgrades(state = {}, inventory = {}) {
+    const target = state.stats?.equipmentPlan?.target?.selfId;
+    if (target && ClanGear.awaitingStock(state, target) && inventory?.[target]?.amount === 1 && !inventory[target].equipped) {
+        const visible = { ...inventory };
+        delete visible[target];
+        const selected = equipInventoryUpgrades({ ...state, inventory: visible }, visible);
+        return { ...selected, [target]: inventory[target] };
+    }
     const id = invoke('GameServer/Bot/Economy/ItemDisposition').kitGear(state), held = id ? inventory?.[id] : null;
     if (!held || !(Number(held.amount) > Number(held.equippedCount || (held.equipped ? 1 : 0)))) return equipFrom(state, inventory);
     const instances = held.instances;

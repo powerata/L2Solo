@@ -3,6 +3,7 @@ const BotRoles = invoke('GameServer/Bot/AI/BotRoles');
 const BotEquipmentCompatibility = invoke('GameServer/Bot/AI/BotEquipmentCompatibility');
 const BotWeaponCompatibility = invoke('GameServer/Bot/AI/BotWeaponCompatibility');
 const ArmorPolicy = invoke('GameServer/Bot/AI/BotArmorPolicy');
+const ClanGear = require('../../Items/ClanGear');
 const { gradeForLevel, GRADES: RANK_ORDER } = invoke('GameServer/Bot/AI/GearGradeRule');
 const Diagnostics = invoke('GameServer/Bot/Economy/EconomyDiagnostics');
 const Item = invoke('GameServer/Model/Item');
@@ -259,6 +260,9 @@ function bestUpgradeSlot(actor, item, plannedScores) {
 // material must stay in the backpack for the exchange.
 function isReservedExchangeMaterial(session, item) {
     if (item.fetchEquipped()) return false;
+    if (ClanGear.isLoan(item) && require('../../Clan/ClanArmorSet').isPart(item.fetchSelfId())) return true;
+    if (ClanGear.awaitingStock(session?.coldLifeState, item.fetchSelfId())
+        && !session.actor.backpack.fetchItems().some(other => other !== item && other.fetchSelfId() === item.fetchSelfId())) return true;
     const plan = session?.coldLifeState?.stats?.equipmentPlan;
     return plan?.strategy === 'luxury_exchange'
         && Boolean(plan.materials?.some(row => Number(row.selfId) === Number(item.fetchSelfId())));

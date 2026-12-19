@@ -13,6 +13,7 @@ const BUSY_FLAGS = ['marketReturn', 'partyMarketReturn', 'craftReturn', 'craftSt
     'supplyErrand', 'pvpEncounter'];
 
 function recipeFor(selfId, state) {
+    if (ClanGear.awaitingStock(state, selfId) && state.inventory?.[selfId]?.amount === 1) return null;
     const selected = state.stats?.equipmentPlan;
     if (Number(selected?.unseal?.sourceId) === Number(selfId)
         && Number(selected.target?.selfId) === Number(selected.unseal.productId)) {
