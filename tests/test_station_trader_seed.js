@@ -13,7 +13,6 @@ const fixture = require('./helpers/isolatedSocialDatabase')('station-trader-seed
 process.env.BOT_GLOBAL_MARKET = 'false';
 require('../src/Global');
 fixture.assertConfigured(options.default);
-process.on('exit', () => fs.rmSync(fixture.directory, { recursive: true, force: true }));
 const Database = invoke('Database');
 invoke('GameServer/DataCache').init();
 const World = invoke('GameServer/World/World');
@@ -172,4 +171,7 @@ async function run() {
     console.log('PASS station trader seed: sixteen traders stand in their towns, a Giran trader lists its B/A gear, a sold-out trader is woken and restocks, and a trader at its owed limit pays from its sales and restocks on its next wake');
 }
 
-run().then(() => process.exit(0), (error) => { console.error(error); process.exit(1); });
+run().finally(async () => {
+    await Database.close();
+    fs.rmSync(fixture.directory, { recursive: true, force: true });
+}).then(() => process.exit(0), (error) => { console.error(error); process.exit(1); });

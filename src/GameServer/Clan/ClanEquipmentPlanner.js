@@ -319,10 +319,6 @@ function annotate(plan, projected, part) {
         setMissing: projected.missing.length, setReturned: projected.returned };
 }
 
-function slotFor(selfId) {
-    return Number(Catalog.findFinite(invoke('GameServer/DataCache').items, selfId)?.etc?.slot);
-}
-
 function plannedSet(member, target) {
     return Armor.byId(target?.setId || target?.itemId)
         || Armor.setsFor(target?.itemId).find(set => Armor.eligible(member, set));
@@ -354,45 +350,51 @@ function setRoute(member, spots, warehouse, options, set, preferredId) {
     const projected = Armor.project(member, warehouse, set, options.pendingItems);
     if (!projected) return null;
     const excluded = new Set((options.excludedTargetIds || []).map(Number));
-    const preferred = part => Number(preferredId === part.selfId || preferredId === part.sealed);
+    const preferred = part => Number(!!preferredId && (preferredId === part.selfId || preferredId === part.sealed));
     const parts = projected.missing.sort((a, b) => preferred(b) - preferred(a));
+    const catalog = invoke('GameServer/DataCache').items;
+    const role = GearAcquisitionPlanner.roleFor(member);
+    const classId = Number(member.classId ?? member.stats?.classId);
     // At most the mandatory C4 parts of one outfit. The live planner still
     // chooses the actual source, recipe, price, party and admission checks.
     for (const part of parts) {
         const sources = part.sealed ? [part.sealed, part.selfId] : [part.selfId];
         for (const itemId of sources) {
             if (excluded.has(itemId) || member.inventory?.[itemId]?.amount) continue;
-            const slot = slotFor(itemId);
+            const target = Catalog.findFinite(catalog, itemId);
+            const slot = Number(target?.etc?.slot);
             if (!(slot > 0)) continue;
             // Same-slot comparisons are for isolated upgrades. The new
             // piece only needs to fit the complete outfit. Do not mask
             // other armour, personal materials or a weapon used for combat.
             const inventory = { ...member.inventory };
-            const rank = Catalog.findFinite(invoke('GameServer/DataCache').items, itemId)?.etc.rank;
             for (const [key, row] of Object.entries(inventory)) {
-                const item = Catalog.findFinite(invoke('GameServer/DataCache').items, Number(row.selfId));
-                if (Number(item?.etc.slot) === slot && item.etc.rank === rank) delete inventory[key];
+                const item = Catalog.findFinite(catalog, Number(row.selfId));
+                if (Number(item?.etc?.slot) === slot && item.etc.rank === target.etc.rank
+                    && !GearAcquisitionPlanner.isSlotUpgrade(target, [item], role, classId)) delete inventory[key];
             }
             const plan = singlePlan({ ...member, inventory }, spots, warehouse, {
                 ...options, strategicTarget: { itemId, slot } });
             if (Policy.isAcquisitionPlan(plan) && Number(plan.target.selfId) === itemId) return annotate(plan, projected, part);
-            const market = offeredPart(member, Catalog.findFinite(invoke('GameServer/DataCache').items, itemId), options);
+            const market = offeredPart(member, target, options);
             if (market) return annotate(market, projected, part);
         }
     }
     return null;
 }
 
-function partialSet(member, warehouse, pending) {
+function partialSet(member, warehouse, pending, alternative) {
     const sets = new Set();
     for (const row of warehouse) {
         if (!(row.amount > Number(row.reservedAmount || 0))) continue;
         for (const set of Armor.setsFor(row.selfId)) sets.add(set);
     }
-    let best, score = 0;
+    if (!sets.size) return null;
+    const competing = Policy.isAcquisitionPlan(alternative);
+    let best, score = competing ? Value.score(null, member, alternative.target, { plan: alternative, cheap: true }) : 0;
     for (const set of sets) {
         const view = Armor.project(member, warehouse, set, pending);
-        if (!view) continue;
+        if (!view || competing && view.missing.length !== 1) continue;
         const plan = annotate({}, view, view.missing[0]);
         const value = Value.score(null, member, view.gear[0], { plan, cheap: true });
         if (value > score) { best = set; score = value; }
@@ -415,6 +417,12 @@ function planForMember(member, spots = [], warehouseRows = [], options = {}) {
     }
     const plan = singlePlan(member, spots, warehouseRows, options);
     const id = Number(plan?.target?.selfId);
+    if (!set && !requested && !previous?.clanGoal && !plan?.combine && !Armor.isPart(id)) {
+        // A ready-to-finish set can beat an isolated upgrade even when its
+        // one missing part would lose an individual slot comparison.
+        const partial = partialSet(member, warehouseRows, options.pendingItems, plan);
+        if (partial) return setRoute(member, spots, warehouseRows, options, partial) || plan;
+    }
     if (Policy.isAcquisitionPlan(plan) && Armor.isPart(id)) {
         const match = Armor.setsFor(id).find(candidate => Armor.eligible(member, candidate));
         const view = match && Armor.project(member, warehouseRows, match, options.pendingItems);
@@ -429,10 +437,6 @@ function planForMember(member, spots = [], warehouseRows = [], options = {}) {
             { ...options, excludedTargetIds, ignoreExistingPlan: true });
         if (Armor.isPart(other?.target?.selfId)) return blocked;
         return other;
-    }
-    if (!set && !requested && !Policy.isAcquisitionPlan(plan)) {
-        const partial = partialSet(member, warehouseRows, options.pendingItems);
-        if (partial) return setRoute(member, spots, warehouseRows, options, partial) || plan;
     }
     return plan;
 }

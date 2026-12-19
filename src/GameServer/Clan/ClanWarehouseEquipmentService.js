@@ -135,7 +135,7 @@ async function exchangeCold(request) {
 // Compare the entire clan before committing a copy. Only a handful of finalists
 // get a detailed combat profile. A returned item can improve one other member;
 // its own successor will be considered after the physical exchange.
-function rankSet(clan, roster, anchor, offers, available) {
+function rankSet(clan, roster, anchor, offers, available, orderedId) {
     const candidates = [];
     for (const set of Sets.setsFor(anchor.selfId)) {
         const ids = Sets.required(set);
@@ -147,7 +147,9 @@ function rankSet(clan, roster, anchor, offers, available) {
             if (!rows || offers.some(o => o.characterId === member.id && o.setId && o.expiresAt > 0)) continue;
             const options = { clan, at, allowUnseal: true };
             const fit = Sets.plan(member, rows, inventory, set, { ...options, cheap: true });
-            if (!fit || !fit.parts.some(part => part.warehouseId === anchor.id)) continue;
+            // Only a manual order owes this exact item. In normal rotation a
+            // member who owns the first piece still competes for the set.
+            if (!fit || orderedId && !fit.parts.some(part => part.warehouseId === orderedId)) continue;
             if (offers.some(o => o.characterId === member.id && fit.parts.some(p =>
                 o.warehouseId === p.warehouseId || o.expiresAt > 0 && Policy.conflicts(p.slot).has(o.slot)))) continue;
             candidates.push({ ...candidate, set, inventory, options, score: fit.score });
@@ -157,13 +159,13 @@ function rankSet(clan, roster, anchor, offers, available) {
     return top.flatMap(({ set, inventory, options, ...entry }) => {
         const fit = Sets.plan(entry.member, entry.rows, inventory, set, options);
         if (!fit) return [];
-        fit.slot = fit.parts.find(part => part.warehouseId === anchor.id).slot;
+        fit.slot = fit.parts.find(part => part.warehouseId && (!orderedId || part.warehouseId === orderedId)).slot;
         return [{ ...entry, fit, score: fit.score, reason: fit.reason }];
     }).sort((a, b) => b.score - a.score);
 }
 
-function rank(clan, roster, stock, offers = [], available = [stock]) {
-    if (Sets.isPart(stock.selfId)) return rankSet(clan, roster, stock, offers, available);
+function rank(clan, roster, stock, offers = [], available = [stock], orderedId = null) {
+    if (Sets.isPart(stock.selfId)) return rankSet(clan, roster, stock, offers, available, orderedId);
     if (Unseal.options(stock.selfId).length) {
         return Unseal.options(stock.selfId).flatMap(({ productId }) => {
             if (Sets.isPart(productId)) return [];
@@ -300,14 +302,15 @@ async function resolve(clanId, options) {
         }
         inspected++;
         if (committed.has(item.id)) continue;
-        const winner = rank(clan, roster, item, offers, rows.filter(row => !committed.has(row.id)))[0];
+        const stockRows = Sets.isPart(item.selfId) ? rows.filter(row => !committed.has(row.id)) : [item];
+        const winner = rank(clan, roster, item, offers, stockRows)[0];
         if (!winner) continue;
         const { member, session, fit, reason } = winner;
         const id = member.id;
         const parts = fit.parts?.filter(part => part.warehouseId) || [{ warehouseId: item.id, slot: fit.slot, selfId: item.selfId }];
         const warehouseIds = parts.map(p => p.warehouseId);
         if (member.isPlayer) {
-            const offer = { clanId, characterId: id, warehouseId: item.id, slot: fit.slot, setId: fit.setId, parts, reason };
+            const offer = { clanId, characterId: id, warehouseId: parts[0].warehouseId, slot: fit.slot, setId: fit.setId, parts, reason };
             if (await Database.offerClanGear(offer)) {
                 offered++;
                 for (const part of parts) {
@@ -325,7 +328,7 @@ async function resolve(clanId, options) {
             continue;
         }
         const actor = session?.actor;
-        const request = { clanId, characterId: id, warehouseId: item.id, expectedPhase: member.phase, reason,
+        const request = { clanId, characterId: id, warehouseId: parts[0].warehouseId, expectedPhase: member.phase, reason,
             setId: fit.setId, warehouseIds, productId: parts[0].selfId,
             validateLive: (current, persisted, plan, stockItem) => sessionFor(id) === session
                 && liveCheck(session, actor, clanId, current, persisted, plan) && (!plan.setId || fitsBag(actor, plan, stockItem)) };

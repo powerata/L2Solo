@@ -1,4 +1,5 @@
 'use strict';
+process.env.BOT_GLOBAL_MARKET = 'false'; // The worker fixture uses recipes from a configured crafting station.
 // The native-worker cases from gear acquisition, isolated from its large main
 // assertion set so a snapshot/worker fault has a narrow regression boundary.
 const assert = require('node:assert/strict');

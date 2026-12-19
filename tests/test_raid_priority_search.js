@@ -29,8 +29,9 @@ const catalog = invoke('GameServer/RaidBoss/RaidBossSourceCatalog');
 const boss = catalog.findById(`raid:${fixture.bossId}`);
 
 async function run() {
-    const ask = require('../src/GameServer/Bot/Economy/CrafterStock').shotCeiling(1464);
-    assert.equal(invoke('GameServer/Bot/Economy/StaticMerchantPricing').botPurchasePrice(1464), ask);
+    const ask = require('../src/GameServer/Bot/Economy/PriceAnchor').shotAnchor(1464);
+    const disabled = invoke('GameServer/Bot/Economy/ProductionPolicy').shotsDisabled();
+    assert.equal(invoke('GameServer/Bot/Economy/StaticMerchantPricing').botPurchasePrice(1464), disabled ? Infinity : ask);
     const before = JSON.stringify(pool);
     const planned = await Work.run(Policy.candidateSteps(pool, new Map(), 0, at, new RaidRosterCoverage()));
     assert.deepEqual(ids(planned.proposals[0]), fixture.expected,

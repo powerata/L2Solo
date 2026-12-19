@@ -1,10 +1,10 @@
 'use strict';
+process.env.BOT_GLOBAL_MARKET = 'false'; // These conditional ads retain the goods and payment until the trade meeting.
 const assert = require('node:assert/strict');
 require('./helpers/databaseIsolation');
 const { createWorld, Database } = require('./helpers/c4QuestHarness');
 const Life = invoke('GameServer/Bot/Population/BotLifeState');
 const Meetings = invoke('GameServer/AfkTrade/TradeMeetingService');
-const Intent = invoke('GameServer/Bot/Economy/TradeIntent');
 const ids = [744321, 744322], point = { locX: 83396, locY: 147904, locZ: -3400 };
 const tick = () => new Promise(resolve => setTimeout(resolve, 10));
 const adopt = result => Object.values(result.coldLifeRows || {}).forEach(row => Life.acceptLifecycleRow(row));

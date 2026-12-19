@@ -118,6 +118,14 @@ try {
     const customer = { ...wizard, level: 61, gearRequest: { itemId: 2407, slot: 15 }, inventory };
     const clan = { id: 17, members: [customer], leaderId: 1, level: 3, state: {} };
     const options = { clanShare: 10000, throwOnError: true, excludedTargetIds: [2407, 5289] };
+    const caster = { ...customer, level: 45, gearRequest: { itemId: 439, slot: 10 },
+        inventory: Life.inventorySummaryFromItems([...devotion, worn(2459, 44)]) };
+    const weaker = { selfId: 2454, slot: 9 };
+    assert.equal(Valuation.score(clan, caster, weaker), 0, 'Demon gloves are stronger than Karmian gloves in isolation');
+    const gloves = Planner.planForMember(caster, [], [row(439, 66), row(471, 67)], options);
+    assert.equal(gloves.target?.selfId, 2454);
+    assert.equal(gloves.setId, 439);
+    assert(Valuation.score(clan, caster, weaker, { plan: gloves }) > 0, 'the full Karmian outfit is an improvement');
     const stockRows = [row(5289, 81)];
     const first = Planner.planForMember(customer, [], stockRows, options);
     assert.equal(first.target?.selfId, 5290, 'use the sealed source even though the old gloves are stronger alone');

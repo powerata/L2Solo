@@ -16,8 +16,8 @@ const Market = require('../src/GameServer/Bot/Economy/ColdMarketService');
 const Afk = invoke('GameServer/AfkTrade/AfkTradeService');
 const book = Afk.boardIndex();
 const Npc = invoke('GameServer/Bot/Economy/MarketOpportunity');
-const CrafterStock = require('../src/GameServer/Bot/Economy/CrafterStock');
-// Graded shots sell to bots only from crafters' lines, most of them conditional ads.
+const Anchor = require('../src/GameServer/Bot/Economy/PriceAnchor');
+// The forecast and its worker must see the same crafter listings.
 const crafterAds = require('./helpers/crafterShotBoard').crafterShotRecords();
 for (const record of crafterAds) book.put(record);
 Supply.useMarket(() => ({ board: book, npcOffersFor: id => Npc.npcOffersAll(id), tripFrom: () => () => 0 }));
@@ -79,7 +79,7 @@ async function main() {
     assert(funded.ready,JSON.stringify(funded.raidAssessment || funded));
     assert(funded.raidAssessment.supplies.some(s=>s.selfId===shotId && s.missing>0)
         && funded.raidAssessment.supplies.filter(s=>s.missing>0).every(s=>s.available===s.missing
-            && s.price===CrafterStock.shotCeiling(s.selfId)),'missing graded shots are bought from the crafters\' ads');
+            && s.price===Anchor.shotAnchor(s.selfId)),'missing graded shots are bought from the crafters\' ads');
     const unfunded=structuredClone(empty);
     for(const s of unfunded){s.adena=1;s.stats.money=[1,0,0,0];}
     assert.equal(Raid.assessment({members:unfunded},spot,null,{timestamp,desiredMembers:9}).reason,'raid_consumables_funds');
@@ -125,7 +125,8 @@ async function physicalSupply() {
         stats:{...members[3].stats,money:[1000000,0,0,0],clanPartyObjective:objective}},'clan_supply_fixture');
     book.put({id:97302,ownerId:98302,storeType:1,kind:'shop',town:'Giran',
         lines:[{lineId:973020,selfId:shot,count:100,price:1}]});
-    const nativeMarket={...Market,planPurchase:(s,id,n,o)=>Market.planPurchase(s,id,n,{...o,cost:()=>0})};
+    // The projected buyer arrives in Giran even when every broker can sell this stack.
+    const nativeMarket={...Market,planPurchase:(s,id,n,o)=>Market.planPurchase(s,id,n,{...o,cost:town=>town==='Giran'?0:Infinity})};
     const order=ClanSupply.reserve(state,objective,target,nativeMarket,new Map());
     assert(order.ok);
     assert.equal(order.marker.supply.cashNeeded,100*price);

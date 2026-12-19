@@ -26,8 +26,40 @@ const give = async ids => {
     }
 };
 
+function courierChecks() {
+    const gear = invoke('GameServer/Bot/AI/GearAcquisitionPlanner');
+    const upgrades = invoke('GameServer/Bot/AI/BotEquipmentUpgrade');
+    const mammon = invoke('GameServer/Bot/AI/BotMammonUnseal');
+    const row = { id: 155, selfId: 439, amount: 1, enchant: 0, equipped: false };
+    const inventory = Life.inventorySummaryFromItems([row]);
+    const stats = { classId: 12, role: 'mage', equipmentPlan: {
+        target: { selfId: 439, slot: 10 }, setId: 439, clanGoal: { goalKey: 'outfit' }
+    } };
+    const state = { characterId: 5, classId: 12, level: 61, stats, inventory };
+    const actor = { fetchClassId: () => 12, fetchLevel: () => 61,
+        backpack: new Backpack(Array.from({ length: 16 }, () => ({}))) };
+    actor.backpack.items = [Policy.materialize(row)];
+    assert(upgrades.findBestUpgrades({ actor }).length);
+    assert.equal(upgrades.findBestUpgrades({ actor, coldLifeState: state }).length, 0);
+    assert(gear.equipInventoryUpgrades({ ...state, stats: { classId: 12 } }, inventory)[439].equipped);
+    assert(!gear.equipInventoryUpgrades(state, inventory)[439].equipped, 'a courier keeps clan stock out of its kit');
+    const sealed = { ...state, inventory: { 5290: { selfId: 5290, amount: 1 } } };
+    assert(mammon.candidate(sealed));
+    stats.equipmentPlan.target.selfId = 5290;
+    assert(!mammon.candidate(sealed), 'the clan will unseal these gloves when the entire outfit is ready');
+    const pieces = [439, 471, 2454].map((selfId, i) => ({ selfId, amount: 1, id: i + 21, enchant: 0 }));
+    const mage = { id: 2, level: 45, classId: 12, clanId: 31, isPlayer: true };
+    const roster = [{ member: mage, rows: [row] }];
+    const first = Exchange.rank({ id: 31 }, roster, pieces[0], [], pieces)[0];
+    assert(first && first.fit.parts.filter(p => p.warehouseId).length === 2,
+        'owning the first item scanned does not exclude someone from a complete set');
+    assert.equal(Exchange.rank({ id: 31 }, roster, pieces[0], [], pieces, pieces[0].id).length, 0,
+        'a manual order still requires the specified part');
+}
+
 async function main() {
     Data.init();
+    courierChecks();
     DB.init();
     await sql("INSERT INTO accounts(username,password) VALUES ('bot_guard','a'),('player','b')");
     await sql("INSERT INTO clans(id,name,level,leaderId) VALUES (31,'MageKit',3,1)");
@@ -49,6 +81,9 @@ async function main() {
     assert((await claim((await active())[0])).ok);
     assert.deepEqual((await DB.fetchItems(2)).map(row => row.selfId).sort(), [1101, 1104, 44]);
     await give([439, 471]);
+    const material = await DB.transferClanWarehouseToMember({ clanId: 31, characterId: 1,
+        selfId: 439, amount: 1, goalKey: 'material' });
+    assert.equal(material.code, 'clan_set_requires_exchange');
     assert.equal((await resolve()).offered, 0, 'a stronger chest alone must not break Devotion');
     const mine = async () => {
         await sql(`INSERT INTO items(id,characterId,selfId,name,amount,enchant,equipped,slot)

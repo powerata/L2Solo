@@ -1,4 +1,5 @@
 'use strict';
+process.env.BOT_GLOBAL_MARKET = 'false'; // Field offers keep the listed items in the seller's bag.
 const assert = require('node:assert/strict');
 const { createWorld, Database, DataCache } = require('./helpers/c4QuestHarness');
 const Life = invoke('GameServer/Bot/Population/BotLifeState');

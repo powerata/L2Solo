@@ -180,7 +180,8 @@ async function deliveryContext(order, clan) {
         || { selfId: Number(order.itemId), amount: 1 };
     const roster = await exchange.rosterFor(clan);
     const eligible = roster.filter(row => states.some(state => state.characterId === row.member.id));
-    const winner = exchange.rank(clan, eligible, stock, [], available)[0];
+    const winner = stock.id || !require('./ClanArmorSet').isPart(stock.selfId)
+        ? exchange.rank(clan, eligible, stock, [], available, stock.id)[0] : null;
     const next = winner && states.find(state => state.characterId === winner.member.id);
     const recipientStates = new Map(states.map((state) => [number(state.characterId), state]));
     const recipients = deliveries.map((entry) => ({
