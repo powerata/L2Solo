@@ -25,7 +25,6 @@ const BotConversation = invoke('GameServer/Bot/AI/BotConversation');
 const BotAmbientDirector = invoke('GameServer/Bot/AI/BotAmbientDirector');
 const BotDialogueArbiter = invoke('GameServer/Bot/AI/BotDialogueArbiter');
 const LangfuseTracing = invoke('GameServer/Bot/AI/LangfuseTracing');
-const BotSupportPlanner = invoke('GameServer/Bot/AI/BotSupportPlanner');
 const PartyCompanionService = invoke('GameServer/Bot/AI/PartyCompanionService');
 const BotClassProgression = invoke('GameServer/Bot/BotClassProgression');
 
@@ -1248,12 +1247,8 @@ const BotManager = {
                 skill,
                 kind: 'heal'
             });
-            invoke(path.actor).skillExec(botSession, bot, {
-                id: player.fetchId(),
-                selfId: skill.fetchSelfId(),
-                ctrl: false
-            });
-            return true;
+            return require('./CombatAI/execution/LiveExecutor').requestHeal(
+                botSession, bot, invoke(path.actor), player, skill);
         }
 
         if (request.buff) {

@@ -2,6 +2,7 @@ const World = invoke('GameServer/World/World');
 const AttackRange = invoke('GameServer/Actor/AttackRange');
 const ArenaCombatRules = invoke('GameServer/World/ArenaCombatRules');
 const SummonPvp = require('../SummonPvp');
+const Swing = require('../../Bot/CombatAI/execution/Swing');
 
 function attackExec(session, actor, data) {
     const attackRange = AttackRange.fetchNormalAttackRange(actor, data);
@@ -10,6 +11,7 @@ function attackExec(session, actor, data) {
     function canStartAttack() {
         if (session.actor !== actor || Number(actor.moveRequestGeneration || 0) !== moveGeneration) return false;
         if (actor.isDead?.()) return false;
+        if (Swing.automated(session) && !Swing.matchesId(session, data.id)) return false;
         const restrictions = invoke('GameServer/Effects/EffectRestrictions');
         if (!restrictions.canAttack(actor)) {
             restrictions.reject(session);

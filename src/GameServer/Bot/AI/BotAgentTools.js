@@ -7,7 +7,6 @@ const SpotService = invoke('GameServer/Bot/AI/SpotService');
 const BotBuffs = invoke('GameServer/Bot/AI/BotBuffs');
 const BotRoles = invoke('GameServer/Bot/AI/BotRoles');
 const BotSkillCapabilities = invoke('GameServer/Bot/AI/BotSkillCapabilities');
-const BotSupportPlanner = invoke('GameServer/Bot/AI/BotSupportPlanner');
 const BotToolRegistry = invoke('GameServer/Bot/AI/BotToolRegistry');
 const BotCombatUtility = invoke('GameServer/Bot/AI/BotCombatUtility');
 const BotEquipmentUpgrade = invoke('GameServer/Bot/AI/BotEquipmentUpgrade');
@@ -204,7 +203,8 @@ function applyHealTarget(session, bot, decision, targetSession) {
         skill,
         kind: 'heal'
     });
-    invoke(path.actor).skillExec(session, bot, { id: target.fetchId(), selfId: skill.fetchSelfId(), ctrl: false });
+    if (!require('../CombatAI/execution/LiveExecutor').requestHeal(session, bot, invoke(path.actor), target, skill))
+        return { applied: false, reason: 'bot_cannot_heal' };
 
     return { applied: true, reason: 'heal_requested' };
 }

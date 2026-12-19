@@ -1,3 +1,4 @@
+const LiveCombat = require('../CombatAI/LiveCombat');
 const FailureLog = require('../../../FailureLog');
 const posture = invoke('GameServer/Actor/Generics/Posture');
 const Parties = invoke('GameServer/Bot/Population/BackgroundPartyState');
@@ -5,9 +6,6 @@ const World = invoke('GameServer/World/World');
 const Threats = invoke('GameServer/Bot/AI/BotPvpThreats');
 const Restrictions = invoke('GameServer/Effects/EffectRestrictions');
 const Tactics = invoke('GameServer/Bot/AI/BotPvpTactics');
-const SummonerTactics = invoke('GameServer/Bot/AI/SummonerTactics');
-const RestPolicy = invoke('GameServer/Bot/AI/RestPolicy');
-const Support = invoke('GameServer/Bot/AI/BotSupportPlanner');
 const HuntingVisibility = invoke('GameServer/Bot/AI/BotHuntingVisibility');
 const Spots = invoke('GameServer/Bot/AI/SpotService');
 const SpotProfiles = invoke('GameServer/Bot/Population/SpotProfiles');
@@ -23,7 +21,6 @@ const Guests = require('../Population/HotPartyGuests');
 
 const RaidCombat = invoke('GameServer/Bot/AI/PartyRaidCombat');
 const RAID_PREPARATION_SETTLE_MS = 1500;
-const RAID_RECOVERY_BUFF_WAIT_MS = 8000;
 
 function roster(session) {
     const party = session?.hotBackgroundPartyId && Parties.find(session.hotBackgroundPartyId);
@@ -56,105 +53,18 @@ function partyLeader(session) {
 }
 
 const loc = actor => ({ locX: actor.fetchLocX(), locY: actor.fetchLocY(), locZ: actor.fetchLocZ() });
-const ratio = (value, max) => Number(value || 0) / Math.max(1, Number(max || 0));
-
-
-const combatRaidBuffs = RaidCombat.combatRaidBuffs;
-
-function prepareBuffs(session, owner, members, Generics, now, options = {}) {
-    // Finish one native cast/approach before electing another provider. This
-    // also prevents two party auras reserving different targets in one group.
-    const pending = members.find(s => s.activeSupportCast && s.actor.state.fetchCasts?.()
-        || Number(s.pendingSupportCast?.expiresAt || 0) > now);
-    const recipients = members.map(s => ({ actor: s.actor, leader: s === owner }));
-    const providers = members.filter(s => !s.playerClanParty && !s.pendingPathRequest && Restrictions.canCast(s.actor)).map(s => s.actor);
-    const action = pending ? null : Support.nextPartyAction(recipients, providers, options);
-    if (!pending && !action) return false;
-    if (action?.provider === session.actor) {
-        const bot = session.actor;
-        Tactics.stop(session, bot);
-        posture(session, bot, false);
-        session.currentTargetId = action.target.fetchId();
-        bot.select({ id: action.target.fetchId() });
-        Support.queueSupportCast(session, action);
-        Generics.skillExec(session, bot, { id: action.target.fetchId(), selfId: action.skill.fetchSelfId(), ctrl: false });
-        session.lastDecision = { action: 'party_buff', skillId: action.skill.fetchSelfId(),
-            targetId: action.target.fetchId(), effect: action.effect, at: now };
-    } else {
-        session.lastDecision = { action: 'party_wait_buffs', providerId: pending?.actor.fetchId() || action.provider.fetchId(), at: now };
-    }
-    return true;
-}
-
-function raidResourcesReady(member) {
-    const actor = member.actor;
-    return RestPolicy.raidReady(actor, { hp: actor.fetchHp(), maxHp: actor.fetchMaxHp(),
-        mp: actor.fetchMp(), maxMp: actor.fetchMaxMp() });
-}
-
-function holdForRaidRecovery(session, owner, members, now) {
-    if (members.every(raidResourcesReady)) return false;
+// Roster admission is owned by the expedition. Readiness is determined
+// from the same observation as a normal raid turn, including short music.
+function holdForRaidPreparation(session, owner, members, Generics, now) {
     owner.backgroundHuntTarget = null;
-    owner.raidPreparationReadyAt = 0;
-    owner.raidPreparationComplete = false;
-    const actor = session.actor;
-    Tactics.stop(session, actor);
-    session.currentTargetId = undefined;
-    actor.unselect?.();
-    posture(session, actor, true);
-    actor.automation.replenishVitals(actor);
-    session.lastDecision = { action: 'raid_recovery', partyId: session.hotBackgroundPartyId, at: now };
-    return true;
-}
-
-function holdForRaidPreparation(session, owner, members, Generics, now, requireRecovery = false) {
-    // Preparation is a party-wide barrier. A short gap between two casts must
-    // not let one member select the boss and permanently bypass the remaining
-    // buffs. Keep the shared target empty until the complete roster has been
-    // together and the support planner has remained empty for a stable window.
-    owner.backgroundHuntTarget = null;
-    if (members.some((member) => Threats.distance(member.actor, owner.actor) > 700)) {
+    if (LiveCombat.prepare(session, Generics, { owner, members, mode: 'raid', now, pullInMs: 0, requireRaidReadiness: true })) {
         owner.raidPreparationReadyAt = 0;
-        Tactics.stop(session, session.actor);
-        session.currentTargetId = undefined;
-        session.actor.unselect?.();
-        session.lastDecision = { action: 'raid_prepare_regroup', partyId: session.hotBackgroundPartyId, at: now };
+        owner.raidPreparationComplete = false;
         return true;
     }
-
-    if (prepareBuffs(session, owner, members, Generics, now, { partyMusicLast: true })) {
-        owner.raidPreparationReadyAt = 0;
-        return true;
-    }
-
-    const recipients = members.map((member) => ({ actor: member.actor, leader: member === owner }));
-    const providers = members.filter(s => !s.playerClanParty).map((member) => member.actor).filter(Boolean);
-    if (Support.hasPendingAction(recipients, providers)) {
-        owner.raidPreparationReadyAt = 0;
-        Tactics.stop(session, session.actor);
-        session.currentTargetId = undefined;
-        session.actor.unselect?.();
-        session.lastDecision = { action: 'raid_wait_buffs', partyId: session.hotBackgroundPartyId, at: now };
-        return true;
-    }
-
-    if (requireRecovery && holdForRaidRecovery(session, owner, members, now)) return true;
-
-    if (!Number(owner.raidPreparationReadyAt || 0)) {
-        owner.raidPreparationReadyAt = now + RAID_PREPARATION_SETTLE_MS;
-    }
-    if (now < owner.raidPreparationReadyAt) {
-        Tactics.stop(session, session.actor);
-        session.currentTargetId = undefined;
-        session.actor.unselect?.();
-        session.lastDecision = { action: 'raid_wait_preparation', readyAt: owner.raidPreparationReadyAt,
-            partyId: session.hotBackgroundPartyId, at: now };
-        return true;
-    }
-
-    owner.raidPreparationComplete = true;
-    owner.raidPreparationReadyAt = 0;
-    return false;
+    if (!owner.raidPreparationReadyAt) owner.raidPreparationReadyAt = now + RAID_PREPARATION_SETTLE_MS;
+    owner.raidPreparationComplete = now >= owner.raidPreparationReadyAt;
+    return !owner.raidPreparationComplete;
 }
 
 function partySpot(party) {
@@ -251,8 +161,6 @@ function searchGround(session, owner, members, party, legal, now, present) {
 function tick(session, bot, Generics, AI, now = Date.now()) {
     const party = Parties.find(session.hotBackgroundPartyId);
     if (!party) return false;
-    if (session.pendingSupportCast && Number(session.pendingSupportCast.expiresAt || 0) <= now
-        && !bot.state.fetchCasts?.()) Support.cancelSupportCast(session, bot);
     if (session.hotHuntReview && !Awareness.npcThreateningActor(session)) return true;
     if (session.raidFailurePendingAt) {
         Tactics.stop(session, bot);
@@ -301,8 +209,7 @@ function tick(session, bot, Generics, AI, now = Date.now()) {
     if (party.stats?.warOperation && require('../../Clan/ClanWarConfig').enabled
         && !session.pvpDefense && !session.pvpRevenge && !session.pvpEncounter && !Awareness.npcThreateningActor(session)) {
         const owner = leader(session) || members[0];
-        if (prepareBuffs(session, owner, members, Generics, now)) return true;
-        if (Tactics.support(session, bot, { owner, members, threats: [] }, Generics, now)) return true;
+        if (LiveCombat.prepare(session, Generics, { owner, members, now, pullInMs: 0 })) return true;
         return invoke('GameServer/Bot/AI/BotClanWarOperation').tick(session, bot, party, now);
     }
     // The party is anchored on its spot (raid parties keep the clan raid's own roster rules): the
@@ -362,7 +269,7 @@ function tick(session, bot, Generics, AI, now = Date.now()) {
             return true;
         }
         if (!Roster.admitted(party)) {
-            if (holdForRaidPreparation(session, groupOwner, group, Generics, now, true)) return true;
+            if (holdForRaidPreparation(session, groupOwner, group, Generics, now)) return true;
             if (Expedition.groups(marker).some(ids => !ids.some(id => registered.find(s => s.actor.fetchId() === id)?.raidPreparationComplete))) return true;
             Lifecycle.openMarkedRaid(party, registered, now).catch(error =>
                 utils.infoWarn('BotParty', 'marked admission %s: %s', party.partyId, error.message));
@@ -370,7 +277,6 @@ function tick(session, bot, Generics, AI, now = Date.now()) {
             session.lastDecision = { action: 'raid_roster_admission', partyId: party.partyId, at: now };
             return true;
         }
-        if (holdForRaidRecovery(session, owner, members, now)) return true;
         // The native offensive impact owns the final current-input fence.
         // Tick dispatch must not recapture nine inventories for every actor.
     }
@@ -425,10 +331,6 @@ function tick(session, bot, Generics, AI, now = Date.now()) {
         && Threats.alive(incoming) && !RaidSafety.isProtectedRaidEntity(incoming);
     const combatLegal = npc => legal(npc) || (defensiveRaidThreat && npc === incoming);
     if (incoming && !combatLegal(incoming)) return false; // existing raid escape path
-    if (incoming && session.pendingSupportCast) {
-        Support.cancelSupportCast(session, bot);
-        Tactics.stop(session, bot);
-    }
     const Revival = invoke('GameServer/Bot/AI/PartyRevivalService');
     const anchor = partyLeader(session); // Includes the fallen helper leader: rescue attempts keep a stable owner.
     const revivalAnchor = anchor?.hotRaidCasualtyAt && !Expedition.helper(party, anchor) ? owner : anchor;
@@ -439,7 +341,6 @@ function tick(session, bot, Generics, AI, now = Date.now()) {
     if (!incoming && waiting.length && !Revival.partyCombatInProgress(revivalAnchor)) {
         const result = Revival.tick(session, revivalAnchor, Generics);
         if (!result.handled && !bot.state.fetchCasts?.()) {
-            Support.cancelSupportCast(session, bot);
             Tactics.stop(session, bot);
             session.currentTargetId = undefined;
             bot.unselect?.();
@@ -453,7 +354,6 @@ function tick(session, bot, Generics, AI, now = Date.now()) {
     }
     if (!incoming && returnPending) {
         if (returning(session) && !Revival.partyCombatInProgress(revivalAnchor)) {
-            Support.cancelSupportCast(session, bot);
             returnToSpot(session, bot, spot, party, now, owner !== session && present(owner) ? loc(owner.actor) : null);
         } else {
             // Let the whole restored roster arrive before the next pull.
@@ -462,10 +362,6 @@ function tick(session, bot, Generics, AI, now = Date.now()) {
             bot.unselect?.();
             session.lastDecision = { action: 'party_wait_roster', partyId: party.partyId, at: now };
         }
-        return true;
-    }
-    if (!incoming && Number(session.pendingSupportCast?.expiresAt || 0) > now) {
-        session.lastDecision = { action: 'party_buff_approach', targetId: session.pendingSupportCast.targetId, at: now };
         return true;
     }
     if (!incoming && invoke('GameServer/Bot/AI/PendingSweep').tick(session, bot, Generics, AI, now)) return true;
@@ -507,21 +403,6 @@ function tick(session, bot, Generics, AI, now = Date.now()) {
     if (!combatLegal(target) || (!incoming && Threats.distance(owner.actor, target) > 2000)) target = null;
     if (!incoming && target && !HuntingVisibility.canSee(owner.actor, target)) target = null;
     if (!target && !incoming) {
-        // A member under the party's rest line sits the party down; it rests
-        // until every member is past the "rest until" line (RestPolicy locked,
-        // as a cold party and a hot solo bot do), not just past the trigger.
-        const recovering = owner.backgroundPartyRecovery === party.partyId;
-        const low = members.filter(s => !s.playerClanParty && !Expedition.helper(party, s)).some(s => RestPolicy.needsRest(s.actor, ratio(s.actor.fetchHp(), s.actor.fetchMaxHp()),
-            ratio(s.actor.fetchMp(), s.actor.fetchMaxMp()), { party: true, locked: recovering, pet: SummonerTactics.petRestView(s.actor) }));
-        owner.backgroundPartyRecovery = low ? party.partyId : undefined;
-        if (low) {
-            Tactics.stop(session, bot);
-            session.currentTargetId = undefined;
-            posture(session, bot, true);
-            bot.automation.replenishVitals(bot);
-            session.lastDecision = { action: 'party_recovery', partyId: party.partyId, at: now };
-            return true;
-        }
         // Let the collector finish before another member starts a fresh pull.
         // Incoming mobs and an existing fight still take priority above.
         const collector = members.find(s => invoke('GameServer/Bot/AI/PartyCompanionService').collectingGroundLoot(s));
@@ -534,12 +415,9 @@ function tick(session, bot, Generics, AI, now = Date.now()) {
                 partyId: party.partyId, at: now };
             return true;
         }
-        if (!Revival.partyCombatInProgress(revivalAnchor)) {
-            if (Tactics.support(session, bot, { owner: groupOwner, members: nearGroup, threats: [] }, Generics, now)) return true;
-            if (prepareBuffs(session, groupOwner, nearGroup, Generics, now, {
-                partyMusicLast: true
-            })) return true;
-        }
+        if (!Revival.partyCombatInProgress(revivalAnchor) &&
+            LiveCombat.prepare(session, Generics, { owner: groupOwner, members: nearGroup, now,
+                mode: raidObjective ? 'raid' : 'party_pve', pullInMs: raidObjective ? 0 : undefined })) return true;
         if (now >= Number(owner.nextBackgroundTargetScanAt || 0)) {
             owner.nextBackgroundTargetScanAt = now + 2000;
             const npcId = PartyTarget.npcId(party, owner.coldLifeState);
@@ -567,32 +445,19 @@ function tick(session, bot, Generics, AI, now = Date.now()) {
                 || Threats.distance(owner.actor, a.npc) - Threats.distance(owner.actor, b.npc));
             const scan = HuntingVisibility.select(owner, 'party', owner.actor, pulls.map(pull => pull.npc));
             target = scan.candidate;
+            if (!raidObjective) {
+                owner.partyHuntCamp = { x: owner.actor.fetchLocX(), y: owner.actor.fetchLocY(), radius };
+                owner.partyHuntCandidates = pulls.map(p => p.npc);
+            }
             owner.backgroundTargetScanPending = scan.pending;
         }
     }
     owner.backgroundHuntTarget = target;
-    if (!raidObjective) posture(session, bot, false);
     const autonomousRaid = raidObjective && target && RaidSafety.canEngageBotClanRaid(session, target);
     const raidTank = autonomousRaid ? RaidCombat.mainRaidTank(members, party) : null;
-    if (Tactics.support(session, bot, { owner: groupOwner, members: nearGroup, castMembers: group, threats: [],
-        raid: raidObjective, raidTank: nearGroup.includes(raidTank) ? raidTank.actor : null }, Generics, now)) return true;
-    // A summoner keeps its pet alive between fights, as alone (PetHealRule).
-    if (!target && !bot.state?.fetchCasts?.() && SummonerTactics.healPetBetweenFights(session, bot, Generics)) return true;
-    if (raidObjective && session.hotRaidResurrectionRecovery) {
-        if (ratio(bot.fetchHp(), bot.fetchMaxHp()) < 0.65) {
-            Tactics.stop(session, bot);
-            bot.unselect?.();
-            session.currentTargetId = undefined;
-            bot.automation.replenishVitals(bot);
-            session.lastDecision = { action: 'raid_resurrection_recovery', partyId: party.partyId, at: now };
-            return true;
-        }
-        session.hotRaidResurrectionRecovery = false;
-        session.hotRaidNeedsRebuff = true;
-        session.hotRaidRebuffUntil = now + RAID_RECOVERY_BUFF_WAIT_MS;
-    }
+    const raidPlan = autonomousRaid ? RaidSafety.botClanRaidCombatPlan(owner, target) : null;
     if (raidObjective && waiting.length && Revival.combatResurrectionAllowed(revivalAnchor)) {
-        const result = Revival.tick(session, revivalAnchor, Generics);
+        const result = Revival.tick(session, revivalAnchor, Generics, { raidPlan, tank: raidTank?.actor });
         if (result.handled) {
             session.lastDecision = { action: 'raid_resurrect', targetId: result.target?.fetchId?.() || result.targetId,
                 partyId: party.partyId, at: now };
@@ -632,35 +497,35 @@ function tick(session, bot, Generics, AI, now = Date.now()) {
         return true;
     }
     session.backgroundSearchDestination = null;
-    const raidPlan = autonomousRaid ? RaidSafety.botClanRaidCombatPlan(owner, target) : null;
-    if (raidPlan) return RaidCombat.tick(session, bot, Generics, AI, {
-        owner, supportOwner: groupOwner, members, near, supportMembers: nearGroup,
-        raidPlan, raidTank,
-        partyId: party.partyId, party,
-        combatBuffs: (member, _owner, _near, generics, at) => combatRaidBuffs(member, groupOwner, group, generics, at)
-    }, now);
-    const combatTarget = target;
-    posture(session, bot, false);
-    if (session.currentTargetId !== combatTarget.fetchId()) {
-        Tactics.stop(session, bot);
-        session.currentTargetId = combatTarget.fetchId();
-        bot.select({ id: combatTarget.fetchId() });
+    const options = { owner: groupOwner, members: nearGroup, now, target, raidPlan, tank: raidTank?.actor };
+    if (!raidObjective) {
+        const ids = new Set(nearGroup.flatMap(s => [s.actor, s.actor.summon, s.actor.pet].filter(Boolean).map(a => a.fetchId())));
+        const candidates = new Set(owner.partyHuntCandidates || []);
+        const camp = owner.partyHuntCamp;
+        const enemies = [], bystanders = [], pulls = [];
+        const nearby = World.fetchNpcsInRadius(bot.fetchLocX(), bot.fetchLocY(), 1800);
+        for (const npc of nearby) {
+            if (npc === target || !npc.fetchAttackable?.() || npc.isDead() ||
+                Math.abs(npc.fetchLocZ() - bot.fetchLocZ()) >= 500) continue;
+            const victim = npc.fetchDestId?.();
+            if (victim && ids.has(victim) && legal(npc)) enemies.push(npc);
+            else if (camp && !victim && candidates.has(npc) && allowedHunt(npc)
+                && HuntingVisibility.canSee(bot, npc)) pulls.push(npc);
+            else bystanders.push(npc);
+        }
+        options.camp = camp;
+        options.enemies = enemies;
+        options.candidates = pulls;
+        options.bystanders = bystanders;
     }
-    session.lastDecision = { action: 'party_hunt',
-        targetId: combatTarget.fetchId(), partyId: party.partyId, at: now };
-    // Attack.meleeHit owns the whole native weapon cycle and repeats it when
-    // the cycle completes. Re-dispatching attackExec from every bot AI tick
-    // stacks parallel hit timers and floods nearby clients with shot-charge
-    // and attack packets. Movement and casts likewise already own their
-    // completion callbacks; wait for that action slot before choosing another
-    // ordinary combat action.
-    if (bot.state.fetchTowards?.() || bot.state.fetchHits?.() || bot.state.fetchCasts?.()) {
-        return true;
+    const turn = LiveCombat.plan(session, options);
+    if (!turn.hunt && options.camp) {
+        // A single-target group has no puller. Only the admitted objective
+        // and mobs already attacking the party may be engaged.
+        owner.partyHuntCandidates = null;
     }
-    AI.executeCombat(session, bot, combatTarget, Generics, {
-        party: true,
-        autonomousClanRaid: false
-    });
+    LiveCombat.submit(session, Generics, turn);
+    session.lastDecision = { ...turn.command, partyId: party.partyId, at: now };
     return true;
 }
 

@@ -26,6 +26,7 @@ function decide(snapshot, options) {
 function decideTurn(snapshot, preparation, { explain = false } = {}) {
     const { self } = snapshot;
     const wait = reason => ({ action: 'wait', reason, intent: 'normal' });
+    if (preparation?.stage === 'regroup') return wait('party_revival_needed');
     if (!(self.hp > 0)) return wait('dead');
     if (disabled(self)) return wait('disabled');
     if (self.casting || self.busy) return wait('committed');
@@ -62,11 +63,23 @@ function decideParty(snapshot, options) {
     const hold = planned && preparation && preparation.stage !== 'ready' && planned.phase !== 'recover';
     const hunt = hold ? { ...planned, phase: 'prepare', packIds: [], nextId: null } : planned;
     const pending = [...claims], commands = [];
-    for (const self of members) {
-        const relative = unit => ({ ...unit, distance: gap(self, unit) });
+    for (const [index, self] of members.entries()) {
+        if (self.controlled === false || snapshot.turnIds && !snapshot.turnIds.has(self.id)) continue;
+        const relative = unit => {
+            const result = { ...unit, distance: gap(self, unit) };
+            if (unit.heading != null) {
+                result.behind = (self.x - unit.x) * Math.cos(unit.heading) +
+                    (self.y - unit.y) * Math.sin(unit.heading) < -.5 * result.distance;
+            }
+            return result;
+        };
+        const actors = members.map(unit => {
+            const actor = relative(unit);
+            if (unit.pet) actor.pet = relative(unit.pet);
+            return actor;
+        });
         const command = decideTurn({ ...snapshot, hunt, claims: pending,
-            self: self.pet ? { ...self, pet: relative(self.pet) } : self,
-            allies: members.map(relative), enemies: enemies.map(relative) }, preparation, options);
+            self: actors[index], allies: actors, enemies: enemies.map(relative) }, preparation, options);
         commands.push({ actorId: self.id, ...command });
         if (command.action === 'cast') pending.push(command);
     }

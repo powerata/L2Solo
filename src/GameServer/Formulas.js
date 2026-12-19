@@ -209,6 +209,10 @@ const Formulas = {
         return Math.max(1, Math.min(99, chance));
     },
 
+    skillReuseMs(base, speed, multiplier = 1, divisor = 1) {
+        return Math.max(0, Number(base) || 0) * multiplier / divisor * (333 / (Number(speed) || 333));
+    },
+
     calcMeleeDamage(pAtk, pAtkRnd, pDef, { critical = false, soulshot = false, skillPower = 0, criticalDamageMultiplier = 1, criticalDamageAdd = 0, rng } = {}) {
         const variation = rng ? Math.floor(rng() * (2 * pAtkRnd + 1)) - pAtkRnd : utils.oneFromSpan(-pAtkRnd, pAtkRnd);
         const pAtkRndMul = 1 + variation / 100;

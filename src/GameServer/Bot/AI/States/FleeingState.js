@@ -66,7 +66,6 @@ function defendFromPursuer(session, bot, threat, reason, Generics, BotAI) {
     // is no longer recent. Recovery must not sit the bot back down under it.
     session.incomingThreatId = threat.fetchId();
     session.incomingThreatAt = Date.now();
-    session.dangerMoment = undefined;
     session.lastDecision = { action: 'defend_self', reason, targetId: threat.fetchId(), at: Date.now() };
     if (session.plan === 'following') return;
     session.currentTargetId = threat.fetchId();

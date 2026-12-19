@@ -10,12 +10,12 @@ const Arena = invoke('GameServer/World/ArenaCombatRules');
 const Geo = invoke('GameServer/Geodata/GeodataEngine');
 const Roles = invoke('GameServer/Bot/AI/BotRoles');
 const AttackRange = invoke('GameServer/Actor/AttackRange');
-const Intent = invoke('GameServer/Bot/AI/BotSkillIntent');
-const CombatUtility = invoke('GameServer/Bot/AI/BotCombatUtility');
-const ClassPolicy = invoke('GameServer/Bot/AI/BotClassPolicy');
+const Allowed = require('../Bot/CombatAI/AllowedActions');
+const Snapshot = require('../Bot/CombatAI/input/LiveSnapshot');
+const { known, usable, manaCost } = require('../Bot/CombatAI/core/Kit');
 const Feedback = invoke('GameServer/Bot/AI/BotActionFeedback');
 const Restrictions = invoke('GameServer/Effects/EffectRestrictions');
-const { isDamageSkill, scopeFor, protectedControl } = invoke('GameServer/Bot/AI/HotPartyCastTracker');
+const { scopeFor, protectedControl } = invoke('GameServer/Bot/AI/HotPartyCastTracker');
 const Party = invoke('GameServer/Bot/AI/PartyAwareness');
 const RaidSafety = invoke('GameServer/Bot/AI/BotRaidSafety');
 const monsterAssistRange = 1200;
@@ -98,14 +98,37 @@ function nearbyFiringPositions(siege, session, from, at) {
     return cached.points;
 }
 
-function rangedReach(bot, { target, damageOnly = false, readyAt } = {}) {
+// Range is needed to validate a firing post before sending anyone there.
+// No chosen skill or order travels with a post. The core decides on arrival.
+function firingView(bot, readyAt) {
+    const now = Date.now();
+    const view = Snapshot.unit(bot, now);
+    // Keep a post through a short reuse. Project only the skill cooldowns,
+    // never advance the actor's current reservations or feedback clock.
+    if (readyAt > now) for (const id in view.reuse) view.reuse[id] -= readyAt - now;
+    return view;
+}
+
+function rangedReach(bot, { target, damageOnly = false, readyAt, unit } = {}) {
     if (!Roles.isRanged(bot)) return 0;
-    const weaponRange = AttackRange.weaponKind(bot) === 'Weapon.Bow' ? AttackRange.fetchNormalAttackRange(bot) : 0;
-    return (bot.skillset?.skills || []).reduce((range, skill) => {
-        const reach = Number(skill.fetchDistance?.()) || 0;
-        return reach > range && skill.fetchTargetKind?.() === 'enemy' && (!damageOnly || isDamageSkill(skill))
-            && Intent.usable(bot, skill, 0, readyAt) && (!target || Siege.canHarm(bot, target, skill)) ? reach : range;
-    }, weaponRange);
+    const view = unit ?? firingView(bot, readyAt);
+    const bow = !!(view.weaponMask & 32);
+    let reach = bow && view.kit.partyPvp.has('basic_attack') && Restrictions.canAttack(bot)
+        && view.mp >= view.attackMp && !view.noAmmo ? view.attackRange : 0;
+    for (const ability of damageOnly ? ['attack_skill'] : ['attack_skill', 'control']) {
+        if (!view.kit.partyPvp.has(ability)) continue;
+        for (const rank of known(view, ability)) {
+            if (rank.range <= reach || rank.rule.mobOnly || rank.rule.undeadOnly
+                || ['area', 'front_area', 'aura'].includes(rank.rule.sourceTarget)
+                || !usable(view, rank) || manaCost(view, rank) > view.mp) continue;
+            if (target) {
+                const skill = bot.skillset.fetchSkill(rank.id);
+                if (!Siege.canHarm(bot, target, skill) || Feedback.blocked(bot, target, skill)) continue;
+            }
+            reach = rank.range;
+        }
+    }
+    return reach;
 }
 
 function canFireFrom(point, target, range) {
@@ -170,38 +193,19 @@ function clearTargets(siege, route) {
     return targets;
 }
 
-function clearSkills(bot, role, bow) {
-    // Keep the firing post through the short reuse between two shots.
-    const readyAt = Date.now() + 4000;
-    const reserve = ClassPolicy.offensiveMpReserve(ClassPolicy.profileFor(bot, { party: true }), role);
-    return (bot.skillset?.skills || []).filter(skill => {
-        if (skill.fetchTargetKind() !== 'enemy' || !isDamageSkill(skill)) return false;
-        if (bow ? skill.fetchDistance() < 400 : !skill.fetchSpell() || skill.fetchDistance() <= 0) return false;
-        if (['area', 'front_area', 'aura'].includes(skill.fetchSemantic()?.sourceTarget)) return false;
-        return Intent.usable(bot, skill, reserve, readyAt) && !bot.attack.skillUseConditionFailure(bot, skill);
-    }).sort((a, b) => b.fetchDistance() - a.fetchDistance());
-}
-
 function clearOptions(bot, targets, blocked, rangedOnly = false) {
     if (!targets.length) return [];
     const from = position(bot);
-    const role = Roles.combatRoleFor(bot);
-    const caster = Roles.usesCasterWeaponCombat(bot);
-    const canAttack = Restrictions.canAttack(bot);
+    const canAttack = Restrictions.canAttack(bot) && Allowed.allows(bot, 'basic_attack');
     const meleeRole = !rangedOnly && canAttack && !Roles.isRanged(bot);
-    const bow = canAttack && role === 'archer' && AttackRange.weaponKind(bot) === 'Weapon.Bow';
-    const skills = bow || caster ? clearSkills(bot, role, bow) : [];
-    const weaponRange = bow ? AttackRange.fetchNormalAttackRange(bot) : 0;
+    const unit = Roles.isRanged(bot) ? firingView(bot, Date.now() + 4000) : null;
     const movement = require('./BotSiegeMovement');
     const choices = [];
     for (const entry of targets) {
         const { guard, points, ground } = entry;
         const to = position(guard);
-        const bowRange = bow ? AttackRange.effectiveRange(bot, guard, weaponRange) : 0;
-        const shots = skills.filter(skill => skill.fetchDistance() > bowRange
-            && bot.attack.isValidSkillTarget(guard, skill, bot) && !Feedback.blocked(bot, guard, skill));
-        const range = shots[0]?.fetchDistance() || bowRange;
-        const melee = meleeRole && (!caster || CombatUtility.mageMeleeFinishOpportunity(bot, guard));
+        const range = rangedReach(bot, { target: guard, unit, damageOnly: true });
+        const melee = meleeRole;
         if (!range && !melee) continue;
         const canMelee = point => distance(point, to) <= 550 && movement.allowsStep(point, to);
         const canShoot = point => canFireFrom(point, to, range);
@@ -224,7 +228,7 @@ function clearOptions(bot, targets, blocked, rangedOnly = false) {
         const needsPath = !post && ground && (melee || range > 0) && available(to);
         if (needsPath) post = to;
         if (post) choices.push({ guard, post: post === from ? null : post, distance: distance(from, to),
-            needsPath, firingRange: canShoot(post) ? range : 0, shots, bowRange });
+            needsPath, firingRange: canShoot(post) ? range : 0 });
     }
     return choices;
 }
@@ -281,7 +285,7 @@ function onRoute(from, waypoint, target, width = 220) {
         locZ: from.locZ + portion * (waypoint.locZ - from.locZ) }) <= width;
 }
 
-function selectRival(siege, session, bot, at, { reactOnly = false, reach = 950, contact = 0, interruptGolem = true, post, postRadius = flagDefenseRange, defendSeal = false, protect, toward, fromWall = false } = {}) {
+function rivalCandidates(siege, session, bot, at, { reactOnly = false, reach = 950, contact = 0, interruptGolem = true, post, postRadius = flagDefenseRange, defendSeal = false, protect, toward, fromWall = false } = {}) {
     const from = position(bot);
     if (!siege.participant(bot) || Threats.inPeace(bot)) return null;
     const nearby = World.actorSessionsNear(from, reach);
@@ -324,14 +328,12 @@ function selectRival(siege, session, bot, at, { reactOnly = false, reach = 950, 
         const threatening = Boolean(protect && (actor.attack?.activeCast?.target === protect
             || actor.attack?.repeatTarget?.target === protect || actor.fetchCombatTarget?.() === protect
             || recentHit && at - recentHit.at <= 4000));
-        candidates.push({ actor, attacked, summoning, sealing: Boolean(sealing), threatening, range, busy,
-            priority: rivalPriority(actor), hpAndCp: actor.fetchHp() + (actor.fetchCp() || 0),
-            focused: session.siegePvpFocus?.id === id });
+        candidates.push({ actor, summoning, sealing, threatening });
     }
-    candidates.sort((a, b) => Number(b.sealing) - Number(a.sealing) || Number(b.summoning) - Number(a.summoning)
-        || Number(b.threatening) - Number(a.threatening) || b.priority - a.priority || Number(a.busy) - Number(b.busy) || Number(b.attacked) - Number(a.attacked)
-        || Number(b.focused) - Number(a.focused) || a.hpAndCp - b.hpAndCp || a.range - b.range || a.actor.fetchId() - b.actor.fetchId());
-    return candidates[0]?.actor;
+    // A castle objective may require a particular interruption or escort.
+    // The core sees every legal contact and owns ordinary PvP focus.
+    const order = candidates.find(c => c.sealing) ?? candidates.find(c => c.summoning) ?? candidates.find(c => c.threatening);
+    return { target: order?.actor, enemies: candidates.map(c => c.actor) };
 }
 
 // Rank threats from the caster's position so every escort assists the same
@@ -490,5 +492,5 @@ function updateFlagReinforcements(siege, attack, at) {
     else orders.delete(attack.clanId);
 }
 
-module.exports = { guardScanRange, guardAttackingParty, attackingMonster, threatensAssault, claimGuard, guardAssignments, selectGuard, onRoute, selectRival, rangedReach, canFireFrom, wallGuards, nearbyFiringPositions, clearTargets, clearOptions,
+module.exports = { guardScanRange, guardAttackingParty, attackingMonster, threatensAssault, claimGuard, guardAssignments, selectGuard, onRoute, rivalCandidates, rangedReach, canFireFrom, wallGuards, nearbyFiringPositions, clearTargets, clearOptions,
     flagAssaultObjective, flagRaidOrder, updateFlagReinforcements, sortieFocus, sealThreat, sealRoomThreats };

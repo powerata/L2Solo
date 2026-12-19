@@ -27,51 +27,39 @@ function isHealSkill(skill) {
         && ['friendly', 'party', 'ally'].includes(skill.fetchTargetKind?.());
 }
 
+// Resetting a Skillset replaces the array, learning appends to it. Keep
+// the short support lists across ticks, but always check MP and reuse live.
+const supportBooks = new WeakMap();
+function supportSkills(actor) {
+    const skills = actor?.skillset?.skills;
+    if (!skills) return { heals: [], recharges: [] };
+    const known = supportBooks.get(skills);
+    if (known?.size === skills.length) return known;
+    const heals = [], recharges = [];
+    for (const skill of skills) {
+        if (!skill || skill.fetchPassive?.()) continue;
+        if (isHealSkill(skill)) heals.push(skill);
+        else if (FRIENDLY_MANA_TYPES.has(skill.fetchSkillType?.())
+            && ['friendly', 'party'].includes(skill.fetchTargetKind?.())) recharges.push(skill);
+    }
+    recharges.sort((a, b) => Number(b.fetchPower?.() || 0) - Number(a.fetchPower?.() || 0));
+    const result = { size: skills.length, heals, recharges };
+    supportBooks.set(skills, result);
+    return result;
+}
+
 function healSkills(actor) {
-    return activeSkills(actor).filter(isHealSkill);
+    return supportSkills(actor).heals;
 }
 
-function healName(skill) {
-    return String(skill?.fetchName?.() || skill?.model?.name || '').toLowerCase();
-}
-
-function selectHealSkill(actor, { emergency = false, group = false, target = null, fallbackGroup = false, readyOnly = false } = {}) {
-    const usable = healSkills(actor).filter((skill) => {
-        if (readyOnly && !invoke('GameServer/Bot/AI/BotSkillIntent').usable(actor, skill)) return false;
-        if (!target) return true;
-        const semantic = skill.fetchSemantic?.() || {};
-        if (semantic.hot && invoke('GameServer/Bot/AI/BotSkillIntent').equivalentActive(target, skill, { emergency })) return false;
-        if (skill.fetchTargetKind?.() !== 'ally' || target === actor) return true;
-        // Paagrio healing reaches clan/alliance members, rather than every
-        // party member. Match the native ally fanout before choosing it.
-        const clanId = Number(actor.fetchClanId?.()) || 0;
-        const PledgeHelpers = invoke('GameServer/Network/Response/PledgeHelpers');
-        const allyId = PledgeHelpers.allyId(actor);
-        return (clanId > 0 && Number(target.fetchClanId?.()) === clanId)
-            || (allyId > 0 && PledgeHelpers.allyId(target) === allyId);
-    });
-    const single = usable.filter((skill) => skill.fetchTargetKind?.() === 'friendly');
-    const area = usable.filter((skill) => ['party', 'ally'].includes(skill.fetchTargetKind?.()));
-    const pool = group ? area : single.length ? single : fallbackGroup ? area : [];
-    if (pool.length === 0) return null;
-    // A heal over time ranks by its heal per tick, as PartyHealPolicy.score
-    // reads it (its power column is 1).
-    const power = (skill) => {
-        const semantic = skill.fetchSemantic?.() || {};
-        return semantic.skillType === C4SkillRules.HOT ? Number(semantic.hot?.heal || 0) : Number(skill.fetchPower?.() || 0);
-    };
-    return pool.sort((a, b) => {
-        const aBattle = /battle heal/.test(healName(a)) ? 1 : 0;
-        const bBattle = /battle heal/.test(healName(b)) ? 1 : 0;
-        const urgency = emergency ? bBattle - aBattle : aBattle - bBattle;
-        return urgency ||
-            power(b) - power(a) ||
-            Number(a.fetchConsumedMp?.() || 0) - Number(b.fetchConsumedMp?.() || 0);
-    })[0] || null;
-}
-
+// Explicit "heal me" requests address one player. Automatic healing belongs to the core.
 function healSkill(actor) {
-    return selectHealSkill(actor);
+    const power = skill => {
+        const rule = skill.fetchSemantic?.();
+        return Number(rule?.skillType === C4SkillRules.HOT ? rule.hot?.heal || 0 : skill.fetchPower?.() || 0);
+    };
+    return healSkills(actor).filter(skill => skill.fetchTargetKind() === 'friendly')
+        .sort((a, b) => power(b) - power(a) || a.fetchConsumedMp() - b.fetchConsumedMp())[0] || null;
 }
 
 function buffSkill(actor, buffType) {
@@ -96,12 +84,8 @@ function supportBuffs(actor) {
 }
 
 function manaRechargeSkill(actor) {
-    return activeSkills(actor)
-        .filter((skill) => FRIENDLY_MANA_TYPES.has(skill.fetchSkillType?.()))
-        .filter((skill) => ['friendly', 'party'].includes(skill.fetchTargetKind?.()))
-        .filter((skill) => actor.canUseSkill?.(skill) !== false)
-        .filter((skill) => Number(actor.fetchMp?.() || 0) >= Number(skill.fetchConsumedMp?.() || 0))
-        .sort((a, b) => Number(b.fetchPower?.() || 0) - Number(a.fetchPower?.() || 0))[0] || null;
+    return supportSkills(actor).recharges.find(skill => actor.canUseSkill?.(skill) !== false
+        && Number(actor.fetchMp?.() || 0) >= Number(skill.fetchConsumedMp?.() || 0)) || null;
 }
 
 module.exports = {
@@ -110,7 +94,6 @@ module.exports = {
     supportBuffs,
     isHealSkill,
     healSkills,
-    selectHealSkill,
     healSkill,
     manaRechargeSkill,
     learnedSkill

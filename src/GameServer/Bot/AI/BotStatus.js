@@ -299,6 +299,9 @@ const BotStatus = {
         const combat = leaderSession ? PartyCombatState.combatState(leaderSession) : null;
         const isAssignedPuller = partySettings?.pullMode === 'bot' &&
             Number(partySettings.pullerId || 0) === Number(bot.fetchId());
+        const roster = leaderSession && PartyAwareness.partySessions(leaderSession);
+        const recharging = roster && roster.find(member => member.lastCombatDecision?.ability === 'recharge' &&
+            member.actor.state?.fetchCasts?.() && member.actor.attack?.activeCast?.skill.fetchSelfId() === member.lastCombatDecision.skillId);
         let party = leaderSession ? {
             leader: actorSummary(leaderSession.actor, bot),
             role,
@@ -316,7 +319,7 @@ const BotStatus = {
                 selectionReasons: pull.selectionReasons || []
             } : null,
             decision: session.roleDecision || null,
-            members: PartyAwareness.partySessions(leaderSession)
+            members: roster
                 .map((memberSession) => partyMemberSummary(memberSession, leaderSession, bot))
                 .filter(Boolean),
             threat: partyThreatSummary(leaderSession, bot),
@@ -325,14 +328,12 @@ const BotStatus = {
                 targetId: combat.target?.fetchId?.() || null,
                 targetName: combat.target?.fetchName?.() || null
             } : null,
-            recovery: leaderSession.partyRecoveryCast && Number(leaderSession.partyRecoveryCast.expiresAt || 0) > Date.now()
-                ? {
-                    kind: 'recharge',
-                    providerId: leaderSession.partyRecoveryCast.providerId,
-                    targetId: leaderSession.partyRecoveryCast.targetId,
-                    expiresAt: leaderSession.partyRecoveryCast.expiresAt
-                }
-                : null,
+            recovery: recharging ? {
+                kind: 'recharge',
+                providerId: recharging.actor.fetchId(),
+                targetId: recharging.actor.attack.activeCast.target.fetchId(),
+                expiresAt: recharging.actor.attack.activeCast.landsAt
+            } : null,
             revival: leaderSession.partyRevivalAttempt ? {
                 providerId: leaderSession.partyRevivalAttempt.providerId,
                 targetId: leaderSession.partyRevivalAttempt.targetId,

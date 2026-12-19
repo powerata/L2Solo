@@ -1,12 +1,13 @@
 const Roles = invoke('GameServer/Bot/AI/BotRoles');
 const Progression = invoke('GameServer/ClassProgression');
 const Equipment = invoke('GameServer/Bot/AI/BotEquipmentCompatibility');
-const tree = require('../../../../data/Skills/Tree/tree.json');
+const Professions = require('../CombatAI/profiles/Professions');
+const Allowed = require('../CombatAI/AllowedActions');
 const Diagnostics = require('../Economy/EconomyDiagnostics');
 
 // Mechanics come from the C4 tree. These small preferences are tunable bot
 // decisions, not claims about an optimal player rotation. No SA assumptions.
-const learning = Progression.learningLevels(tree);
+
 
 function classIdOf(actor) {
     const raw = Roles.classIdOf(actor) ?? actor?.template?.classId;
@@ -20,7 +21,7 @@ function hasSkill(actor, skillId, level) {
         if (Array.isArray(skills)) return skills.some(skill => Number(skill.fetchSelfId?.() ?? skill.selfId) === skillId);
         return !!actor.skillset.fetchSkill?.(skillId);
     }
-    const availableAt = learning.get(classIdOf(actor))?.get(skillId);
+    const availableAt = Professions.learnedAt(classIdOf(actor), skillId);
     return availableAt !== undefined && availableAt <= Number(level ?? actor?.fetchLevel?.() ?? actor?.level ?? actor?.stats?.level ?? 1);
 }
 
@@ -61,7 +62,9 @@ function profileFor(actor, context = {}) {
     const manaReserve = support ? (party ? (pvp ? 0.30 : 0.45) : 0.25)
         : role === 'mage' ? 0 : pvp ? 0 : role === 'tank' && party ? 0.20 : 0.10;
     return {
-        classId, supported: learning.has(classId), role, mode, manaReserve,
+        classId, supported: Professions.has(classId), role, mode, manaReserve,
+        actions: Allowed.forActor(actor, { pvp, party, raid: context.raid }),
+        offense: Professions.profileFor(base, role),
         purpose: [21, 34].includes(base) ? 'party_music' : Roles.isSummoner(actor) ? 'servitor'
             : role === 'healer' ? (hasSkill(actor, 1013, context.level) ? 'heal_and_recharge' : 'heal')
                 : role === 'buffer' ? 'buff_and_sustain' : role,
@@ -83,23 +86,6 @@ function offensiveMpReserve(classProfile, role, pvp = false) {
     return classProfile.supported ? classProfile.manaReserve : (pvp ? 0 : reserveRatio(role));
 }
 
-function offensivePreference(actor, target, skill, context = {}) {
-    const profile = context.classProfile || profileFor(actor, context);
-    const reasons = [`class_mode:${profile.mode}`, `class_purpose:${profile.purpose}`];
-    let score = 0;
-    const semantic = skill.fetchSemantic?.() || {};
-    if (semantic.skillType === 'drain' || skill.fetchSkillType?.() === 'drain') {
-        const missing = Number(actor.fetchMaxHp?.() || 0) - Number(actor.fetchHp?.() || 0);
-        score += missing > 0 ? 18 : -12;
-        reasons.push(missing > 0 ? 'drain_recovers_hp' : 'drain_no_missing_hp');
-    }
-    if (profile.purpose === 'servitor' && actor.summon && !actor.summon.isDead?.()) {
-        score -= Math.min(20, Math.max(0, Number(skill.fetchConsumedMp?.()) || 0));
-        reasons.push('reserve_for_servitor');
-    }
-    return { score, reasons, profile };
-}
-
 function buffUseful(actor, effect) {
     const role = Roles.inferRole(actor);
     const base = Progression.getThirdClass(classIdOf(actor))?.parentClassId ?? classIdOf(actor);
@@ -116,4 +102,4 @@ function buffUseful(actor, effect) {
     return null;
 }
 
-module.exports = { classIdOf, hasSkill, modeFor, profileFor, reserveRatio, offensiveMpReserve, offensivePreference, buffUseful };
+module.exports = { classIdOf, hasSkill, modeFor, profileFor, reserveRatio, offensiveMpReserve, buffUseful };

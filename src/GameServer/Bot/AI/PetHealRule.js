@@ -4,13 +4,13 @@
 // (BackgroundResolver) alike, and what those heals hold off (the solo gate,
 // BotTargetMatchup.sideLifetime; the offline hunt model). The summoner keeps
 // its pet alive as a party member: it heals
-// the pet below the party heal line (PartyHealPolicy.HEAL_BELOW), in a fight
+// the pet below the party heal line (Healing.HEAL_BELOW), in a fight
 // and between fights, solo and in a party.
 
 const C4SkillRules = invoke('GameServer/Skills/C4SkillRules');
-const EffectStore = invoke('GameServer/Effects/EffectStore');
+const Recovery = require('../CombatAI/input/RecoveryFacts');
 const Formulas = invoke('GameServer/Formulas');
-const { HEAL_BELOW } = invoke('GameServer/Bot/AI/PartyHealPolicy');
+const { HEAL_BELOW } = invoke('GameServer/Bot/CombatAI/core/Healing');
 
 const PET_HEAL_BELOW = HEAL_BELOW;
 
@@ -19,42 +19,28 @@ function wantsHeal(hp, maxHp) {
 }
 
 // A skill that heals the caster's pet (Servitor Heal; not Servitor Cure,
-// a cleanse): read by meaning, a hot skill or a cold skill record alike.
+// a cleanse): a normalized skill or a record from a cold snapshot.
 function isPetHeal(skill) {
-    if (!skill || skill.passive === true || skill.fetchPassive?.() === true) return false;
-    const semantic = skill.fetchSemantic?.() || C4SkillRules.resolveCached(skill);
+    if (!skill || skill.passive === true) return false;
+    const semantic = skill.semantic || C4SkillRules.resolveCached(skill);
     return semantic.skillType === C4SkillRules.HEAL && semantic.target === 'pet';
 }
 
-// May the actor cast now? Silence or a stun refuses the cast (SkillRequest),
-// so a bot's own heal rule reads this before it plans one. The worker's and
-// a cold actor's EffectStore answer it too; EffectRestrictions.canCast loads
-// the network and is main's.
-function castBlocked(actor) {
-    const impairments = EffectStore.impairments(actor);
-    return impairments.disabled || impairments.silenced || impairments.magicMuted;
-}
-
-// The pet heal an owner casts now, on the actor API (a hot actor, or a cold
-// profile through ColdClassPolicy.actorFor): its highest level with the reuse
-// and MP ready; none while the owner may not cast (castBlocked), so a
-// silenced bot walks on, not stalls.
-// options.anyReuse: one on its reuse counts too (restView).
-function choose(actor, options = {}) {
-    if (castBlocked(actor)) return null;
-    const skills = actor?.skillset?.skills || actor?.skillset?.fetchSkills?.() || [];
-    const mp = Number(actor.fetchMp?.() || 0);
+// Pick the highest learned rank ready now. A rest also considers heals
+// currently on cooldown so the pet can wait instead of resting to full HP.
+function choose(facts, options = {}) {
+    if (facts.castBlocked) return null;
     let best = null;
-    for (const skill of skills) {
-        if (!isPetHeal(skill) || (options.anyReuse !== true && actor.canUseSkill?.(skill) === false)
-            || Number(skill.fetchConsumedMp?.() || 0) > mp) continue;
-        if (!best || Number(skill.fetchLevel?.() || 0) > Number(best.fetchLevel?.() || 0)) best = skill;
+    for (const skill of facts.skills) {
+        if (!isPetHeal(skill) || skill.mp > facts.mp
+            || (!options.anyReuse && Recovery.readyIn(facts, skill.selfId) > 0)) continue;
+        if (!best || skill.level > best.level) best = skill;
     }
     return best;
 }
 
 // A living pet as the rest rule reads it (RestPolicy.needsRest options.pet):
-// { ratio, healable }, healable when its owner (the actor API) may heal it
+// { ratio, healable }, healable when its owner may heal it
 // now or once the reuse ends; null without a pet.
 function restView(actor, hp, maxHp) {
     if (!(Number(maxHp) > 0) || !(Number(hp) > 0)) return null;
@@ -89,4 +75,4 @@ function healedLifetime(hp, incoming, sustain, ownerMp) {
     return Math.min(byRate, (hp + paid * sustain.amount) / incoming);
 }
 
-module.exports = { PET_HEAL_BELOW, wantsHeal, isPetHeal, castBlocked, choose, restView, amount, sustainOf, healedLifetime };
+module.exports = { PET_HEAL_BELOW, wantsHeal, isPetHeal, choose, restView, amount, sustainOf, healedLifetime };

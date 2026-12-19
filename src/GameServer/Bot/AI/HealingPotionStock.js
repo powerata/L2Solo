@@ -211,41 +211,6 @@ function activePotionHot(actor) {
     return EffectStore.list(actor).some((effect) => HOT_EFFECT_KEYS.includes(effect.key));
 }
 
-function targetAlive(target) {
-    if (!target) return false;
-    if (typeof target.isDead === 'function' && target.isDead()) return false;
-    if (target.state?.fetchDead?.()) return false;
-    return Number(target.fetchHp?.() ?? target.hp ?? 1) > 0;
-}
-
-function availablePotions(inventory, hpRatio, options = {}) {
-    return POTIONS.filter((potion) => amountInInventory(inventory, potion.selfId) > 0)
-        .filter((potion) => potion.selfId !== 1540 || hpRatio <= (options.pvp ? 0.25 : QUICK_USE_HP_RATIO))
-        .filter(potion => !options.activeHot || !potion.hot);
-}
-
-function selectPotion(inventory, hp, maxHp, roleOrActor, options = {}) {
-    const safeMaxHp = Math.max(1, Number(maxHp || hp || 1));
-    const safeHp = Math.max(0, Number(hp || 0));
-    const hpRatio = safeHp / safeMaxHp;
-    // The danger moment (DangerRule) chooses when; the fixed ratio stays for a cold slice's turns and PvP.
-    if (!options.dangerMoment && hpRatio > (options.pvp ? 0.65 : useThreshold(roleOrActor))) return null;
-    const available = availablePotions(inventory, hpRatio, options);
-    if (!available.length) return null;
-
-    if (hpRatio <= (options.pvp ? 0.25 : QUICK_USE_HP_RATIO)) {
-        const quick = available.find((potion) => potion.selfId === 1540);
-        if (quick) return quick;
-    }
-
-    const required = Math.max(1, safeMaxHp * DESIRED_HP_RATIO - safeHp);
-    const gradual = available.filter((potion) => potion.hot).sort((left, right) => left.heal - right.heal);
-    return gradual.find((potion) => potion.heal >= required)
-        || gradual[gradual.length - 1]
-        || available.sort((left, right) => right.heal - left.heal)[0]
-        || null;
-}
-
 function actorInventory(actor) {
     return (actor?.backpack?.fetchItems?.() || []).map((item) => ({
         selfId: Number(item.fetchSelfId?.() || 0),
@@ -267,34 +232,6 @@ function drinkFromBag(session, actor, potion, inventory) {
     return true;
 }
 
-function tryUseInCombat(session, actor, target, options = {}) {
-    if (!session || !actor || !targetAlive(target) || actor.state?.fetchDead?.()) return null;
-    const activeHot = activePotionHot(actor);
-    if (actor.state?.fetchCasts?.() || (activeHot && !options.pvp)) return null;
-
-    const targetId = Number(target.fetchId?.() ?? target.id ?? 0);
-    // A bot that took the danger moment for this target drinks only by it;
-    // the potion HoT and the item reuse limit the bottles, as on the cold side.
-    if (!options.dangerMoment && !options.pvp && session.dangerMoment?.targetId === targetId) return null;
-
-    // The danger moment passes the bag it already read this tick (options.inventory).
-    const inventory = options.inventory || actorInventory(actor);
-    const potion = selectPotion(inventory, actor.fetchHp?.(), actor.fetchMaxHp?.(), actor, { ...options, activeHot });
-    if (!potion || !drinkFromBag(session, actor, potion, inventory)) return null;
-    session.lastCombatDecision = {
-        action: 'use_healing_potion',
-        reason: options.dangerMoment ? 'danger_moment' : 'low_hp_active_combat',
-        role: roleFor(options.role || actor),
-        itemId: potion.selfId,
-        itemName: potion.name,
-        hp: Number(actor.fetchHp?.() || 0),
-        maxHp: Number(actor.fetchMaxHp?.() || 0),
-        targetId: targetId || null,
-        at: Date.now()
-    };
-    return potion;
-}
-
 // One bottle out of a cold inventory (keyed rows, changed in place). False without one.
 function debitColdPotion(inventory, potion) {
     const key = Object.keys(inventory || {}).find((entryKey) => (
@@ -304,11 +241,6 @@ function debitColdPotion(inventory, potion) {
     if (key === undefined) return false;
     inventory[key] = { ...inventory[key], amount: Math.max(0, Number(inventory[key].amount || 0) - 1) };
     return true;
-}
-
-function consumeColdPotion(inventory, hp, maxHp, roleOrActor, options = {}) {
-    const potion = selectPotion(inventory, hp, maxHp, roleOrActor, options);
-    return potion && debitColdPotion(inventory, potion) ? potion : null;
 }
 
 function coldEffectFor(potion, usedAt = 0) {
@@ -347,7 +279,6 @@ module.exports = {
     amountInInventory,
     coldEffectFor,
     coldPurchasePatch,
-    consumeColdPotion,
     debitColdPotion,
     drinkFromBag,
     heldAmount,
@@ -358,8 +289,6 @@ module.exports = {
     stockAmounts,
     keptAmounts,
     localNpcPrice,
-    selectPotion,
     targetAmountFor,
-    tryUseInCombat,
     useThreshold
 };

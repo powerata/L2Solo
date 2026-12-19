@@ -76,7 +76,7 @@ function needsPaidBuff(recipient, skill) {
 
 function hotSkills(provider, recipient) {
     if (!serviceClass(provider) || !recipient) return [];
-    const Planner = invoke('GameServer/Bot/AI/BotSupportPlanner');
+    const Planner = invoke('GameServer/Bot/AI/SupportSkills');
     const known = Planner.supportSkills(provider)
         .filter(eligibleSkill)
         .filter((skill) => Loadout.useful(recipient, skill))

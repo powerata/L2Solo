@@ -1,3 +1,4 @@
+const LiveCasts = require('../CombatAI/input/LiveCasts');
 const Life = invoke('GameServer/Bot/Population/BotLifeState');
 const Parties = invoke('GameServer/Bot/Population/BackgroundPartyState');
 const Owner = invoke('GameServer/Bot/Population/ColdSimulationOwner');
@@ -369,7 +370,7 @@ async function releaseUnsafeHunt(partyId) {
         && s.hotBackgroundPartyId === partyId && !s.partyCompanion && s.plan === 'hunting'
         && Math.hypot(s.actor.fetchLocX() - sessions[0].actor.fetchLocX(), s.actor.fetchLocY() - sessions[0].actor.fetchLocY()) <= 700
         && !s.actor.state.fetchDead?.() && !s.actor.state.fetchHits?.() && !s.actor.state.fetchCasts?.()
-        && !s.pendingSupportCast && !s.spotRelocation && !s.pvpDefense && !s.pvpEncounter
+        && !LiveCasts.pending(s.actor, Date.now()) && !s.spotRelocation && !s.pvpDefense && !s.pvpEncounter
         && !s.trade && !s.activeTrade && !s.activeNegotiation && !Awareness.npcThreateningActor(s));
     if (!ready()) return { ok: false, reason: 'party_member_busy' };
     pending.add(partyId);

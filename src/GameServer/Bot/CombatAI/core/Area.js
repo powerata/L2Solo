@@ -12,7 +12,7 @@ function inCone(self, aim, enemy, angle) {
 }
 
 function protectedTarget(scene, enemy) {
-    return sleeping(enemy) || scene.pending('control', enemy.id, 'sleep')
+    return enemy.observeOnly || enemy.pullCandidate && !scene.pack?.has(enemy.id) || sleeping(enemy) || scene.pending('control', enemy.id, 'sleep')
         || scene.pending('control', enemy.id, 'fear') || scene.pack && !scene.pack.has(enemy.id);
 }
 
@@ -31,6 +31,7 @@ function coverage(scene, aim, shape, radius, angle, unspoiled) {
 }
 
 function bestArea(scene, skill, unspoiled = false) {
+    if (scene.avoidAreaDamage) return null;
     const { sourceTarget, radius } = skill.rule;
     if (sourceTarget === 'aura') {
         const target = scene.targets.find(e => e.distance <= radius && !protectedTarget(scene, e));
@@ -58,4 +59,4 @@ function poleAim(scene, range) {
     return best;
 }
 
-module.exports = { area, bestArea, poleAim, gap };
+module.exports = { area, bestArea, poleAim, gap, inCone };

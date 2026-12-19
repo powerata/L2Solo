@@ -4,6 +4,7 @@ const Combat = invoke('GameServer/Bot/Population/ColdCombatProfile');
 const Gear = invoke('GameServer/Bot/AI/GearAcquisitionPlanner');
 const Shots = invoke('GameServer/Inventory/ShotStock');
 const Rules = invoke('GameServer/Skills/C4SkillRules');
+const Roles = invoke('GameServer/Bot/AI/BotRoles');
 const Buffs = invoke('GameServer/Bot/AI/PartyBuffLoadout');
 const F = invoke('GameServer/Formulas');
 const Items = require('../../Item/ItemTemplateIndex');
@@ -20,6 +21,11 @@ for (const row of Minions) {
     const id = Number(row.bossId);
     if (!guardsByBoss.has(id)) guardsByBoss.set(id, []);
     guardsByBoss.get(id).push(row);
+}
+
+function magePower(state, stats) {
+    const speed = Number(state.stats?.coldCombat?.base?.castSpd) || 333;
+    return Number(stats?.mAtk || 0) * speed * (1 + Number(state.level) / 100);
 }
 
 // Candidate ordering hints: native attack facts and the indexed shot book,
@@ -45,6 +51,9 @@ function facts(state, role, timestamp = Date.now()) {
     }
     if (role === 'tank') return { score: armor * Math.max(1, Number(state.vitals?.maxHp) || 0) };
     if (role === 'damage') {
+        // Within a caster cohort rank the staff, not its melee swing. The
+        // native forecast later prices the learned spell and the actual shots.
+        if (Roles.inferRole(state) === 'mage') return { mage: true, score: magePower(state, weapon?.stats) / 1000 };
         const template = Classes.firstClassRow(data.classTemplates || [], Number(state.stats?.classId || state.classId)) || {};
         const base = { ...template.base, ...template.stats, ...state.stats?.coldCombat?.base };
         const henna = Henna.totals(state.stats?.hennas || []), captured = state.stats?.coldCombat?.henna || {};
@@ -77,43 +86,52 @@ function facts(state, role, timestamp = Date.now()) {
         return { score: attack * 1000 / cycle
             * (.5 + .5 * Math.min(1, seconds / 720)) };
     }
-    const buffs = new Map();
+    const buffs = new Map(), magic = new Set();
     let efficiency = 0;
     for (const skill of Combat.skillsFor(state)) {
         if (skill.passive) continue;
         efficiency = Math.max(efficiency, Healing.efficiency(skill, Math.max(0, Number(state.vitals?.maxHp) || 0)));
         const semantic = Rules.resolveCached(skill), stats = semantic?.stats || {};
+        if (semantic.skillType === Rules.MANA_RECHARGE && semantic.target === 'friendly') magic.add('recharge');
         if (!Capabilities.mainBuffSkill(skill)) continue;
+        const family = Buffs.family(semantic.effect, semantic.stackFamily);
+        if (['shield', 'empower', 'acumen'].includes(family)) magic.add(family);
         const benefit = ['pAtkMul', 'pDefMul', 'maxHpMul', 'pAtkSpdMul'].reduce((sum, key) =>
             sum + Math.max(0, Number(stats[key] || 1) - 1) * 4, 0)
             + Math.max(0, Number(stats.pCritDamageMul || 1) - 1)
             + Math.max(0, Number(stats.pCritRateAdd || 0)) / 100;
         if (!benefit) continue;
-        const family = Buffs.family(semantic.effect, semantic.stackFamily);
         buffs.set(family, Math.max(buffs.get(family) || 0, benefit));
     }
-    return { score: efficiency * Math.max(0, Number(state.vitals?.maxMp) || 0) / 5000, buffs };
+    return { score: efficiency * Math.max(0, Number(state.vitals?.maxMp) || 0) / 5000, buffs, magic };
 }
 
 // Two linear scans favour complementary learned buffs over two copies of
 // the same loadout. This never adds unlearned skills or bypasses composition.
-function* supportPair(healers, scores) {
+function* supportPair(healers, scores, casters = false) {
     const selected = [], supplied = new Map();
     for (let i = 0; i < 2; i++) {
-        let best, value = -Infinity;
+        let best, value = -Infinity, coverage = -1;
         for (const state of healers) {
             if (!selected.includes(state)) {
                 const hint = scores.get(state.characterId);
-                let score = hint.score;
-                for (const [family, benefit] of hint.buffs)
+                let score = hint.score, gain = 0;
+                // Fill missing caster buffs first. When coverage ties,
+                // prefer access to Recharge, then sustained healing.
+                if (casters) for (const family of hint.magic) {
+                    if (!supplied.has(family)) gain += family === 'recharge' ? 1 : 2;
+                }
+                else for (const [family, benefit] of hint.buffs)
                     score += Math.max(0, benefit - (supplied.get(family) || 0));
-                if (score > value) { best = state; value = score; }
+                if (gain > coverage || gain === coverage && score > value) { best = state; value = score; coverage = gain; }
             }
             yield;
         }
         if (!best) return null;
         selected.push(best);
-        for (const [family, benefit] of scores.get(best.characterId).buffs)
+        const hint = scores.get(best.characterId);
+        if (casters) for (const family of hint.magic) supplied.set(family, 1);
+        else for (const [family, benefit] of hint.buffs)
             supplied.set(family, Math.max(supplied.get(family) || 0, benefit));
     }
     return selected;
@@ -140,4 +158,4 @@ function targetScore(spot) {
     return durability * pressure;
 }
 
-module.exports = { facts, supportPair, targetScore };
+module.exports = { facts, supportPair, targetScore, magePower };

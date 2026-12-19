@@ -1,11 +1,10 @@
 const Risk = invoke('GameServer/Bot/AI/BotPvpRisk');
 const Arena = invoke('GameServer/World/ArenaCombatRules');
-const Policy = require('./BotPvpPolicy');
 
-const MEMORY_MS = 15000;
+const { MEMORY_MS } = require('../CombatAI/AggressorMemory');
+const held = ['sleep', 'fear'];
 const PARTY_RADIUS = 1800;
 const MAX_AGGRESSORS = 32;
-const held = ['sleep', 'fear'];
 
 const id = actor => Number(actor?.fetchId?.() || 0);
 const alive = actor => !!actor && actor.fetchIsOnline?.() !== false && !actor.isDead?.() && !actor.state?.fetchDead?.();
@@ -37,13 +36,20 @@ function castingControl(member, target, effects) {
         && effects.includes(cast.skill?.fetchSemantic?.()?.effect);
 }
 
+function controlMembers(session) {
+    const Commands = invoke('GameServer/Bot/AI/ClanCommandParty');
+    const commander = Commands.commanderFor(session.partyCompanion ? session.followPlayerSession : session);
+    return commander?.commandParties?.size ? Commands.combatSessions(commander, { includeDead: true })
+        : members(session, { includeDead: true });
+}
+
 function protectedTarget(session, target, now = Date.now(), party = null, effects = null) {
     const active = effects || invoke('GameServer/Effects/EffectStore').activeDebuffs(target);
-    if (active.some(effect => held.includes(effect.key) || held.includes(effect.category))) return true;
+    if (active.some(e => held.includes(e.key) || held.includes(e.category))) return true;
     // A companion party keeps its coordinator when the human leader dies.
     // Its living casters still own pending reservations stored on that session.
-    return (party || members(session, { includeDead: true })).some(member =>
-        castingControl(member, target, held) || held.some(effect =>
+    return (party || controlMembers(session)).some(member =>
+        (alive(member.actor) && castingControl(member, target, held)) || held.some(effect =>
             Number(member.pvpControlClaims?.get(`${id(target)}:${effect}`) || 0) > now));
 }
 
@@ -51,43 +57,6 @@ function visible(origin, target) {
     return !origin?.fetchLocX || !target.fetchLocX || invoke('GameServer/Geodata/GeodataEngine').hasLineOfSight(
         origin.fetchLocX(), origin.fetchLocY(), origin.fetchLocZ?.() || 0,
         target.fetchLocX(), target.fetchLocY(), target.fetchLocZ?.() || 0);
-}
-
-// Target choice uses a common origin and broad distance bands. Never read
-// enemy vitals, inventory or level to decide whom to assist.
-function focus(session, context, now = Date.now()) {
-    const { owner, members: nearby = [], threats } = context;
-    const party = members(session, { includeDead: true });
-    const origin = nearby.includes(owner) ? owner.actor : session.actor;
-    const endangered = new Set(nearby.filter(({ actor }) => alive(actor) && Policy.supportOnly(actor)
-        && actor.fetchHp?.() < actor.fetchMaxHp?.() * 0.5).map(member => id(member.actor)));
-    const prior = owner.pvpFocus;
-    const target = pickVisible(session, threats, party, endangered, origin, prior, now);
-    owner.pvpFocus = target ? { id: id(target), at: prior?.id === id(target) ? prior.at : now } : null;
-    if (origin === session.actor || (target && visible(session.actor, target))) return target;
-    // A wall can split the party's view. A local fallback must never steal
-    // the group's assist, add a new aggressor or break coordinated sleep.
-    return pickVisible(session, threats, party, endangered, session.actor, null, now);
-}
-
-function pickVisible(session, threats, party, endangered, origin, prior, now) {
-    let target = null, best = -Infinity;
-    for (const { actor } of threats) {
-        if (protectedTarget(session, actor, now, party)) continue;
-        const range = origin?.fetchLocX && actor.fetchLocX ? distance(origin, actor) : 0;
-        const close = range <= 900;
-        const cast = actor.attack?.activeCast;
-        const defending = endangered.has(Number(actor.fetchDestId?.()));
-        let score = range <= 300 ? 45 : close ? 35 : range <= 1200 ? 10 : 0;
-        if (close && defending) score += 100;
-        if (close && cast) score += invoke('GameServer/Bot/AI/BotSkillCapabilities').isHealSkill(cast.skill) ? 35 : 15;
-        if (close && id(actor) === prior?.id && now - prior.at < 2000) score += 20;
-        if (score < best || (score === best && id(actor) >= id(target))) continue;
-        if (range > 0 && !visible(origin, actor)) continue;
-        best = score;
-        target = actor;
-    }
-    return target;
 }
 
 // Keep actual aggressors, not everyone flagged nearby or everyone in the
@@ -163,7 +132,11 @@ function context(session, now = Date.now(), { observeOnly = false } = {}) {
     const leaderId = Number(session.coldLifeState?.party?.leaderId || 0);
     const owner = session.partyCompanion === true ? session.followPlayerSession
         : party.find(member => id(member.actor) === leaderId) || [...party].sort((a, b) => id(a.actor) - id(b.actor))[0] || session;
-    return { members: nearby, threats, owner };
+    // The commander coordinates damage and disables only. Heals still use
+    // the native party. A separated party keeps its own line of sight.
+    const focusOwner = commander?.commandParties?.size && combatNearby.includes(commander) ? commander : owner;
+    return { members: nearby, threats, owner, focusOwner, combatNearby,
+        controlMembers: threats.length ? controlMembers(session) : [] };
 }
 
 function canDefendWhileChaotic(session, target, now = Date.now()) {
@@ -173,4 +146,4 @@ function canDefendWhileChaotic(session, target, now = Date.now()) {
         distance(session.actor, target) <= PARTY_RADIUS;
 }
 
-module.exports = { record, context, members, character, alive, distance, inPeace, visible, focus, protectedTarget, castingControl, canDefendWhileChaotic, MEMORY_MS, PARTY_RADIUS };
+module.exports = { record, context, members, character, alive, distance, inPeace, visible, protectedTarget, castingControl, canDefendWhileChaotic, MEMORY_MS, PARTY_RADIUS };

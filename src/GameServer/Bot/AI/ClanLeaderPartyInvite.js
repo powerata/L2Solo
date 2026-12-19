@@ -21,7 +21,6 @@ function stop(session) {
     session.actor.attack?.clearTimers?.();
     session.actor.automation?.abortAll?.(session.actor);
     session.actor.automation?.stopReplenish?.();
-    invoke('GameServer/Bot/AI/BotSupportPlanner').cancelSupportCast(session, session.actor);
 }
 
 async function invite(player, actor, subject, distribution, source, id, options = {}) {

@@ -10,8 +10,7 @@
 // pet holds ends no sooner (RestPolicy.petRested). The survival drink stays
 // (tryUseInCombat, the danger moment, the cold fight's) and keeps its bottles
 // (the potion line of the kit rates, StatsPacket.lineOf). Healing potions only; Quick Healing waits for near death.
-// It reads the hot actor's API: a hot bot, or a cold profile through
-// ColdClassPolicy.actorFor. A party's rest ends at its slowest member, so party
+// The same recovery facts describe both simulations. A party's rest ends at its slowest member, so party
 // members stay out of it, as of SoloSelfHeal.
 const ColdRest = invoke('GameServer/Bot/Population/ColdRest');
 const Diagnostics = require('../Economy/EconomyDiagnostics');
@@ -20,7 +19,7 @@ const Formulas = invoke('GameServer/Formulas');
 const HealingPotionStock = invoke('GameServer/Bot/AI/HealingPotionStock');
 const Pricing = invoke('GameServer/Bot/Economy/StaticMerchantPricing');
 const RestPolicy = invoke('GameServer/Bot/AI/RestPolicy');
-const Utility = invoke('GameServer/Bot/AI/BotCombatUtility');
+const Recovery = require('../CombatAI/input/RecoveryFacts');
 
 const HOUR_SECONDS = 3600;
 // Where a solo rest ends (the reference bot's line, RestPolicy.restedLine).
@@ -31,11 +30,11 @@ const NO_USE = Object.freeze({ use: 0, hours: 0 });
 // The rest seconds left at missingHp, at the bot's MP now; null for a bot
 // that regenerates no HP seated.
 function restLeft(actor) {
-    const seatedHp = Utility.seatedHpPerMs(actor);
+    const seatedHp = actor.seatedHpPerMs;
     if (!(seatedHp > 0)) return null;
-    const regen = { hp: seatedHp * Formulas.REGEN_TICK_MS, mp: Utility.seatedMpPerMs(actor) * Formulas.REGEN_TICK_MS };
+    const regen = { hp: seatedHp * Formulas.REGEN_TICK_MS, mp: actor.seatedMpPerMs * Formulas.REGEN_TICK_MS };
     const options = { regen, requireMana: RestPolicy.sitsForMana(actor) };
-    const missingMp = RESTED.mp * actor.fetchMaxMp() - actor.fetchMp();
+    const missingMp = RESTED.mp * actor.maxMp - actor.mp;
     return missingHp => ColdRest.restSeconds(actor, missingHp, missingMp, options);
 }
 
@@ -52,12 +51,12 @@ function spareBottles(actor, stats, inventory, use) {
 // Between fights: the potion to drink instead of sitting, or null. stats: the
 // bot's money and stock packet, its hour (the money packet's hourAdena, EconomyContext.hourAdena);
 // without one (no decision yet, the spot table's reference bot) its hour is
-// unknown and it does not drink. inventory: a cold bag; unset, the hot actor's.
+// unknown and it does not drink. inventory: the bag or its potion rows.
 // pet: reads the rest view of its pet (PetHealRule.restView), last: a hot tick
 // that drinks nothing does not pay for it.
 function betweenFights(actor, { stats = null, inventory = null, pet = null, use = undefined } = {}) {
     const hour = Number(Packet.hourAdena(stats?.money));
-    const missing = RESTED.hp * actor.fetchMaxHp() - actor.fetchHp();
+    const missing = RESTED.hp * actor.maxHp - actor.hp;
     if (!(hour > 0) || !(missing > 0)) return null;
     const left = restLeft(actor);
     if (!left) return null;
@@ -80,7 +79,9 @@ function tryBetweenFights(session, bot, pet = null) {
     // lazy: cycle DecisionEvents > EconomyContext > this module
     const stats = invoke('GameServer/Bot/AI/DecisionEvents').statsFor(session), life = session.coldLifeState;
     const use = life ? invoke('GameServer/Bot/Economy/EquipmentIncomeRoute').spotUseOf({ ...life, stats }) : undefined;
-    const potion = betweenFights(bot, { stats, pet, use });
+    if (!(Packet.hourAdena(stats?.money) > 0) || RESTED.hp * bot.fetchMaxHp() <= bot.fetchHp()) return false;
+    const inventory = DRINKS.map(({ selfId }) => ({ selfId, amount: HealingPotionStock.heldAmount(bot, null, selfId) }));
+    const potion = betweenFights(Recovery.live(bot), { stats, pet, use, inventory });
     if (!potion || HealingPotionStock.activePotionHot(bot)
         || !HealingPotionStock.drinkFromBag(session, bot, potion, HealingPotionStock.actorInventory(bot))) return false;
     Diagnostics.count('rest_potion', 'drink', 'hot');

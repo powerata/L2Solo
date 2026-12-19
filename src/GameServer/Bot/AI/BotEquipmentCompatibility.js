@@ -1,4 +1,5 @@
 const ClassProgression = invoke('GameServer/ClassProgression');
+const { isCasterSupport } = require('../CombatAI/profiles/ProfessionRules');
 
 const CASTER_ROLES = new Set(['mage', 'healer']);
 const CASTER_BUFFER_CLASSES = new Set([17, 49]);
@@ -163,6 +164,7 @@ function baseClassId(classId) {
 }
 
 function isCasterRole(role, classId) {
+    if (isCasterSupport(classId)) return true;
     const classBase = baseClassId(classId);
     return CASTER_ROLES.has(role) || (
         role === 'buffer' && (classBase === null || CASTER_BUFFER_CLASSES.has(classBase))
@@ -228,7 +230,8 @@ const STARTER_WEAPON_KINDS = {
 
 function profileFor(role, classId) {
     const explicit = CLASS_PROFILES[baseClassId(classId)];
-    const profile = explicit || roleProfile(role, classId);
+    // A party assignment can change. A support's equipment follows its profession.
+    const profile = explicit || roleProfile(isCasterSupport(classId) ? 'healer' : role, classId);
     const starterKinds = STARTER_WEAPON_KINDS[baseClassId(classId)] || [];
     const weaponKinds = [...profile.weaponKinds, ...starterKinds];
 

@@ -3,6 +3,8 @@
 const { known, available } = require('./Kit');
 const { ratio, has, isArcher, freeToMove } = require('./Scene');
 
+const RETREAT_RANGE = 600;
+
 function recovery(turn) {
     const { self, state, pvp, raid, focus } = turn.scene;
     const { mainCost, safe, threats, intent } = state;
@@ -23,10 +25,14 @@ function recovery(turn) {
         ? e : best, null);
     const close = nearest && nearest.distance <= 180 && !has(nearest, 'root');
     const kite = (isArcher(self) || self.kit.caster) && close;
-    const flee = self.hazard || threatened && self.kit.caster && (pvp || self.underFire || low || noSpell || raid);
+    // Being selected is not itself a reason to run beyond the escape range.
+    const source = nearest ?? focus;
+    const inReach = !source || source.distance < RETREAT_RANGE;
+    const flee = turn.scene.fleeing || self.hazard || threatened && self.kit.caster &&
+        (pvp ? inReach : self.underFire || low || noSpell || raid);
     if (freeToMove(self) && (flee || kite)) {
-        turn.offer('escape', { action: 'retreat', targetId: nearest?.id ?? focus?.id,
-            reason: flee ? 'under_fire' : 'keep_distance', range: 600 });
+        turn.offer('escape', { action: 'retreat', targetId: source?.id,
+            reason: turn.scene.fleeing ? 'disengage' : flee ? 'under_fire' : 'keep_distance', range: turn.scene.fleeing ? 900 : RETREAT_RANGE });
     }
     if (!safe || pvp) return;
     const btm = self.kit.byId.get(1157);
@@ -65,7 +71,12 @@ function survival(turn) {
         turn.offer(useHp && hp <= .3 ? 'survival' : 'defensive',
             { action: 'potion', itemId: item.id, targetId: self.id, reason: useHp ? 'low_hp' : useCp ? 'low_cp' : 'low_mp' }, merit);
     }
-    if (!(self.pet?.hp > 0) && !state.threats.length && ['summoner', 'crafter'].includes(self.kit.role)) {
+    if (focus && self.canEscape && freeToMove(self) && !self.sitting &&
+        (self.unsafeGround || hp < .2 && !state.hold && ratio(focus) > .15 && self.kit.role !== 'destroyer')) {
+        turn.offer(self.unsafeGround ? 'escape' : 'defensive', { action: 'retreat', targetId: focus.id,
+            reason: self.unsafeGround ? 'unsafe_ground' : 'critical_hp', disengage: true, range: 1500 });
+    }
+    if (!(self.pet?.hp > 0) && !state.threats.length && (self.kit.base === 13 || ['summoner', 'crafter'].includes(self.kit.role))) {
         for (const skill of known(self, 'summon')) {
             if (skill.rule.target === 'corpse_mob') {
                 for (const corpse of turn.scene.corpses) {

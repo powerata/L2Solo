@@ -1,7 +1,7 @@
+'use strict';
+
 const ItemTemplateIndex = require('../../Item/ItemTemplateIndex');
-const posture = invoke('GameServer/Actor/Generics/Posture');
 const SkillRankIndex = require('../../Skills/SkillRankIndex');
-const C4SkillRules = invoke('GameServer/Skills/C4SkillRules');
 const DataCache = invoke('GameServer/DataCache');
 const SkillModel = invoke('GameServer/Model/Skill');
 const PartyAwareness = invoke('GameServer/Bot/AI/PartyAwareness');
@@ -86,13 +86,6 @@ function preserveCast(provider, attempt, now) {
     return now - attempt.castFinishedAt < REVIVE_ANIMATION_MS;
 }
 
-function readyToCast(provider, target, skill) {
-    const from = position(provider.actor), to = position(target.actor);
-    if (Math.hypot(from.locX - to.locX, from.locY - to.locY) > Number(skill.fetchDistance?.() || 0)) return false;
-    const geo = invoke('GameServer/Geodata/GeodataEngine');
-    return geo.canWalkStraight(from.locX, from.locY, from.locZ, to.locX, to.locY, to.locZ)
-        && geo.hasLineOfSight(from.locX, from.locY, from.locZ, to.locX, to.locY, to.locZ);
-}
 
 function withinReviveApproach(provider, target) {
     return Math.hypot(provider.fetchLocX() - target.fetchLocX(), provider.fetchLocY() - target.fetchLocY()) <= PARTY_REVIVE_APPROACH_DISTANCE
@@ -162,18 +155,9 @@ function partyCombatInProgress(leaderSession, observer) {
     return PartyCombatState.isActive(leaderSession, { observer });
 }
 
-function learnedResurrectionSkills(actor) {
-    return (actor?.skillset?.skills || [])
-        .filter((skill) => skill && !skill.fetchPassive?.())
-        .filter((skill) => skill.fetchSkillType?.() === C4SkillRules.RESURRECT)
-        .filter((skill) => skill.fetchTargetKind?.() === 'corpse_player');
-}
-
-function resurrectionSkill(actor) {
-    return learnedResurrectionSkills(actor)
-        .filter((skill) => actor.canUseSkill?.(skill) !== false)
-        .filter((skill) => Number(actor.fetchMp?.() || 0) >= Number(skill.fetchConsumedMp?.() || 0))
-        .sort((a, b) => Number(b.fetchPower?.() || 0) - Number(a.fetchPower?.() || 0))[0] || null;
+function hasResurrection(actor) {
+    const kit = require('../CombatAI/input/LiveSnapshot').kitFor(actor);
+    return kit.skills.resurrect?.some(skill => skill.rule.target === 'corpse_player') ?? false;
 }
 
 function combatResurrectionAllowed(leaderSession) {
@@ -198,18 +182,6 @@ function combatResurrectionAllowed(leaderSession) {
     if (party.stats?.objective?.sourceKind !== 'raid' && party.stats?.objective?.raidBoss !== true) return false;
     const Threats = invoke('GameServer/Bot/AI/BotPvpThreats');
     return !partySessions(leaderSession).filter(isAlive).some(s => Threats.context(s).threats.length > 0);
-}
-
-function safeCombatProvider(session, leaderSession, skill) {
-    const actor = session.actor;
-    const role = invoke('GameServer/Bot/AI/BotRoles').inferRole(actor);
-    if (role === 'tank' || actor.fetchHp() / Math.max(1, actor.fetchMaxHp()) < 0.65) return false;
-    if (invoke('GameServer/Bot/AI/PartyAwareness').underDirectNpcAttack(session)) return false;
-    const reserve = role === 'healer' ? 0.35 : 0.10;
-    if ((actor.fetchMp() - Number(skill.fetchConsumedMp?.() || 0)) / Math.max(1, actor.fetchMaxMp()) < reserve) return false;
-    // A healer is a fallback only while nobody needs their immediate care.
-    return role !== 'healer' || !partySessions(leaderSession).filter(isAlive)
-        .some(s => s.actor.fetchHp() / Math.max(1, s.actor.fetchMaxHp()) < 0.7);
 }
 
 function resurrectionScrollSkill() {
@@ -243,7 +215,7 @@ function resurrectionScrollSkill() {
 function playerCanResurrect(leaderSession) {
     const player = leaderSession?.actor;
     if (!isAlive(leaderSession)) return false;
-    if (learnedResurrectionSkills(player).length > 0) return true;
+    if (hasResurrection(player)) return true;
     return (player.backpack?.fetchItems?.() || [])
         .some((item) => PLAYER_RESURRECTION_SCROLLS.has(Number(item.fetchSelfId?.())) && Number(item.fetchAmount?.() || 0) > 0);
 }
@@ -287,19 +259,6 @@ function clearExpiredAttempt(leaderSession, dead, now) {
     }
 }
 
-function castScroll(session, actor, target, skill) {
-    actor.select?.({ id: target.fetchId() });
-    session.currentTargetId = target.fetchId();
-    invoke('GameServer/Bot/AI/BotPartyChat').expectSkillResult(session, {
-        target,
-        skill,
-        kind: 'resurrection'
-    });
-    actor.automation.scheduleAction(session, actor, target, skill.fetchDistance(), () => {
-        actor.attack.remoteHit(session, target, skill);
-    }, { allowDeadTarget: true });
-}
-
 function cancelAttempt(leaderSession) {
     const attempt = leaderSession.partyRevivalAttempt;
     if (!attempt) return;
@@ -319,158 +278,116 @@ function cancelAttempt(leaderSession) {
             provider.pendingPartyChatResult = undefined;
         }
     }
-    if (provider?.actor && !(provider.actor.state?.fetchCasts?.() && provider.actor.attack?.activeCast)) {
-        invoke('GameServer/Bot/AI/BotPvpTactics').stop(provider, provider.actor);
-        if (provider.currentTargetId === attempt.targetId) {
-            provider.currentTargetId = undefined;
-            provider.actor.unselect?.();
-        }
+    // Never abort an unrelated cast, weapon swing or defensive movement
+    // selected after this rescue lost its route or its patient.
+    if (provider?.actor && !provider.actor.state?.fetchCasts?.() &&
+        (provider.activeMoveGoal?.targetId === attempt.targetId
+            || provider.actor.automation?.fetchDestId?.() === attempt.targetId)) {
+        provider.actor.automation.abortAll(provider.actor);
     }
     leaderSession.partyRevivalAttempt = null;
 }
 
-function tick(session, leaderSession, Generics) {
+// Distance, party membership, recent route failures and raid authority
+// are world facts. CombatAI/core/Revival ranks only the eligible pairs.
+function opportunities(leader, members, dead, background, combat, boss, now) {
+    const attempt = leader.partyRevivalAttempt;
+    const providers = new Map();
+    const curse = boss && invoke('GameServer/RaidBoss/RaidCurse');
+    const alliance = invoke('GameServer/Bot/AI/ClanAllianceSupportAI');
+    for (const candidate of members) {
+        if (!isAlive(candidate) || candidate.playerClanParty || alliance.leaderFor(candidate)
+            || !background && candidate === leader || background && !hasResurrection(candidate.actor)
+            || boss && curse.isAboveRaidThreshold(candidate.actor, boss)
+            || combat && PartyAwareness.underDirectNpcAttack(candidate)) continue;
+        const id = candidate.actor.fetchId();
+        if (attempt && attempt.providerId !== id) continue;
+        for (const patient of dead) {
+            // The async raid casualty transaction owns the outcome until
+            // it marks this slot recoverable. A wipe must stay a wipe.
+            if (background && combat && !patient.hotRaidCasualtyAt) continue;
+            const key = patient.actor.fetchId();
+            if (attempt && attempt.targetId !== key || !withinReviveApproach(candidate.actor, patient.actor)
+                || recentlyFailed(leader, candidate, patient, now)) continue;
+            if (!providers.has(key)) providers.set(key, []);
+            providers.get(key).push(id);
+        }
+    }
+    return providers;
+}
+
+function tick(session, leaderSession, Generics, { raidPlan, tank, now = Date.now() } = {}) {
     if (!isRescueMember(session, leaderSession) || !isAlive(session)) return { handled: false };
     const background = !!leaderSession.hotBackgroundPartyId && !leaderSession.partyCompanion;
-
-    const now = Date.now();
     const dead = deadMembers(leaderSession);
-    // A successful cast can revive its target while another party member is
-    // still dead. Do not hold the old attempt until its timeout: the next
-    // provider tick must immediately pick the next corpse.
     clearExpiredAttempt(leaderSession, dead, now);
-    const activeAttempt = leaderSession.partyRevivalAttempt;
-    if (activeAttempt && preserveCast(partySessions(leaderSession)
-        .find(s => s.actor.fetchId() === activeAttempt.providerId), activeAttempt, now)) {
-        return { handled: activeAttempt.providerId === session.actor.fetchId(), waiting: true, targetId: activeAttempt.targetId };
-    }
-    if (dead.length === 0) {
+    if (!dead.length) {
         failedApproaches.delete(leaderSession);
         return { handled: false, dead };
     }
+    const members = partySessions(leaderSession);
+    const attempt = leaderSession.partyRevivalAttempt;
+    const providerId = session.actor.fetchId();
+    if (attempt) {
+        const provider = members.find(s => s.actor.fetchId() === attempt.providerId);
+        if (preserveCast(provider, attempt, now) || attempt.providerId !== providerId)
+            return { handled: attempt.providerId === providerId, waiting: true, targetId: attempt.targetId };
+    }
     const combat = background
         ? { active: partyCombatInProgress(leaderSession), reason: 'party_combat' }
-        : PartyCombatState.combatState(leaderSession, { observer: session });
-    const combatRescue = combatResurrectionAllowed(leaderSession);
-    if (combat.active && !combatRescue) {
+        : PartyCombatState.combatState(leaderSession, { observer: session, ignoreLeaderSelection: !!raidPlan });
+    if (combat.active && (!raidPlan || !combatResurrectionAllowed(leaderSession))) {
         cancelAttempt(leaderSession);
         return { handled: false, dead, blockedBy: combat.reason, threat: combat.target };
     }
-    // Death classification owns the raid outcome. Never race its async
-    // failure transaction by resurrecting a critical role mid-wipe.
-    const rescueTargets = combat.active && background ? dead.filter(s => s.hotRaidCasualtyAt) : dead;
 
-    const attempt = leaderSession.partyRevivalAttempt;
-    if (attempt) {
-        const provider = partySessions(leaderSession).find(s => s.actor.fetchId() === attempt.providerId);
-        if (combat.active && provider && !safeCombatProvider(provider, leaderSession,
-            resurrectionSkill(provider.actor) || resurrectionScrollSkill())) {
-            cancelAttempt(leaderSession);
-        } else {
-            // A geodata detour ends without invoking the original action.
-            // Retry from the reached position instead of holding an idle lease.
-            if (provider === session && !provider.actor.state?.inMotion?.() && !provider.pendingPathRequest
-                && !provider.actor.state?.fetchCasts?.() && !provider.actor.isBlocked?.()
-                && provider.lastPathfinding?.at >= attempt.startedAt && provider.lastPathfinding.routeUsable === true
-                && now - Number(attempt.lastRequestedAt || attempt.startedAt) >= 1000) {
-                const target = dead.find(s => s.actor.fetchId() === attempt.targetId);
-                const skill = target && (attempt.source === 'skill'
-                    ? resurrectionSkill(provider.actor) : resurrectionScrollSkill());
-                if (skill) requestResurrection(provider, target.actor, skill, attempt, Generics, now);
-            }
-            return { handled: attempt.providerId === session.actor.fetchId(), waiting: true, targetId: attempt.targetId };
-        }
+    const providers = opportunities(leaderSession, members, dead, background, combat.active, raidPlan?.boss, now);
+    if (!providers.size) {
+        if (attempt) cancelAttempt(leaderSession);
+        return { handled: false, dead };
+    }
+    const revival = { providers, leaderId: leaderSession.actor.fetchId(), combat: combat.active };
+    const scroll = !background && resurrectionScrollSkill();
+    if (scroll) {
+        revival.scroll = {
+            id: scroll.fetchSelfId(), level: scroll.fetchLevel(), ability: 'resurrect', rule: scroll.fetchSemantic(),
+            range: scroll.fetchDistance(), power: scroll.fetchPower(), magic: false, mp: 0, hp: 0
+        };
     }
 
-    // The leader is the party's anchor.  Restore them first even if another
-    // companion happens to have a lower character id.
-    const availableProviders = partySessions(leaderSession)
-        .filter(isAlive)
-        .filter(s => !s.playerClanParty)
-        .filter(s => background || s !== leaderSession)
-        .filter(s => !invoke('GameServer/Bot/AI/ClanAllianceSupportAI').leaderFor(s))
-        // Background parties use learned resurrection. Do not inherit the
-        // player-companion fallback that manufactures a scroll cast.
-        .filter(s => !background || learnedResurrectionSkills(s.actor).length > 0);
-    const raidBoss = leaderSession.partyRaidEngagement && invoke('GameServer/Bot/AI/BotRaidSafety')
-        .raidBossByObjectId(leaderSession.partyRaidEngagement.bossId);
-    const eligibleProviders = availableProviders.filter(s => !raidBoss
-        || !invoke('GameServer/RaidBoss/RaidCurse').isAboveRaidThreshold(s.actor, raidBoss));
-    const targetSession = rescueTargets.filter(target => eligibleProviders.some(provider => withinReviveApproach(provider.actor, target.actor)
-        && !recentlyFailed(leaderSession, provider, target, now))).sort((a, b) => (
-        Number(b === leaderSession) - Number(a === leaderSession) ||
-        Number(a.actor.fetchId()) - Number(b.actor.fetchId())
-    ))[0];
-    if (!targetSession) return { handled: false, dead };
-    const providers = eligibleProviders
-        .filter((memberSession) => withinReviveApproach(memberSession.actor, targetSession.actor))
-        .filter(s => !recentlyFailed(leaderSession, s, targetSession, now))
-        .filter((memberSession) => !memberSession.actor.state?.fetchCasts?.())
-        .filter(s => invoke('GameServer/Effects/EffectRestrictions').canCast(s.actor))
-        .filter(s => !combat.active || safeCombatProvider(s, leaderSession,
-            resurrectionSkill(s.actor) || resurrectionScrollSkill()));
-    const skilled = providers
-        .map((providerSession) => ({ session: providerSession, skill: resurrectionSkill(providerSession.actor) }))
-        .filter((entry) => entry.skill)
-        .filter(entry => !combat.active || safeCombatProvider(entry.session, leaderSession, entry.skill))
-        .map(entry => ({ ...entry, ready: readyToCast(entry.session, targetSession, entry.skill) }))
-        .sort((a, b) => {
-            const Roles = invoke('GameServer/Bot/AI/BotRoles');
-            return Number(b.ready) - Number(a.ready)
-                || Number(Roles.inferRole(a.session.actor) === 'healer') - Number(Roles.inferRole(b.session.actor) === 'healer')
-                || distance(position(a.session.actor), position(targetSession.actor)) - distance(position(b.session.actor), position(targetSession.actor))
-                || Number(a.session.actor.fetchId()) - Number(b.session.actor.fetchId());
-        })[0] || null;
-    const provider = skilled?.session || providers.sort((a, b) => Number(a.actor.fetchId()) - Number(b.actor.fetchId()))[0] || null;
-    if (!provider || provider !== session) return { handled: false, dead };
-    if (background && !skilled) return { handled: false, dead };
+    const Live = require('../CombatAI/LiveCombat');
+    const turn = Live.plan(session, { owner: leaderSession, members, tank, now, raidPlan, revival, revivalPending: true });
+    const { command } = turn;
+    if (command?.need !== 'revive') {
+        if (attempt && command?.reason !== 'committed') cancelAttempt(leaderSession);
+        // Under pressure let the normal battle turn see all nearby threats.
+        // During recovery let a higher-priority heal or mana rest proceed.
+        if (combat.active || !command || command.action === 'wait' && command.reason !== 'committed')
+            return { handled: false, dead };
+        return { handled: Live.submit(session, Generics, turn), dead };
+    }
+    if (command.action === 'stand') return { handled: Live.submit(session, Generics, turn), dead };
 
-    const skill = skilled?.skill || resurrectionScrollSkill();
+    const target = turn.context.actors.get(command.targetId);
+    if (!target || !target.state.fetchDead()) return { handled: false, dead };
+    const skill = command.scroll ? scroll : session.actor.skillset.fetchSkill(command.skillId);
     if (!skill) return { handled: false, dead };
-
-    if (background || combat.active) {
-        invoke('GameServer/Bot/AI/BotPvpTactics').stop(session, session.actor);
-        if (session.actor.state.fetchSeated?.()) {
-            posture(session, session.actor, false);
-        }
-    }
-    const newAttempt = leaderSession.partyRevivalAttempt = {
-        providerId: session.actor.fetchId(),
-        targetId: targetSession.actor.fetchId(),
-        source: skilled ? 'skill' : 'scroll',
-        startedAt: now,
-        lastProgressAt: now,
-        position: position(session.actor)
+    const current = leaderSession.partyRevivalAttempt = attempt || {
+        providerId, targetId: command.targetId, startedAt: now, lastProgressAt: now, position: position(session.actor)
     };
-
-    requestResurrection(session, targetSession.actor, skill, newAttempt, Generics, now);
-
-    return {
-        handled: true,
-        target: targetSession.actor,
-        source: newAttempt.source
-    };
-}
-
-function requestResurrection(session, target, skill, attempt, Generics, now) {
-    attempt.lastRequestedAt = now;
-    attempt.skillId = skill.fetchSelfId();
-    if (attempt.source === 'skill') {
-        session.currentTargetId = target.fetchId();
-        session.actor.select?.({ id: target.fetchId() });
-        invoke('GameServer/Bot/AI/BotPartyChat').expectSkillResult(session, {
-            target,
-            skill,
-            kind: 'resurrection'
-        });
-        Generics.skillExec(session, session.actor, {
-            id: target.fetchId(),
-            selfId: skill.fetchSelfId(),
-            ctrl: false
-        });
-    } else {
-        castScroll(session, session.actor, target, skill);
+    current.source = command.scroll ? 'scroll' : 'skill';
+    current.skillId = command.skillId;
+    if (command.action === 'cast') {
+        invoke('GameServer/Bot/AI/BotPartyChat').expectSkillResult(session, { target, skill, kind: 'resurrection' });
+        if (command.scroll) turn.context.revivalScroll = scroll;
     }
+    if (!Live.submit(session, Generics, turn)) {
+        const patient = dead.find(s => s.actor === target);
+        if (patient && command.action === 'reposition') noteFailedApproach(leaderSession, session, patient, now);
+        cancelAttempt(leaderSession);
+        return { handled: false, dead };
+    }
+    return { handled: true, target, source: current.source };
 }
 
 function shouldTownRespawn(leaderSession, deadSession, now = Date.now()) {
@@ -483,10 +400,10 @@ function shouldTownRespawn(leaderSession, deadSession, now = Date.now()) {
     }
     // A remote courier cannot be rescued by this group. A fight elsewhere
     // must not pause its town recovery or send support across the map.
-    if (!partySessions(leaderSession).some(s => isAlive(s) && withinReviveApproach(s.actor, deadSession.actor))) return true;
     const background = !!leaderSession.hotBackgroundPartyId && !leaderSession.partyCompanion;
-    if (background && !partySessions(leaderSession).some(s => !s.playerClanParty && isAlive(s)
-        && withinReviveApproach(s.actor, deadSession.actor) && learnedResurrectionSkills(s.actor).length > 0)) return true;
+    const living = members.filter(s => isAlive(s) && withinReviveApproach(s.actor, deadSession.actor));
+    if (!living.some(s => !background && s === leaderSession ? playerCanResurrect(s)
+        : !s.playerClanParty && (!background || hasResurrection(s.actor)))) return true;
 
     // A resurrection provider cannot safely cast while the party is still
     // fighting. Pause the actual wait budget instead of letting wall-clock
@@ -504,16 +421,11 @@ function shouldTownRespawn(leaderSession, deadSession, now = Date.now()) {
         deadSession.partyReviveCombatPauseStartedAt = undefined;
     }
 
-    const living = members.filter(isAlive);
-    if (living.length === 0) return true;
-    if (!background && living.length === 1 && living[0] === leaderSession && !playerCanResurrect(leaderSession)) return true;
-
     // A cast accepted before the deadline must be allowed to land, including
     // the native stand-up animation. Failed attempts remain time-bounded.
     if (attempt?.targetId === deadSession.actor.fetchId()
         && now - Number(attempt.startedAt || 0) < ATTEMPT_WAIT_GRACE_MS
-        && living.some(s => s.actor.fetchId() === attempt.providerId
-            && withinReviveApproach(s.actor, deadSession.actor))) return false;
+        && living.some(s => s.actor.fetchId() === attempt.providerId)) return false;
 
     const waitedMs = now - Number(deadSession.playerClanParty?.fallenAt || deadSession.deathTimerStart || now) -
         Number(deadSession.partyReviveCombatPausedMs || 0);
@@ -529,8 +441,6 @@ module.exports = {
     deadMembers,
     partyCombatInProgress,
     combatResurrectionAllowed,
-    learnedResurrectionSkills,
-    resurrectionSkill,
     noteCastStarted,
     playerCanResurrect,
     tick,

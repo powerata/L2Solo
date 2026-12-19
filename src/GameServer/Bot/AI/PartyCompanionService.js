@@ -1,3 +1,4 @@
+const LiveCasts = require('../CombatAI/input/LiveCasts');
 const FailureLog = require('../../../FailureLog');
 const posture = invoke('GameServer/Actor/Generics/Posture');
 const refreshPartyMemberships = require('../../World/PartyMembershipPublication');
@@ -418,7 +419,7 @@ function groundPickupNeedsAttention(session, leaderSession, item) {
     const pull = leaderSession?.partyPullState || {};
     return !!session.pvpDefense
         || session.actor?.isDead?.() || session.actor?.state?.fetchCasts?.()
-        || session.pendingSupportApproach || Number(session.pendingSupportCast?.expiresAt || 0)>Date.now()
+        || LiveCasts.pending(session.actor, Date.now())
         || [leaderSession, ...membersForLeader(leaderSession)].some(member=>member?.actor?.isDead?.())
         || ['getting_buffed','shopping','merchant'].includes(session.plan)
         || ['approach','aggro','return'].includes(pull.phase) && Number(session.actor.fetchId())===Number(pull.pullerId || 0)
@@ -590,7 +591,7 @@ function startQueuedGroundPickup(pickerSession) {
         )
     ) return false;
     if (partyNeedsAttention || picker.state?.fetchCasts?.()
-        || Number(pickerSession.pendingSupportCast?.expiresAt || 0) > now) return false;
+        || LiveCasts.pending(picker, now)) return false;
     if (picker.state?.fetchPickinUp?.()) return false;
 
     if (!queuedItem ||
@@ -958,7 +959,6 @@ function cancelCompanionAction(companionSession) {
     actor.state?.setHits?.(false);
     actor.state?.setCasts?.(false);
     actor.automation?.abortAll?.(actor);
-    invoke('GameServer/Bot/AI/BotSupportPlanner').cancelSupportCast(companionSession, actor);
 }
 
 function detachState(companionSession, plan = 'hunting', preserveTakeover = false, preserveConstActivity = false) {

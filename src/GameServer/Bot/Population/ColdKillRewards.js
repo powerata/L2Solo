@@ -59,7 +59,7 @@ function roll({ spot, kills, killerLevel, rng, spoiler = null, dropOwners = 0 })
             ? Math.min(dropOwners - 1, Math.floor(rng() * dropOwners))
             : 0;
         const npcSelfId = kills[index].npcSelfId;
-        const spoiled = spoiler !== null && Formulas.calcSpoilSuccess({
+        const spoiled = kills[index].swept !== false && spoiler !== null && Formulas.calcSpoilSuccess({
             skillId: SPOIL_SKILL_ID,
             skillLevel: spoiler.skillLevel,
             attackerLevel: spoiler.level,

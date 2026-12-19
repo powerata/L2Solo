@@ -39,9 +39,9 @@ function nextPull(puller, candidates, slots) {
 function planHunt({ mode, camp, members, enemies, previousHunt: prev, lastPull, loot = [], tankId }) {
     if (mode !== 'party_pve' || !camp) return null;
     const living = members.filter(u => u.hp > 0);
-    const tanks = living.filter(u => u.kit.role === 'tank');
+    const tanks = living.filter(u => u.controlled !== false && u.kit.role === 'tank');
     const puller = tanks.find(u => u.id === tankId) ?? nearest(camp, tanks)
-        ?? nearest(camp, living.filter(u => u.kit.base === 3 && pole(u)));
+        ?? nearest(camp, living.filter(u => u.controlled !== false && u.kit.base === 3 && pole(u)));
     const healers = living.filter(u => u.kit.role === 'healer');
     const melee = living.filter(pole);
     const casters = living.filter(mage);
@@ -67,12 +67,13 @@ function planHunt({ mode, camp, members, enemies, previousHunt: prev, lastPull, 
 
     if (!active.length) {
         const lootable = loot.filter(item => item.collectible !== false);
-        const sweep = enemies.some(e => e.hp <= 0 && e.sweepable && !e.consumed) && living.some(u => u.kit.skills.sweep);
-        const tired = danger || living.some(u => ratio(u) < .7 ||
-            (u.kit.role === 'healer' || mage(u)) && u.mp < .5 * u.maxMp);
-        if (sweep || lootable.length || tired) {
+        const sweep = enemies.some(e => e.hp <= 0 && e.sweepable && !e.consumed &&
+            living.some(u => u.controlled !== false && u.kit.skills.sweep && (e.spoilerId == null || e.spoilerId === u.id)));
+        const restIds = living.filter(u => u.controlled !== false && (ratio(u) < .7 ||
+            (u.kit.role === 'healer' || mage(u)) && u.mp < .5 * u.maxMp)).map(u => u.id);
+        if (sweep || lootable.length || danger || restIds.length) {
             const item = nearest(camp, lootable);
-            return phase('recover', item && { item, collectorId: nearest(item, living).id });
+            return phase('recover', { restIds, item, collectorId: item && nearest(item, living).id });
         }
         // Never allow an oversized social pull by falling back to an
         // unrestricted target scan. After a wipe the group may pull one.
@@ -82,7 +83,7 @@ function planHunt({ mode, camp, members, enemies, previousHunt: prev, lastPull, 
                 : candidates.filter(e => e.packId === next.packId).map(e => e.id);
             return phase('single', { focusId: next.id, packIds });
         }
-        if (living.some(u => disabled(u) || u.sitting || u !== puller && gap(u, camp) > 350))
+        if (living.some(u => u.controlled !== false && (disabled(u) || u.sitting || u !== puller && gap(u, camp) > 350)))
             return phase('prepare');
     }
     if (loose || danger) return phase('hold', { focusId: loose?.id, emergency: true });

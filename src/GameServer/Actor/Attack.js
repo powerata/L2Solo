@@ -1,3 +1,4 @@
+const Swing = require('../Bot/CombatAI/execution/Swing');
 'use strict';
 
 const ItemTemplateIndex = require('../Item/ItemTemplateIndex');
@@ -103,7 +104,6 @@ class Attack {
         // Its completion callback can no longer release the movement blocker.
         actor.state.setHits(false);
         actor.storedSpell = undefined;
-        invoke('GameServer/Bot/AI/BotSupportPlanner').cancelSupportCast(session, actor);
 
         session?.dataSendToMeAndOthers?.(
             ServerResponse.magicSkillCanceld(actor.fetchId()),
@@ -114,6 +114,8 @@ class Attack {
     }
 
     meleeHit(session, creature, siegeContext = null) {
+        if (Swing.automated(session) && (!Swing.matches(session, creature)
+            || !require('../Bot/CombatAI/AllowedActions').allows(session.actor, 'basic_attack'))) return;
         if (!invoke('GameServer/Bot/AI/ClanCommandParty').canAttack(session, creature)) return;
         const commandScope = HotPartyCastTracker.scopeFor(session);
         if (session?.partyCompanion && commandScope && HotPartyCastTracker.protectedControl(commandScope, creature)) return;
@@ -157,6 +159,7 @@ class Attack {
                 () => this.meleeHit(session, creature, siegeContext), { collisionAware: true, action: 'attack' });
             return;
         }
+        if (Swing.automated(session)) Swing.cancel(session);
         if (rangedAttack && !invoke('GameServer/Actor/BowResources').consume(session, actor)) return;
 
         // Soulshots are only reloaded after the player enables their hotbar toggle.
@@ -308,6 +311,10 @@ class Attack {
                 return;
             }
 
+            if (Swing.automated(session)) {
+                invoke('GameServer/Bot/BotAI').wakeup(session, { urgent: true });
+                return;
+            }
             if (repeat) {
                 this.meleeHit(session, nextTarget, repeat.siegeContext);
                 return;
@@ -333,7 +340,6 @@ class Attack {
         if (this.blockedPvpDefense(session, actor, creature, skill)
             || this.checkParticipants(actor, creature, { allowDeadTarget: corpseTarget })) {
             invoke('GameServer/Bot/AI/BotActionFeedback').record(session, actor, creature, skill, 'rejected', 'invalid_target');
-            invoke('GameServer/Bot/AI/BotSupportPlanner').cancelPendingSupportCast(session, actor, creature, skill, 'invalid_target');
             invoke('GameServer/Bot/AI/BotPartyChat').cancelExpectedSkillResult(session, actor, creature, skill);
             return;
         }
@@ -343,7 +349,6 @@ class Attack {
         if (actor.canUseSkill?.(skill) === false) {
             invoke('GameServer/Bot/AI/BotActionFeedback').record(session, actor, creature, skill, 'rejected', 'reuse');
             session.dataSendToMe?.(ServerResponse.actionFailed());
-            invoke('GameServer/Bot/AI/BotSupportPlanner').cancelPendingSupportCast(session, actor, creature, skill, 'reuse');
             invoke('GameServer/Bot/AI/BotPartyChat').cancelExpectedSkillResult(session, actor, creature, skill);
             return;
         }
@@ -352,7 +357,6 @@ class Attack {
         if (actor.fetchMp() < mpCost) {
             invoke('GameServer/Bot/AI/BotActionFeedback').record(session, actor, creature, skill, 'rejected', 'depleted_mp');
             ConsoleText.transmit(session, ConsoleText.caption.depletedMp);
-            invoke('GameServer/Bot/AI/BotSupportPlanner').cancelPendingSupportCast(session, actor, creature, skill, 'depleted_mp');
             invoke('GameServer/Bot/AI/BotPartyChat').cancelExpectedSkillResult(session, actor, creature, skill);
             return;
         }
@@ -362,7 +366,6 @@ class Attack {
         if (conditionFailure) {
             invoke('GameServer/Bot/AI/BotActionFeedback').record(session, actor, creature, skill, 'rejected', conditionFailure.code || conditionFailure.reason || 'condition');
             this.rejectSkillUseCondition(session, actor, conditionFailure);
-            invoke('GameServer/Bot/AI/BotSupportPlanner').cancelPendingSupportCast(session, actor, creature, skill, conditionFailure.code || conditionFailure.reason || 'condition');
             invoke('GameServer/Bot/AI/BotPartyChat').cancelExpectedSkillResult(session, actor, creature, skill);
             return;
         }
@@ -404,7 +407,6 @@ class Attack {
         // Only create its reservation at this point, after every rejection
         // gate above has passed and the cast is about to begin. The calculated
         // hit time is available here, so the reservation covers the full cast.
-        invoke('GameServer/Bot/AI/BotSupportPlanner').beginSupportCast(session, actor, creature, skill);
         actor.markSkillReuse?.(skill);
         if (skill.fetchTargetKind?.() === 'enemy') invoke('GameServer/Bot/AI/BotMobCompetition').record(actor, creature);
         session.dataSendToMeAndOthers(ServerResponse.skillStarted(actor, creature.fetchId(), skill), actor);
@@ -431,7 +433,6 @@ class Attack {
             || this.checkParticipants(actor, creature, { allowDeadTarget: corpseTarget })) {
             this.clearTimers();
             HotPartyCastTracker.clear(actor);
-            invoke('GameServer/Bot/AI/BotSupportPlanner').cancelSupportCast(session, actor);
             invoke('GameServer/Bot/AI/BotPartyChat').cancelExpectedSkillResult(session, actor, creature, skill);
             return;
         }
@@ -455,7 +456,6 @@ class Attack {
         // target before the authoritative cast work begins.
         HotPartyCastTracker.clear(actor);
         if (this.blockedPvpDefense(session, actor, creature, skill) || this.checkParticipants(actor, creature, { allowDeadTarget: corpseTarget })) {
-            invoke('GameServer/Bot/AI/BotSupportPlanner').cancelSupportCast(session, actor);
             invoke('GameServer/Bot/AI/BotPartyChat').cancelExpectedSkillResult(session, actor, creature, skill);
             return;
         }
@@ -472,7 +472,6 @@ class Attack {
 
         if (executionTargets.length === 0 && !emptyEnemyAuraCast && !corpseAreaCast) {
             actor.state.setCasts(false);
-            invoke('GameServer/Bot/AI/BotSupportPlanner').cancelSupportCast(session, actor);
             invoke('GameServer/Bot/AI/BotPartyChat').cancelExpectedSkillResult(session, actor, creature, skill);
             return;
         }
@@ -480,7 +479,6 @@ class Attack {
         if (!this.consumeSkillItems(session, actor, skill)) {
             actor.state.setCasts(false);
             this.rejectSkillUseCondition(session, actor, 'Not enough required items.');
-            invoke('GameServer/Bot/AI/BotSupportPlanner').cancelSupportCast(session, actor);
             invoke('GameServer/Bot/AI/BotPartyChat').cancelExpectedSkillResult(session, actor, creature, skill);
             return;
         }
@@ -504,7 +502,6 @@ class Attack {
         if (!this.consumeSkillCharges(session, actor, skill)) {
             actor.state.setCasts(false);
             this.rejectSkillUseCondition(session, actor, 'Not enough charges.');
-            invoke('GameServer/Bot/AI/BotSupportPlanner').cancelSupportCast(session, actor);
             invoke('GameServer/Bot/AI/BotPartyChat').cancelExpectedSkillResult(session, actor, creature, skill);
             return;
         }
@@ -592,7 +589,6 @@ class Attack {
     abandonCursedRemoteCast(session, actor, creature, skill, magicSkill) {
         this.clearLoadedShot(actor, magicSkill);
         actor.state.setCasts(false);
-        invoke('GameServer/Bot/AI/BotSupportPlanner').finishSupportCast(session, actor, skill);
         invoke('GameServer/Bot/AI/BotPartyChat').cancelExpectedSkillResult(session, actor, creature, skill);
 
         actor.automation.replenishVitals(actor);
@@ -674,7 +670,6 @@ class Attack {
         delete actor.activeSkillChargeCount;
         this.clearLoadedShot(actor, magicSkill);
         actor.state.setCasts(false);
-        invoke('GameServer/Bot/AI/BotSupportPlanner').finishSupportCast(session, actor, skill);
 
         actor.automation.replenishVitals(actor);
         this.finishSkillAction(session, actor, skill, target, siegeContext);
@@ -699,6 +694,10 @@ class Attack {
         // A first skill can start the weapon loop; it need not interrupt an
         // existing auto-attack. Keep explicit commands and target changes in
         // control, and leave NPC/summon attack loops to their native AI.
+        if (Swing.automated(session)) {
+            invoke('GameServer/Bot/BotAI').wakeup(session, { urgent: true });
+            return;
+        }
         if (!skill.fetchSemantic?.()?.nextActionAttack || actor.fetchKind || !target || target === actor
             || Number(actor.fetchDestId?.()) !== Number(target.fetchId?.())
             || actor.isDead?.() || target.isDead?.() || target.state?.fetchDead?.()
@@ -953,7 +952,6 @@ class Attack {
         ConsoleText.transmit(session, ConsoleText.caption.incorrectTarget);
         session.dataSendToMe(ServerResponse.actionFailed());
         invoke('GameServer/Bot/AI/BotActionFeedback').record(session, actor, target, skill, 'rejected', 'invalid_target');
-        invoke('GameServer/Bot/AI/BotSupportPlanner').cancelPendingSupportCast(session, actor, target, skill, 'invalid_target');
         invoke('GameServer/Bot/AI/BotPartyChat').cancelExpectedSkillResult(session, actor, target, skill);
         return false;
     }

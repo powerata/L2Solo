@@ -51,7 +51,7 @@ function groundLook(session, spot) {
         // A summon or a wait that left it as it was (no pet came; silenced, a zone
         // or a condition holds the cast) ends the stay's readying: the ground is
         // raised. Each look comes after a fresh streak of empty scans.
-        const again = (look === 'summon' || look === 'wait') && String(tried?.spotId) === String(spot.id) && tried.look === look;
+        const again = look === 'wait' && String(tried?.spotId) === String(spot.id) && tried.look === look;
         if (look && !again) {
             session.groundReadying = look === 'rest' ? null : { spotId: spot.id, look, at: Date.now() };
             session.groundLookedAt = null;
@@ -72,12 +72,11 @@ function readyLook(actor) {
     // A pet its owner heals: the heal between fights ran before the scan, so one
     // still wanted waits on its reuse.
     if (pet) return !RestPolicy.petRested(pet) ? 'rest' : Tactics.petHealWaits(actor) ? 'wait' : '';
-    const skills = Tactics.summonSkills(actor);
-    if (!skills.length) return '';
-    if (Tactics.summonSkill(actor)) return 'summon';
-    const mp = Number(actor.fetchMp?.() || 0);
-    // A rest that gets up before its MP is back (RestPolicy.restWaitsForMana) would not refill it: it waits standing.
-    return skills.every(skill => Number(skill.fetchConsumedMp?.() || 0) > mp) && RestPolicy.restWaitsForMana(actor) ? 'rest' : 'wait';
+    const summons = require('../CombatAI/input/LiveSnapshot').kitFor(actor).skills.summon;
+    if (!summons?.some(skill => skill.rule.target === 'self')) return '';
+    // The combat turn already tried the summon. The route can wait for
+    // reuse or mana, but cannot select or dispatch an ability of its own.
+    return summons.every(skill => skill.mp > actor.fetchMp()) && RestPolicy.restWaitsForMana(actor) ? 'rest' : 'wait';
 }
 
 function physicalLocation(status, session) {
@@ -199,7 +198,6 @@ const BotDecisionService = {
                 const look = session.deferredOccupation === occupationKey(leaf) && session.huntingTargetScan
                     ? groundLook(session, standing) : '';
                 if (look === 'rest') return { action: 'rest', reason: 'ground_needs_rest' };
-                if (look === 'summon') return { action: 'summon', reason: 'ground_needs_pet' };
                 if (look !== 'raised' || holds()) return { action: 'continue_occupation', reason: 'selected_occupation', activity: leaf.activity };
             }
             const plannedOn = spotId => DecisionSections.occupationPlanned({ activity: 'hunting', spotId, stats }, leaf);
@@ -227,7 +225,6 @@ const BotDecisionService = {
             if (hunt && (arrived || (spot ? String(physical?.id ?? '') === String(spot.id) : !displaced && plannedOn(physical?.id ?? null)))) {
                 const look = groundLook(session, arrived || physical);
                 if (look === 'rest') return { action: 'rest', reason: 'ground_needs_rest' };
-                if (look === 'summon') return { action: 'summon', reason: 'ground_needs_pet' };
                 return { action: 'search_locally', reason: look === 'raised' ? 'ground_unhuntable' : 'selected_hunting_ground' };
             }
             if (displaced) {
@@ -247,7 +244,6 @@ const BotDecisionService = {
                 }
                 const look = groundLook(session, physical);
                 if (look === 'rest') return { action: 'rest', reason: 'ground_needs_rest' };
-                if (look === 'summon') return { action: 'summon', reason: 'ground_needs_pet' };
                 return { action: 'search_locally', reason: off.here ? 'selected_hunting_ground' : 'no_hunting_route' };
             }
             if (completedVisit && !spot) {

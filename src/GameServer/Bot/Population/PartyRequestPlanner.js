@@ -3,6 +3,7 @@ const Material = require('./CraftMaterialParty');
 const Diagnostics = require('../Economy/EconomyDiagnostics');
 const Roles = invoke('GameServer/Bot/AI/BotRoles');
 const Trace = require('../DecisionTrace');
+const { isGroupOnly } = require('../CombatAI/profiles/ProfessionRules');
 
 // No solo ground -> a party: a healer or buffer (BotRoles)
 // with no gear plan source to hunt (an active plan's next spot is its solo hunt) whose
@@ -19,6 +20,8 @@ const Trace = require('../DecisionTrace');
 // held yet: not known.
 const NO_SOLO_GROUND = 'no_solo_ground';
 function supportWithoutGround(state, spots, earning = state?.stats?.earning, plan = state?.stats?.equipmentPlan) {
+    // A held earning spot or a shopping plan can predate a class transfer.
+    if (isGroupOnly(state?.stats?.classId ?? state?.classId)) return true;
     if (!earning || !(Roles.isHealer(state) || Roles.canBuff(state))) return false;
     if (plan?.status === 'active' && plan.next?.spotId) return false;
     const spot = earning.spotId ? invoke('GameServer/Bot/AI/SpotIndex').spotById(spots, earning.spotId) : null;
@@ -229,7 +232,9 @@ function partyRequestForPlan(state, plan, timestamp = Date.now(), options = {}) 
     if (supplyPause) return supplyPause;
     // A bot that cannot ask now (travel, a recovery, a party) keeps a closed request as
     // it is, its attempts with it: the next build that can asks again.
-    if (plan?.levelingRecovery || !partyRequestEligible(state)) return previous?.status === 'closed' ? previous : null;
+    if (!partyRequestEligible(state) || (plan?.levelingRecovery && !isGroupOnly(state.stats?.classId ?? state.classId))) {
+        return previous?.status === 'closed' ? previous : null;
+    }
     const sharedTarget = previous?.reason === 'shared_target' && ['open', 'closed'].includes(previous.status)
         && plan?.status === 'active' && previous.spotId === plan.next?.spotId
         && Number(previous.npcId) === Number(plan.next?.npcId || plan.targetNpcId)

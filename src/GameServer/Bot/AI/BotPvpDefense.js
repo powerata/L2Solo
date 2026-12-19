@@ -1,11 +1,9 @@
+const LiveCombat = require('../CombatAI/LiveCombat');
 const { speech: botText } = require('./BotSpeechLanguage');
 const Threats = invoke('GameServer/Bot/AI/BotPvpThreats');
-const posture = invoke('GameServer/Actor/Generics/Posture');
 const Risk = invoke('GameServer/Bot/AI/BotPvpRisk');
 const Tactics = invoke('GameServer/Bot/AI/BotPvpTactics');
-const Potions = invoke('GameServer/Bot/AI/HealingPotionStock');
 const Restrictions = invoke('GameServer/Effects/EffectRestrictions');
-const Retreat = invoke('GameServer/Bot/AI/BotRetreatPlanner');
 const Voice = invoke('GameServer/Bot/AI/BotChatVoice');
 const Config = require('../Population/PopulationConfig');
 const Aggression = require('../../Social/PvpAggression');
@@ -55,6 +53,7 @@ function clear(session, { dead = false, now = Date.now() } = {}) {
     delete session.pvpControlClaims;
     delete session.pvpControlRetry;
     delete session.pvpFocus;
+    delete session.lastPvpEscapeAt;
     if (dead) delete session.pvpAggressors;
 }
 
@@ -77,9 +76,7 @@ function tick(session, bot, Generics, BotAI, { now = Date.now(), rng = Math.rand
         Threats.canDefendWhileChaotic(session, entry.actor, now) || Revenge.allows(session, entry.actor, now));
     if (!threats.length) { clear(session, { now }); return false; }
     context.threats = threats;
-    const focus = Threats.focus(session, context, now);
-    context.focus = focus;
-    const target = focus || threats[0].actor;
+    const target = threats[0].actor;
     const healing = Tactics.healing(session, now);
     let encounter = session.pvpDefense;
     if (!encounter) {
@@ -96,8 +93,6 @@ function tick(session, bot, Generics, BotAI, { now = Date.now(), rng = Math.rand
             partySize: context.members.length, origin: { x: bot.fetchLocX(), y: bot.fetchLocY() } };
         if (!healing) {
             Tactics.stop(session, bot);
-            invoke('GameServer/Bot/AI/BotSupportPlanner').cancelSupportCast(session, bot);
-            session.pendingSupportCast = undefined;
         }
         if (encounter.action === 'flee') Tactics.followSummon(session, bot);
         if (session.spotRelocation) invoke('GameServer/Bot/AI/BotSpotTravel').cancel(session, bot, 'pvp_defense');
@@ -134,84 +129,34 @@ function tick(session, bot, Generics, BotAI, { now = Date.now(), rng = Math.rand
     }
     session.lastPvpDecision = { action: encounter.action, score: encounter.score, chance: encounter.chance, reasons: encounter.reasons,
         verdict: encounter.verdict, requiredRatio: encounter.requiredRatio, enemyIds: encounter.enemyIds,
-        threatId: target.fetchId(), threatName: target.fetchName?.(),
+        threatId: target.fetchId(), threatName: target.fetchName?.(), focusId: null,
         targets: threats.map(entry => entry.actor.fetchId()),
         allies: context.members.filter(member => member !== session).map(member => member.actor.fetchId()),
         criticalChecked: encounter.criticalChecked, at: now };
     if (!Restrictions.canUseBasicAction(bot)) return true;
-    if (bot.state?.fetchSeated?.()) {
-        posture(session, bot, false);
-    }
-    // This is checked during native attacks and movement as well, not only
-    // between swings. PvP lifts the farming encounter count, never reuse or
-    // inventory requirements.
-    if (Potions.tryUseInCombat(session, bot, target, { pvp: true })) return true;
-    // A changed hostile assist must never cancel an accepted friendly cast.
     if (healing) return true;
-    if (encounter.action === 'flee') {
-        session.currentTargetId = undefined;
-        const nearest = [...threats].sort((a, b) => Threats.distance(bot, a.actor) - Threats.distance(bot, b.actor))[0].actor;
-        if (Threats.distance(bot, nearest) >= ESCAPE_DISTANCE) { clear(session); return true; }
-        if (!Restrictions.canMove(bot)) {
-            if (!bot.state?.fetchCasts?.()) Tactics.control(session, bot, context, nearest, Generics, now, true);
-            return true;
-        }
-        if (bot.state?.fetchCasts?.()) return true;
-        if (Tactics.control(session, bot, context, nearest, Generics, now, true)) return true;
-        const moving = session.moveTimer || bot.state?.fetchTowards?.();
-        if ((!moving || now - Number(encounter.lastRetreatAt || 0) >= 4000) && now - Number(encounter.lastRetreatAt || 0) >= 1000) {
-            Tactics.stop(session, bot);
-            encounter.lastRetreatAt = now;
-            Retreat.retreat(session, bot, nearest, { distance: 900, threats: threats.map(entry => entry.actor) });
-        }
+    const fleeing = encounter.action === 'flee';
+    if (fleeing && threats.every(t => Threats.distance(bot, t.actor) >= ESCAPE_DISTANCE)) {
+        clear(session);
         return true;
     }
-    if (bot.state?.fetchCasts?.() && bot.attack?.activeCast) return true;
-    if (!focus || Position.outsidePursuit(session, bot, context, focus)) {
-        // Let coordinated Sleep/Fear hold while the party recovers.
+    const enemies = threats.map(t => t.actor).filter(actor => fleeing ||
+        !Position.outsidePursuit(session, bot, context, actor) && Threats.visible(bot, actor) &&
+        !Threats.protectedTarget(session, actor, now, context.controlMembers));
+    if (!enemies.length) {
         if (session.currentTargetId || bot.state?.fetchHits?.()) {
             Tactics.stop(session, bot);
             session.currentTargetId = undefined;
             bot.unselect?.();
             Tactics.followSummon(session, bot);
         }
-        if (!Tactics.support(session, bot, context, Generics, now)) Position.regroup(session, bot, context, now);
-        return true;
     }
-    if (session.currentTargetId !== target.fetchId()) {
-        Tactics.stop(session, bot);
-        session.currentTargetId = target.fetchId();
-        bot.select({ id: target.fetchId() });
-    }
-    if (Tactics.support(session, bot, context, Generics, now)) return true;
-    if (Tactics.control(session, bot, context, target, Generics, now)) return true;
-    if (Position.reposition(session, bot, context, now)) return true;
-    if (context.members.length > 1 && Policy.supportOnly(bot)) {
-        // A solo fallback swing can still be repeating when an ally returns.
-        if (bot.state?.fetchHits?.()) Tactics.stop(session, bot);
-        Revenge.assignOpener(session, target, context.members, now);
-        if (!Position.regroup(session, bot, context, now)) {
-            session.lastCombatDecision = { action: 'hold_support_line', reason: 'party_support', at: now };
-        }
-        return true;
-    }
-    // Native auto-attacks repeat without yielding an idle AI tick. Revisit
-    // skills that came off reuse instead of being stuck on basic attacks for
-    // the rest of a long duel.
-    if (bot.state?.fetchHits?.() && !bot.state?.fetchCasts?.() && Restrictions.canCast(bot) &&
-        now - Number(encounter.lastSkillReviewAt || 0) >= 2000) {
-        encounter.lastSkillReviewAt = now;
-        const role = invoke('GameServer/Bot/AI/BotRoles').combatRoleFor(bot);
-        if (Policy.select(bot, target, role, {
-            session, party: context.members.length > 1, pvp: true, avoidAreaDamage: true, tacticalControl: true
-        })) {
-            Tactics.stop(session, bot);
-        }
-    }
-    if (bot.state?.fetchTowards?.() || bot.state?.fetchHits?.() || bot.state?.fetchCasts?.()) return true;
-    BotAI.executePvPCombat(session, bot, target, Generics, {
-        party: context.members.length > 1, avoidAreaDamage: true, activeMobs: threats.length, tacticalControl: true
-    });
+    const turn = LiveCombat.plan(session, { pvp: true, owner: context.owner, members: context.members,
+        enemies, now, fleeing, avoidAreaDamage: true });
+    const focus = enemies.find(actor => actor.fetchId() === turn.command?.targetId);
+    session.lastPvpDecision.focusId = focus?.fetchId() ?? null;
+    if (context.members.length > 1 && Policy.supportOnly(bot)) Revenge.assignOpener(session, target, context.members, now);
+    LiveCombat.submit(session, Generics, turn);
     return true;
 }
 

@@ -1,6 +1,6 @@
 const Buffs = require('../Bot/AI/BotBuffs');
 const Loadout = require('../Bot/AI/PartyBuffLoadout');
-const Support = require('../Bot/AI/BotSupportPlanner');
+const Support = require('../Bot/AI/SupportSkills');
 const Intent = require('../Bot/AI/BotSkillIntent');
 const { hasRequiredSkillItems } = require('../Skills/SkillItemRequirements');
 const Effects = require('../Effects/EffectStore');

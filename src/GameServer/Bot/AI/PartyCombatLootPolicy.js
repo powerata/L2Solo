@@ -1,3 +1,4 @@
+const LiveCasts = require('../CombatAI/input/LiveCasts');
 const Roles = invoke('GameServer/Bot/AI/BotRoles');
 const Awareness = invoke('GameServer/Bot/AI/PartyAwareness');
 const Effects = invoke('GameServer/Effects/EffectStore');
@@ -49,7 +50,7 @@ function allowed(session, leaderSession, item, members) {
     // FollowingState grants this only after its healing/control/buff choices.
     if (!invoke('GameServer/Bot/AI/PartyCompanionService').collectingGroundLoot(session) && Date.now()-Number(session.partyCombatLootReadyAt || 0)>1500) return false;
     if (actor.state?.fetchHits?.() || actor.state?.fetchCasts?.()
-        || session.pendingSupportApproach || Number(session.pendingSupportCast?.expiresAt || 0)>Date.now()
+        || LiveCasts.pending(actor, Date.now())
         || Effects.impairments(actor).disabled || Effects.impairments(actor).rooted || hp(actor)<0.7) return false;
     if (members.some(member=>member?.actor?.isDead?.()
         || hp(member.actor)<(Roles.inferRole(actor)==='healer'?0.7:0.45))) return false;

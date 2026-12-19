@@ -41,9 +41,10 @@ function permissions(classId, base, skills, mode) {
     for (const name of ['cleanse', 'restore_cp', 'recharge_pet', 'defense', 'taunt'])
         if (skills[name]) allowed.add(name);
     if (!mode.pvp && mode.party) allowed.add('pickup');
+    if (!mode.pvp) allowed.add('soul_crystal');
     if (allowed.has('summon')) allowed.add('pet_attack');
     if (!mode.pvp && (base === 2 || base === 48)) {
-        const keep = ['basic_attack', 'wait', 'reposition', 'retreat', 'stand', 'sit', 'potion', 'pickup'];
+        const keep = ['basic_attack', 'wait', 'reposition', 'retreat', 'stand', 'sit', 'potion', 'pickup', 'soul_crystal'];
         if (base === 2) keep.push('buff');
         return new Set(keep.filter(action => allowed.has(action)));
     }
@@ -63,7 +64,7 @@ function prepare(classId, records = []) {
     const byId = new Map();
     for (const row of records) {
         const id = row.selfId;
-        if (row.passive || !(row.level > 0) || Classes.learnedAt(classId, id) == null) continue;
+        if (row.passive || row.isCubic || !(row.level > 0) || Classes.learnedAt(classId, id) == null) continue;
         if (byId.get(id)?.level >= row.level) continue;
         const rule = row.semantic ?? R.resolve(row);
         if (musician && !rule.isDance && id !== 110) continue;
@@ -72,7 +73,7 @@ function prepare(classId, records = []) {
         const group = ['party', 'ally'].includes(rule.target) || rule.sourceTarget === 'clan';
         byId.set(id, {
             id, level: row.level, ability, rule, group, magic: rule.isMagic ?? !!row.spell,
-            range: Math.max(0, rule.sourceTarget === 'aura' || group ? rule.radius : rule.castRange ?? row.distance ?? 0),
+            range: Math.max(0, rule.sourceTarget === 'aura' || group ? rule.radius ?? 0 : rule.castRange ?? row.distance ?? 0),
             power: rule.power ?? row.power ?? 0, mp: rule.mpConsume ?? row.mp ?? 0,
             hp: rule.hpConsume ?? row.hp ?? 0, castMs: rule.hitTime ?? row.hitTime ?? 0,
             itemId: rule.itemConsumeId ?? row.itemId, count: rule.itemConsumeCount ?? row.itemCount ?? 0
@@ -94,23 +95,33 @@ function known(unit, ability) {
 const EMPTY = Object.freeze([]);
 
 function stocked(unit, skill, casts = 1, extra = 0) {
+    if (unit.freeSummon && skill.ability === 'summon') return true;
     return !skill.itemId || !skill.count || (unit.stock?.[skill.itemId] ?? 0) >= skill.count * casts + extra;
 }
 
 function manaCost(unit, skill) {
-    if (!skill.rule.isDance) return skill.mp;
+    if (!skill.rule.isDance) {
+        const factor = skill.magic ? unit.magicalMpConsumeMul : unit.physicalMpConsumeMul;
+        return Math.floor(skill.mp * (factor ?? 1) + 1e-9);
+    }
     const active = unit.danceCount ?? unit.effects?.filter(e => e.isDance || /^(dance|song)_/.test(e.key)).length ?? 0;
     return Math.floor((skill.mp + active * (skill.rule.nextDanceCost ?? 0)) * (unit.danceMpConsumeMul ?? 1));
 }
 
-function available(unit, skill, reserve = 0) {
+// Preparation may wait for MP, but must not depend on a skill that
+// cannot be cast this turn for other reasons (e.g. War Cry on reuse).
+function usable(unit, skill) {
     if (!skill || unit.disabled || unit.reuse?.[skill.id] > 0 || unit.blockedSkills?.includes(skill.id)) return false;
     if (skill.magic ? unit.silenced : unit.physicalMute) return false;
     const mask = skill.rule.requires?.weaponsAllowed;
     if (mask && !(mask & unit.weaponMask)) return false;
     const limit = skill.rule.condition?.actorHpPercentAtMost;
     if (limit != null && unit.hp * 100 > unit.maxHp * limit) return false;
-    return unit.hp > skill.hp && unit.mp >= manaCost(unit, skill) + reserve && stocked(unit, skill);
+    return unit.hp > skill.hp && stocked(unit, skill);
 }
 
-module.exports = { prepare, known, stocked, available, manaCost };
+function available(unit, skill, reserve = 0) {
+    return usable(unit, skill) && unit.mp >= manaCost(unit, skill) + reserve;
+}
+
+module.exports = { prepare, known, stocked, usable, available, manaCost };

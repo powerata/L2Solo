@@ -37,7 +37,7 @@ function onDuty(session, timestamp = Date.now()) {
     }
     if (!session.buffServiceShiftUntil) {
         if (timestamp < Number(session.buffServiceNextShiftAt || 0)) return false;
-        const skills = invoke('GameServer/Bot/AI/BotSupportPlanner').supportSkills(actor).filter(Policy.eligibleSkill);
+        const skills = invoke('GameServer/Bot/AI/SupportSkills').supportSkills(actor).filter(Policy.eligibleSkill);
         if (skills.length < 2) return false;
         session.buffServiceShiftUntil = timestamp + SHIFT_MS;
         actor.automation?.abortAll?.(actor);
@@ -51,7 +51,7 @@ function maybeAnnounce(session, timestamp = Date.now()) {
     const town = Town.getTown({ locX: actor.fetchLocX(), locY: actor.fetchLocY(), locZ: actor.fetchLocZ() });
     const id = Number(actor.fetchId());
     if (timestamp - (lastAt.get(id) || 0) < REPEAT_MS) return false;
-    const skills = invoke('GameServer/Bot/AI/BotSupportPlanner').supportSkills(actor).filter(Policy.eligibleSkill);
+    const skills = invoke('GameServer/Bot/AI/SupportSkills').supportSkills(actor).filter(Policy.eligibleSkill);
     const price = Policy.priceFor({ provider: actor, recipient: { fetchClanId: () => 0 }, skills, town: true });
     const className = Roles.className(actor) || 'buffer';
     const text = botText("Lv{0} {1} buffs in {2}: around {3} Adena. Target me and type .buff; I open the trade.", actor.fetchLevel(), className, town.name, price);

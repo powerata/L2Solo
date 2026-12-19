@@ -3,9 +3,10 @@
 const R = require('../../../Skills/C4SkillRules');
 const { available, known } = require('./Kit');
 const { condition, distance, isSupport, isTank, ratio } = require('./Scene');
-const Heal = require('../tactics/PartyHealPolicy');
+const Heal = require('./Healing');
+const revival = require('./Revival');
 
-const { benefit, canProvide, covered, family, recipients } = require('./Buffs');
+const { benefit, buffRoster, canProvide, covered, family, recipients } = require('./Buffs');
 
 function healNeed(scene, patient) {
     const tank = scene.raid && isTank(scene, patient);
@@ -13,7 +14,7 @@ function healNeed(scene, patient) {
     if (tank && hp <= Heal.RAID_TANK_RESCUE_AT) return 'rescueTank';
     if (Heal.emergency(patient.maxHp - patient.hp, patient.maxHp)) return 'rescue';
     if (tank && hp < Heal.RAID_TANK_HEAL_BELOW) return 'healTank';
-    if (hp < Heal.HEAL_BELOW) return 'heal';
+    if (hp < (patient.id === scene.protectId ? .85 : Heal.HEAL_BELOW)) return 'heal';
 }
 
 function healing(turn, skill, targets, held) {
@@ -97,18 +98,13 @@ function buff(turn, skill, targets) {
 const careSkills = ['heal', 'heal_pet', 'cleanse', 'restore_cp', 'recharge', 'recharge_pet', 'buff'];
 
 function care(turn) {
-    const { self, state, members, raid, secure, pvp } = turn.scene;
+    const { self, state, members, pvp, preparation } = turn.scene;
     const { skills } = self.kit;
-    if (!skills.resurrect && !careSkills.some(kind => skills[kind])) return;
+    if (skills.resurrect || turn.scene.revival?.scroll) revival(turn);
+    if (!careSkills.some(kind => skills[kind])) return;
     const living = [], held = new Set(), states = new Map();
     for (const unit of members.values()) {
-        if (unit.hp <= 0) {
-            if (unit.resurrecting || unit === self || state.threats.length || raid && !secure && !isTank(turn.scene, unit)) continue;
-            for (const skill of known(self, 'resurrect')) {
-                turn.cast('revive', skill, unit, 'fallen_ally', isTank(turn.scene, unit) ? 3 : isSupport(unit) ? 2 : 1);
-            }
-            continue;
-        }
+        if (unit.hp <= 0) continue;
         if (skills.heal || skills.recharge) {
             const status = unit === self ? state : condition(turn.scene, unit);
             if (status.hold) held.add(unit.id);
@@ -116,18 +112,19 @@ function care(turn) {
         }
         living.push(unit);
     }
+    const buffTargets = skills.buff && !preparation ? buffRoster(living) : living;
     for (const kind of careSkills) {
         if (!turn.scene.allowed.has(kind) || kind === 'buff' && turn.scene.preparation) continue;
         for (const skill of known(self, kind)) {
             if (!available(self, skill)) continue;
             if (kind === 'heal' && self.kit.role === 'mage' && turn.scene.focus) continue;
-            const targets = recipients(turn.scene, skill, living);
+            const targets = recipients(turn.scene, skill, kind === 'buff' ? buffTargets : living);
             if (kind === 'heal' || kind === 'heal_pet') healing(turn, skill, targets, held);
             if (kind === 'recharge' && !turn.scene.preparation || kind === 'recharge_pet')
                 recharge(turn, skill, targets, states);
             if (kind === 'buff') buff(turn, skill, targets);
             if (kind === 'cleanse') for (const unit of targets) {
-                const effect = unit.effects?.find(e => skill.rule.cleanse.some(c => c.category === (e.category ?? e.key)
+                const effect = unit.effects?.find(e => skill.rule.cleanse?.some(c => c.category === (e.category ?? e.key)
                     && (c.maxLevel == null || c.maxLevel >= (e.level ?? 1))));
                 if (effect) turn.cast('cleanse', skill, unit, 'remove_impairment', isSupport(unit) ? 2 : 1);
             }

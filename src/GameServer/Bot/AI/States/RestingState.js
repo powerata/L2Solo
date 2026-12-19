@@ -10,16 +10,12 @@ const PartyAwareness = invoke('GameServer/Bot/AI/PartyAwareness');
 const PartyCompanionService = invoke('GameServer/Bot/AI/PartyCompanionService');
 const PartyPulling = invoke('GameServer/Bot/AI/PartyPulling');
 const EffectStore    = invoke('GameServer/Effects/EffectStore');
-const BotRetreatPlanner = invoke('GameServer/Bot/AI/BotRetreatPlanner');
 const BotRaidSafety = invoke('GameServer/Bot/AI/BotRaidSafety');
-const DangerMoment = invoke('GameServer/Bot/AI/DangerMoment');
-const EscapePolicy = invoke('GameServer/Bot/AI/BotEscapePolicy');
 const SummonerTactics = invoke('GameServer/Bot/AI/SummonerTactics');
 const BotPersona = invoke('GameServer/Bot/AI/BotPersona');
 
 const REST_FOLLOW_WAKE_DISTANCE = 600;
 const { EMERGENCY_RETREAT_DISTANCE } = invoke('GameServer/Bot/AI/DangerRule');
-const MANA_REGEN_CAST_RETRY_MS = 8000;
 const PARTY_REST_FORMATION_TOLERANCE = 45;
 
 function point(actor) {
@@ -77,50 +73,7 @@ function rested(session, bot) {
             whole: !party && session.restWhole === true, pet: SummonerTactics.petRestView(bot) });
 }
 
-function maybeCastManaRegeneration(session, bot, Generics) {
-    const mpRatio = bot.fetchMp() / Math.max(1, bot.fetchMaxMp());
-    if (mpRatio >= 0.8 || Date.now() < Number(session.nextManaRegenAt || 0)) return false;
-
-    const skill = (bot.skillset?.fetchSkills?.() || [])
-        .find((entry) => !entry.fetchPassive?.()
-            && entry.fetchSemantic?.()?.effect === 'mana_regeneration'
-            && entry.fetchTargetKind?.() === 'self');
-    if (!skill || EffectStore.remainingMs(bot, 'mana_regeneration') > 0) return false;
-    if (Number(bot.fetchMp()) < Number(skill.fetchConsumedMp?.() || 0) || bot.state.fetchCasts?.()) return false;
-
-    posture(session, bot, false);
-    session.nextManaRegenAt = Date.now() + MANA_REGEN_CAST_RETRY_MS;
-    Generics.skillExec(session, bot, { id: bot.fetchId(), selfId: skill.fetchSelfId(), ctrl: false });
-    recordWakeDecision(session, bot, 'cast_mana_regeneration', 'recover_mp', { skillId: skill.fetchSelfId() });
-    return true;
-}
-
-function needsRecovery(session, bot) {
-    return RestPolicy.needsRetreat(bot,
-        bot.fetchHp() / Math.max(1, bot.fetchMaxHp()),
-        bot.fetchMp() / Math.max(1, bot.fetchMaxMp()),
-        { locked: !!session.recoveryLocked, pet: SummonerTactics.petRestView(bot) });
-}
-
-function retreatFromThreat(session, bot, threat) {
-    posture(session, bot, false);
-    session.plan = 'fleeing';
-    session.recoveryLocked = true;
-    session.fleeStart = Date.now();
-    session.currentTargetId = undefined;
-    session.incomingThreatId = undefined;
-    session.incomingThreatAt = undefined;
-    bot.unselect?.();
-    BotRetreatPlanner.retreat(session, bot, threat, { distance: EMERGENCY_RETREAT_DISTANCE });
-    recordWakeDecision(session, bot, 'retreat', 'critical_resources_under_attack', {
-        targetId: threat.fetchId(),
-        hpRatio: bot.fetchHp() / Math.max(1, bot.fetchMaxHp()),
-        mpRatio: bot.fetchMp() / Math.max(1, bot.fetchMaxMp())
-    });
-}
-
 module.exports = {
-    maybeCastManaRegeneration,
     rested,
     tick(session, bot, Generics, BotAI) {
         invoke('GameServer/AfkTrade/TradeMeetingService').breakChanged(session, 1);
@@ -214,15 +167,6 @@ module.exports = {
                     });
                     return;
                 }
-                // attacked while resting takes the danger moment of a fight
-                // (drink, fight back or flee); without one, the author's rule.
-                const moment = DangerMoment.take(session, bot, threat, { near: threatScan.near });
-                if (moment === 'drank') return;
-                if ((moment ? moment === 'flee' : needsRecovery(session, bot))
-                    && EscapePolicy.canRetreatFrom(session, bot, threat, threatScan.near)) {
-                    retreatFromThreat(session, bot, threat);
-                    return;
-                }
                 session.plan = 'hunting';
                 session.currentTargetId = threat.fetchId();
                 session.townGossip = false;
@@ -272,7 +216,6 @@ module.exports = {
             // Alone, a bottle may shorten the rest (RestPotion); it stays seated.
             if (BotClassPolicy.modeFor(bot, { session }) === 'solo_pve'
                 && RestPotion.tryBetweenFights(session, bot, () => SummonerTactics.petRestView(bot))) return;
-            if (maybeCastManaRegeneration(session, bot, Generics)) return;
             if (restsSeated(session, bot)) posture(session, bot, true);
             else posture(session, bot, false);
             // 3% chance per tick to attempt conversation when resting near other bots

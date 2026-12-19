@@ -48,6 +48,18 @@ function publish(e, roster, states) {
         invoke('GameServer/Bot/BotAI').init(s);
     }
 }
+// EnterWorld normally drops debuffs at login. Materializing an ongoing
+// fight is different. Restore its action locks with their *original* expiry
+// before publishing the actors. Never roll the cast again or play a DoT.
+function restoreControl(session, state) {
+    const now = Date.now();
+    for (const effect of state.stats?.coldCombat?.effects || []) {
+        if (effect.type !== 'debuff' || !(effect.expiresAt > now) || effect.dot || effect.manaDot) continue;
+        const applied = invoke('GameServer/Effects/EffectStore').apply(session.actor, effect);
+        if (!applied) continue;
+        invoke('GameServer/Effects/EffectTicker').scheduleExpiry(session, session.actor, applied);
+    }
+}
 function capture(session, state, phase, e) {
     const next = life().partySessionSnapshot(session, state, phase, 'pvp_encounter_handoff');
     next.activity = state.party?.partyId ? 'grouped' : 'hunting';
@@ -55,6 +67,18 @@ function capture(session, state, phase, e) {
     next.stats.coldCompetition = { ...state.stats.coldCompetition, wait: null };
     next.stats.coldCombat.effects = invoke('GameServer/Effects/EffectStore').list(session.actor).map(effect => ({ ...effect, stats: { ...effect.stats } }));
     next.stats.coldPvp.readyAt = Math.max(Date.now(), Number(session.pvpActionReadyAt || 0));
+    // A cold cast has no native Attack instance. Interrupt it at handoff
+    // without refunding the cost or replaying its impact on a later return.
+    delete next.stats.coldPvp.pending;
+    delete next.stats.coldPvp.movement;
+    delete next.stats.coldPvp.position;
+    delete next.stats.coldPvp.behindId;
+    delete next.stats.coldPvp.potionHot;
+    delete next.stats.coldPvp.servitorOrder;
+    if (phase === 'cold') {
+        next.stats.coldPvp.position = { x: session.actor.fetchLocX(), y: session.actor.fetchLocY() };
+        next.stats.coldPvp.retries = Object.fromEntries(session.pvpControlRetry || []);
+    }
     return next;
 }
 async function activate(e, reason = 'near_player', options = {}) {
@@ -93,6 +117,7 @@ async function activate(e, reason = 'near_player', options = {}) {
                 coldLifeState: state, populationLocationPolicy: 'physical', ...placements[i].loc });
             if (!session || id(session) !== state.characterId) throw Error('encounter_spawn_failed');
             roster.push(session);
+            restoreControl(session, state);
         }
         if (e.expiresAt <= Date.now()) throw Error('encounter_expired_during_spawn');
         await life().settleWrites(Runtime.ids(e));
@@ -100,6 +125,12 @@ async function activate(e, reason = 'near_player', options = {}) {
         const live = { ...e, materialized: true };
         states = await transition(e, states, roster.map(s => capture(s, states.find(n => n.characterId === id(s)), 'hot', live)), 'hot', reason);
         publish(live, roster, states);
+        for (const s of roster) {
+            const fear = original.find(state => state.characterId === id(s))?.stats?.coldCombat?.effects
+                ?.find(effect => effect.key === 'fear' && effect.expiresAt > Date.now());
+            const source = fear && roster.find(caster => id(caster) === fear.casterId);
+            if (source) invoke('GameServer/Effects/EffectRestrictions').startFear(s, s.actor, source.actor, fear);
+        }
         Runtime.register(live);
         states.forEach(() => invoke('GameServer/Bot/Population/PopulationMetrics').recordActivation(Date.now() - transitionStartedAt));
         activated = true;
@@ -159,6 +190,16 @@ async function cooldown(e, reason = 'policy', options = {}) {
         const resumed = e.expiresAt > at ? { ...e, stepAt: at, sequence: e.sequence + 1, materialized: true,
             seen: [...new Set(roster.flatMap(s => s.pvpEncounter?.seen || e.seen))] } : null;
         const next = roster.map(s => capture(s, states.find(n => n.characterId === id(s)), 'cold', resumed));
+        // Carry only a recorded hostile action, never a selected name.
+        for (const [index, attacker] of roster.entries()) {
+            const pvp = next[index].stats.coldPvp;
+            for (const victim of roster) {
+                const seen = victim.pvpAggressors?.get(id(attacker));
+                if (!seen || seen.victimId !== id(victim) || seen.at <= (pvp.hostileAt ?? -1)) continue;
+                pvp.targetId = seen.victimId;
+                pvp.hostileAt = seen.at;
+            }
+        }
         const saved = await transition(e, states, next, 'cold', reason, () => cooldownEligible(e, roster, options)
             && roster.every((s, i) => Number(s.actor.fetchHp?.() ?? s.actor.hp) === next[i].vitals.hp
                 && Number(s.actor.fetchMp?.() ?? s.actor.mp) === next[i].vitals.mp
@@ -180,4 +221,4 @@ async function cooldown(e, reason = 'policy', options = {}) {
         return { ok: false, reason: error.message };
     } finally { Runtime.pending.delete(e.key); }
 }
-module.exports = { activate, cooldown, transition, capture, cooldownEligible };
+module.exports = { activate, cooldown, transition, capture, cooldownEligible, restoreControl };

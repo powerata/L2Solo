@@ -19,7 +19,7 @@ function applyInventoryStep(inventory, { fromId, toId, objectId }) {
         ? { ...previous, amount: previous.amount + held.amount, instances: [...(previous.instances || []), ...held.instances] }
         : { ...held, selfId: toId, name: target.template.name };
 }
-function tryCast(fighter, mob, mobHp, at) {
+function available(fighter, mob, mobHp, at) {
     const rule = Native.catalog.npcs[mob.selfId];
     if (fighter.soulCrystalMark || !fighter.state.stats?.soulCrystalQuest || !rule
         || rule.maxStage > 10 || mobHp <= 0 || mobHp > mob.maxHp / 2) return false;
@@ -35,6 +35,12 @@ function tryCast(fighter, mob, mobHp, at) {
     const mp = Number(flattened.mpConsume ?? flattened.mp ?? 0);
     const reserve = goal ? (Number(fighter.vitals.maxMp) || 0) / 4 : 0;
     if (fighter.vitals.mp - mp < reserve) return false;
+    return { item, flattened, mp };
+}
+function tryCast(fighter, mob, mobHp, at) {
+    const cast = available(fighter, mob, mobHp, at);
+    if (!cast) return false;
+    const { item, flattened, mp } = cast;
     fighter.vitals.mp -= mp;
     const hitTime = Math.max(1, Number(flattened.hitTime || flattened.hit_time || 1000));
     fighter.readyAt += hitTime;
@@ -65,4 +71,4 @@ function outcome(fighter, mob, roll, { boss = false, requiredMark = null, at = I
     fighter.soulCrystals ||= []; fighter.soulCrystals.push(change);
     return change;
 }
-module.exports = { single, tryCast, outcome, applyInventoryStep };
+module.exports = { single, available, tryCast, outcome, applyInventoryStep };

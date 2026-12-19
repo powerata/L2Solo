@@ -1,8 +1,6 @@
 const { speech: botText } = require('./BotSpeechLanguage');
 const World = invoke('GameServer/World/World');
 const BotRoles = invoke('GameServer/Bot/AI/BotRoles');
-const BotCombatUtility = invoke('GameServer/Bot/AI/BotCombatUtility');
-const BotSupportPlanner = invoke('GameServer/Bot/AI/BotSupportPlanner');
 const PartyAwareness = invoke('GameServer/Bot/AI/PartyAwareness');
 const PartyCombatState = invoke('GameServer/Bot/AI/PartyCombatState');
 const BotPartyChat = invoke('GameServer/Bot/AI/BotPartyChat');
@@ -191,13 +189,10 @@ function supportProviders(leaderSession) {
         .filter(Boolean);
 }
 
-function pauseReason(leaderSession, puller) {
+function pauseReason(leaderSession) {
     const state = pullState(leaderSession);
     if (invoke('GameServer/Bot/AI/PartyCompanionService').regroupActive(leaderSession)) return 'party_regrouping';
     if (leaderSession?.actor?.isDead?.()) return 'party_revival';
-    const recovery = leaderSession?.partyRecoveryCast;
-    if (Number(recovery?.expiresAt || 0) > Date.now()) return 'party_recharging';
-    if (recovery) delete leaderSession.partyRecoveryCast;
     // Do not select a new target while the camp is already handling an add.
     // The current shared pull target is the sole exception: it remains the
     // party's intended fight from first aggro until it dies.
@@ -207,26 +202,7 @@ function pauseReason(leaderSession, puller) {
     });
     if (combat.active) return 'party_under_attack';
 
-    const members = PartyAwareness.partySessions(leaderSession);
-    const seatedMembers = members.filter((memberSession) => (
-        memberSession.actor?.state?.fetchSeated?.() === true
-    ));
-    const pullerIsSeated = puller?.actor?.state?.fetchSeated?.() === true;
-    // A single support companion may sit briefly without halting the camp.
-    // Stop only when the designated puller is regenerating or a material
-    // fraction of the whole party is seated at the same time. Plans and low
-    // HP/MP are intentionally not signals here: both can outlive the action.
-    if (pullerIsSeated || (members.length > 0 && seatedMembers.length / members.length > 0.4)) {
-        return 'party_recovering';
-    }
-
-    const membersForSupport = supportMembers(leaderSession, puller);
-    if (BotSupportPlanner.hasPendingAction(
-        membersForSupport,
-        supportProviders(leaderSession)
-    )) {
-        return 'party_buffing';
-    }
+    if (leaderSession.actor?.state?.fetchSeated?.()) return 'party_recovering';
     return null;
 }
 
@@ -240,19 +216,15 @@ function cancelForRevival(leaderSession) {
     return cancel(leaderSession);
 }
 
-function attackRange(actor, target) {
-    const role = BotRoles.inferRole(actor);
-    // The reach of a usable skill, not whether its MP pays now (its MP price).
-    const combat = BotCombatUtility.select(actor, target, role, { priceMana: false });
-    const skillRange = Number(combat?.range);
-    // This predicate decides whether normal combat may begin, rather than
-    // whether its first selected skill can land in place.  A melee skill may
-    // have a native 40-50 range, but once the mob reaches the delivery radius
-    // BotAI.executeCombat will close that final distance itself.  Otherwise a
-    // ready Power Strike can make the party hold a successfully delivered mob
-    // forever. Preserve longer spell/archer ranges for actual ranged combat.
-    const baselineRange = role === 'archer' ? 700 : PULL_DELIVERY_MELEE_DISTANCE;
-    return Number.isFinite(skillRange) ? Math.max(baselineRange, skillRange) : baselineRange;
+function attackRange(actor) {
+    const kit = require('../CombatAI/input/LiveSnapshot').kitFor(actor);
+    let range = 0;
+    if (kit.partyPve.has('basic_attack')) range = Math.max(PULL_DELIVERY_MELEE_DISTANCE,
+        require('../../Actor/AttackRange').fetchNormalAttackRange(actor) || 0);
+    if (kit.partyPve.has('attack_skill')) {
+        for (const skill of kit.skills.attack_skill || []) range = Math.max(range, skill.range);
+    }
+    return range;
 }
 
 function actorCanEngage(actor, target) {
@@ -260,13 +232,10 @@ function actorCanEngage(actor, target) {
     // a mob is traversing a slope, and treating that as distance made a mob at
     // the camp remain permanently "not delivered".
     return !!actor && !!target && !BotRaidSafety.isProtectedRaidEntity(target)
-        && distance2d(point(actor), point(target)) <= attackRange(actor, target);
+        && distance2d(point(actor), point(target)) <= attackRange(actor);
 }
 
 function canDeliverPull(actor, target) {
-    // Support roles use only their basic attack once the target is delivered,
-    // but they still need to release a player-led pull when they are the only
-    // companions in range.
     return actorCanEngage(actor, target);
 }
 
@@ -501,7 +470,7 @@ function tickBotPuller(session, bot, leaderSession, settings, Generics, BotAI, s
 
     // Recovery/add pauses may cancel an approach or an unconfirmed opening
     // hit, but must never interrupt a confirmed return leg.
-    const pause = state.phase === 'return' ? null : pauseReason(leaderSession, puller);
+    const pause = state.phase === 'return' ? null : pauseReason(leaderSession);
     if (pause) {
         // A rest/buff pause can happen while the puller is still travelling
         // towards an untouched mob.  Stop that movement immediately instead
@@ -585,10 +554,10 @@ function tickBotPuller(session, bot, leaderSession, settings, Generics, BotAI, s
         bot.automation?.abortAll?.(bot);
         clearPullMove(state);
         bot.select({ id: target.fetchId() });
-        // The opening pull hit favors a reliable instant attack over damage or
-        // taunt. A failed/cooldown skill must not delay the mob starting to
-        // chase the puller.
-        BotAI.executeCombat(session, bot, target, Generics, { basicAttackOnly: true });
+        if (!BotAI.executeCombat(session, bot, target, Generics, { party: true })) return { handled: true, target };
+        const order = session.lastCombatDecision;
+        if (order?.targetId !== target.fetchId() || !['basic_attack', 'cast', 'pet_attack'].includes(order.action))
+            return { handled: true, target, action: order?.action };
         // AttackExec schedules the native hit asynchronously. Do
         // not issue moveTo yet: MoveTo aborts automation and would cancel the
         // very hit that is supposed to put the mob into combat.
@@ -683,7 +652,7 @@ function current(leaderSession, settings) {
         enabled: true,
         puller,
         target,
-        paused: pauseReason(leaderSession, puller),
+        paused: pauseReason(leaderSession),
         engageable,
         phase: state.phase || null,
         selectionScore: state.selectionScore ?? null,
@@ -692,6 +661,7 @@ function current(leaderSession, settings) {
 }
 
 module.exports = {
+    nearestFreeMonster,
     beginRaid,
     enabled,
     resolvePuller,

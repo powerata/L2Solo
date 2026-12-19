@@ -28,6 +28,7 @@ const BotTargetMatchup = invoke('GameServer/Bot/AI/BotTargetMatchup');
 const SpotProfiles = invoke('GameServer/Bot/Population/SpotProfiles');
 const SpotRiskPolicy = invoke('GameServer/Bot/Population/SpotRiskPolicy');
 const PartyWaitFallback = invoke('GameServer/Bot/Population/PartyWaitFallback');
+const { isGroupOnly } = require('../CombatAI/profiles/ProfessionRules');
 const GearAcquisitionPlanner = invoke('GameServer/Bot/AI/GearAcquisitionPlanner');
 const Situations = require('../Situations');
 const Trace = require('../DecisionTrace');
@@ -504,6 +505,7 @@ function farmsPlan(leaf, plan) {
 // (spots) is the trip's.
 function huntSpot(state, leaf, { spots, timestamp, owner = null }) {
     if (!state || state.party?.partyId || state.partyId) return null;
+    if (isGroupOnly(state.stats?.classId ?? state.classId)) return { spotId: null };
     const hunter = { ...state, phase: 'cold', activity: 'hunting', stats: { ...state.stats, travel: null } };
     if (!routable(hunter, null, [])) return undefined;
     const earning = hunter.stats.earning;
@@ -549,7 +551,7 @@ function heldHuntSpot(owner, state, leaf, { spots, timestamp }) {
     const key = `${leaf?.activity || ''}|${leaf?.spotId ?? ''}|${farmsPlan(leaf, stats.equipmentPlan) ? 1 : 0}`
         + `|${planKey(stats.equipmentPlan, stats.partyRequest)}`
         + `|${stats.earning?.spotId ?? ''}|${EquipmentIncomeRoute.isCommanded(stats.earning) ? 1 : 0}`
-        + `|${Number(state.level) || 0}|${state.party?.partyId || state.partyId || ''}`
+        + `|${Number(state.level) || 0}|${stats.classId ?? state.classId ?? ''}|${state.party?.partyId || state.partyId || ''}`
         + `|${SpotRiskPolicy.exclusionVersion(state).revision}|${state.spotId ?? ''}`;
     const held = owner?.huntSpot;
     if (held?.key === key) return held.value;

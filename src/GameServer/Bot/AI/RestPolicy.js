@@ -1,7 +1,6 @@
 const BotRoles = invoke('GameServer/Bot/AI/BotRoles');
 const DataCache = invoke('GameServer/DataCache');
 const C4SkillRules = invoke('GameServer/Skills/C4SkillRules');
-const ColdCombatProfile = invoke('GameServer/Bot/Population/ColdCombatProfile');
 
 // HP and MP shares under which a bot stops to rest. A party fights a little
 // longer than a solo bot; a bot that already retreated (recovery locked)
@@ -26,11 +25,7 @@ function restsForMana(subject, party = false) {
     return party ? BotRoles.needsPartyManaRecovery(subject) : BotRoles.shouldRestForMana(subject);
 }
 
-// Alone, a bot that heals
-// itself with MP sits for MP too, so its heals pay the rest time they assume
-// (SoloSelfHeal.betweenFights, BotCombatUtility.restMsPerMp). The rest rule
-// (needsRest, ColdRest, the MP price) reads this; restsForMana stays the
-// role's own mana rule.
+// Solo self-healers recover the mana used between fights.
 function sitsForMana(subject, party = false) {
     return restsForMana(subject, party) || (!party && healsWithMana(subject));
 }
@@ -50,6 +45,13 @@ function restWaitsForMana(subject, party = false) {
 const manaHealers = new Map();
 let healerTree = null;
 function healsWithMana(subject) {
+    const { selfHeal } = require('./SoloSelfHeal');
+    const repeatable = rule => selfHeal(rule, null, true) && rule.effectType !== 'buff'
+        && rule.condition?.actorHpPercentAtMost === undefined;
+    if (subject?.skillset) {
+        const { skills } = require('../CombatAI/input/LiveSnapshot').kitFor(subject);
+        return (skills.heal || []).some(skill => skill.mp > 0 && repeatable(skill.rule));
+    }
     const classId = Number(BotRoles.classIdOf(subject));
     const level = Number(typeof subject?.fetchLevel === 'function' ? subject.fetchLevel() : subject?.level);
     if (!Number.isInteger(classId) || classId < 0 || !(level > 0)) return false;
@@ -57,15 +59,8 @@ function healsWithMana(subject) {
     const key = classId * 1000 + level;
     let heals = manaHealers.get(key);
     if (heals !== undefined) return heals;
-    // lazy: cycle SoloSelfHeal -> BotCombatUtility -> RestPolicy.
-    const SoloSelfHeal = invoke('GameServer/Bot/AI/SoloSelfHeal');
-    const skills = ColdCombatProfile.skillsFor({ level, stats: { classId } }, classId, level);
-    heals = skills.some((skill) => {
-        if (skill.passive || !(Number(skill.mp) > 0)) return false;
-        const semantic = C4SkillRules.resolveCached(skill);
-        return SoloSelfHeal.selfHeal(semantic, null, true) && semantic.effectType !== 'buff'
-            && semantic.condition?.actorHpPercentAtMost === undefined;
-    });
+    const skills = require('../Population/ColdCombatProfile').skillsFor({ level, stats: { classId } }, classId, level);
+    heals = skills.some(skill => !skill.passive && skill.mp > 0 && repeatable(C4SkillRules.resolveCached(skill)));
     manaHealers.set(key, heals);
     return heals;
 }

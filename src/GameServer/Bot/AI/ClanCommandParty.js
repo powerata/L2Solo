@@ -3,7 +3,6 @@
 // A command party owns its ordinary nine-person support/loot scope. Only
 // offensive decisions and movement orders are shared with the commander.
 const publish = require('../../World/PartyMembershipPublication');
-const posture = invoke('GameServer/Actor/Generics/Posture');
 const { randomUUID } = require('node:crypto');
 const groupFor = session => session?.clanCommandParty?.active ? session.clanCommandParty : null;
 const commanderFor = session => groupFor(session)?.commander || session;
@@ -264,31 +263,9 @@ function syncLoot(commander) {
 }
 
 function prepareRaid(group, session, Generics, bossId, { combat = false } = {}) {
-    if (group.raidReadyFor === bossId) return false;
+    if (combat || group.raidReadyFor === bossId) return false;
     const members = roster(group).filter(s => !s.actor.isDead?.() && s.actor.fetchIsOnline?.() !== false);
-    const Support = invoke('GameServer/Bot/AI/BotSupportPlanner');
-    const waitingForSupport = member => !!(member.activeSupportCast && member.actor.state?.fetchCasts?.())
-        || Number(member.pendingSupportCast?.expiresAt || 0) > Date.now();
-    const pending = members.some(waitingForSupport);
-    const action = pending ? null : Support.nextPartyAction(members.map(s => ({ actor: s.actor, leader: s === group.owner })),
-        members.map(s => s.actor), { partyMusicLast: true });
-    if (action?.provider === session.actor) {
-        const bot = session.actor;
-        invoke('GameServer/Bot/AI/BotPvpTactics').stop(session, bot);
-        if (bot.state?.fetchSeated?.()) {
-            posture(session, bot, false);
-        }
-        Support.queueSupportCast(session, action);
-        Generics.skillExec(session, bot, { id: action.target.fetchId(), selfId: action.skill.fetchSelfId(), ctrl: false });
-    }
-    // The commander may open before support has recovered from buffing. Once
-    // combat starts, only the provider owns its preparation action slot;
-    // ready damage dealers must join instead of waiting for everyone's MP.
-    if (pending || action) return !combat || action?.provider === session.actor || waitingForSupport(session);
-    if (!combat && !members.every(s => invoke('GameServer/Bot/AI/RestPolicy').raidReady(s.actor, { hp: s.actor.fetchHp(), maxHp: s.actor.fetchMaxHp(), mp: s.actor.fetchMp(), maxMp: s.actor.fetchMaxMp() }))) {
-        session.actor.automation?.replenishVitals?.(session.actor);
-        return true;
-    }
+    if (require('../CombatAI/LiveCombat').prepare(session, Generics, { owner: group.owner, members, mode: 'raid', pullInMs: 0 })) return true;
     group.raidReadyFor = bossId;
     return false;
 }

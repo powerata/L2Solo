@@ -13,6 +13,7 @@ const LevelingRoutes = invoke('GameServer/Bot/AI/LevelingRoutes');
 const HuntEfficiency = invoke('GameServer/Bot/AI/BotHuntEfficiency');
 const BotEquipmentCompatibility = invoke('GameServer/Bot/AI/BotEquipmentCompatibility');
 const BotWeaponCompatibility = invoke('GameServer/Bot/AI/BotWeaponCompatibility');
+const { isCasterSupport, isGroupOnly } = require('../CombatAI/profiles/ProfessionRules');
 const { GRADES: RANKS, rankOf: rankIndex, gradeForLevel } = invoke('GameServer/Bot/AI/GearGradeRule');
 const CraftShopService = invoke('GameServer/Bot/Economy/CraftShopService');
 // Common materials have hundreds of sources. Retain only their sorted index
@@ -109,6 +110,7 @@ function isRealCatalogItem(item = {}) {
 }
 
 function roleFor(state = {}) {
+    if (isCasterSupport(classIdFor(state))) return BotRoles.inferRole({ classId: classIdFor(state) });
     if (BotRoles.isSpoiler(state)) return 'spoiler';
     return state.party?.role || state.stats?.role || BotRoles.inferRole({
         classId: Number(state.stats?.classId || state.classId || 0), characterId: state.characterId
@@ -228,6 +230,7 @@ const SUPPORT_ROLES = new Set(['healer', 'buffer']);
 const SOURCE_ASSESSMENTS = Object.freeze({
     missing_weapon: Object.freeze({ need: 'required', reason: 'missing_weapon' }),
     unprepared_support: Object.freeze({ need: 'required', reason: 'unprepared_support' }),
+    no_solo_ground: Object.freeze({ need: 'required', reason: 'no_solo_ground' }),
     underleveled: Object.freeze({ need: 'required', reason: 'underleveled' }),
     tight_level_margin: Object.freeze({ need: 'preferred', reason: 'tight_level_margin' }),
     solo_ready: Object.freeze({ need: 'solo_ok', reason: 'solo_ready' })
@@ -279,6 +282,7 @@ function computeCombatReadiness(state = {}) {
 
     return {
         role,
+        groupOnly: isGroupOnly(classId),
         hasWeapon: Boolean(weapon),
         armorCount: armor.length,
         weaponRank,
@@ -335,6 +339,8 @@ function considerable(item, state = {}, role = roleFor(state), acquisitionRank =
 // that chose the target; only a target above the plain one pays the assess.
 function acquisitionTargetAllowed(state = {}, plan = {}) {
     const target = catalogItem(plan?.combine?.resultId || plan?.target?.selfId);
+    if (target && BotWeaponCompatibility.forbiddenSupportGear(classIdFor(state), target.etc?.slot,
+        target.template?.kind, target.template?.name, target.stats?.pAtk, target.stats?.mAtk)) return false;
     if (target && Progression.marketOnly(state, target)
         && (plan.strategy !== 'market' || !(Number(plan.market?.price) > 0)
             || Number(plan.market.price) > PurchaseFunding.budget(state))) return false;
@@ -357,7 +363,7 @@ function ownedItemFitsBuild(item, role, classId) {
     // Starter clothes remain a usable no-grade baseline before masteries;
     // graded body armor must match the profession's chosen armor profile.
     if ([10, 11, 15].includes(Number(item.etc?.slot))
-        && item.etc?.rank === 'none' && Number(classId) !== 50) return true;
+        && item.etc?.rank === 'none' && Number(classId) !== 50 && !isCasterSupport(classId)) return true;
     // A retail starter weapon the class profile does not list (a caster's gloves)
     // is good enough to fight with (combatReadiness), not to keep: the kit buys
     // the class's own weapon first.
@@ -615,7 +621,7 @@ function equipUpgradesOf(state, inventory, role, classId) {
         }
         return selected;
     }, new Map());
-    if (!best.has('weapon')) {
+    if (!best.has('weapon') && !isCasterSupport(classId)) {
         // No role weapon owned: a worn weapon stays (legacy starter saves can wear
         // both a spare sword and training fists: keep one, never strip the last),
         // and a bot wearing none wears the best one it owns (stopgapWeapon).
@@ -679,8 +685,10 @@ function equipUpgradesOf(state, inventory, role, classId) {
     if (!BotEquipmentCompatibility.usesShield(role, classId)) {
         Object.values(next).forEach((owned) => {
             const template = ItemTemplateIndex.find(DataCache.items, owned?.selfId);
-            if (Number(template?.etc?.slot || 0) === 8
-                && equippedSlotsFor(owned, owned.slot).includes(8)) {
+            const slot = Number(template?.etc?.slot || owned?.slot || 0);
+            if ((slot === 8 || BotWeaponCompatibility.forbiddenSupportGear(classId, slot, template?.template?.kind,
+                template?.template?.name, template?.stats?.pAtk, template?.stats?.mAtk))
+                && equippedSlotsFor(owned, slot).length) {
                 setUnequipped(owned);
             }
         });
@@ -1936,6 +1944,7 @@ function sourceAssessmentReason(readiness, targetLevel) {
 }
 
 function hardPartyReason(readiness) {
+    if (readiness.groupOnly) return 'no_solo_ground';
     if (!readiness.hasWeapon) return 'missing_weapon';
     // A support with no weapon/armour cannot be treated as a safe solo farmer,
     // even when the level arithmetic happens to look favourable.  This is a

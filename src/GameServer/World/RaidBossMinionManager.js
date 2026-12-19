@@ -118,6 +118,7 @@ function spawnMinion(world, boss, group, place = null) {
     const link = isRaidBoss(boss) ? {
         minionBossTemplateId: Number(boss.fetchSelfId?.() || 0),
         minionBossObjectId: Number(boss.fetchId?.() || 0),
+        minionRespawned: group.respawnAt > 0,
         minionGroup: group
     } : { minionLeader: boss, minionGroup: group };
     const slot = group.coords?.length || group.offsets?.length ? aliveMinions(world, group).length : 0;

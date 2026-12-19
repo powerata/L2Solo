@@ -48,16 +48,9 @@ function options(fighter, target, seconds, timestamp) {
         const castMs = Math.max(1, F.calcSkillHitTime(semantic.hitTime ?? skill.hitTime ?? 1000,
             skill.spell ? profile.castSpd : profile.atkSpd,
             { magic: skill.spell === true, staticHitTime: semantic.staticHitTime }));
-        let reuse = Math.max(0, Number(semantic.reuseTime ?? skill.reuse) || 0);
-        if (!semantic.staticReuse) {
-            const magic = skill.spell === true;
-            reuse *= Combat.statMultiplier(profile, magic ? 'mReuseMul' : 'pReuseMul', timestamp, sources);
-            reuse /= Combat.statMultiplier(profile, magic ? 'mReuseDiv' : 'pReuseDiv', timestamp, sources);
-            reuse *= 333 / (Number(magic ? profile.castSpd : profile.atkSpd) || 333);
-        }
         // Actor.markSkillReuse starts at cast acceptance. Random mastery
         // resets are not guaranteed and cannot fund a conservative forecast.
-        reuse = Math.max(0, Math.round(reuse));
+        const reuse = Combat.skillReuseMs(profile, skill, timestamp, sources);
         // A conditional rescue cannot assume the caster will repeatedly
         // return to critical HP during this forecast.
         const affordable = Math.min(Math.floor(mana / skill.mp), hpLimit === undefined ? Infinity : 1);

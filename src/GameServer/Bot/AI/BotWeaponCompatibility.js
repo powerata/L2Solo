@@ -1,4 +1,5 @@
 const BotEquipmentCompatibility = invoke('GameServer/Bot/AI/BotEquipmentCompatibility');
+const { isCasterSupport } = require('../CombatAI/profiles/ProfessionRules');
 
 const CASTER_WEAPON_NAME = /\b(staff|wand|rod|spellbook|voodoo|scroll)\b/i;
 
@@ -52,6 +53,17 @@ function isSuitableWeapon(kind, name, pAtk, mAtk, role, classId) {
     return !isCasterWeapon(kind, name, pAtk, mAtk);
 }
 
+// Also check gear already worn when a profession changes, independently of
+// price or grade. A free starter robe or staff can stay until a real upgrade.
+function forbiddenSupportGear(classId, slot, kind, name, pAtk, mAtk) {
+    if (!isCasterSupport(classId)) return false;
+    slot = Number(slot);
+    if (BotEquipmentCompatibility.isWeaponSlot(slot)) {
+        return !isSuitableWeapon(kind, name, pAtk, mAtk, 'healer', classId);
+    }
+    return slot === 8 || ([10, 11, 15].includes(slot) && kind !== 'Armor.Fabric');
+}
+
 // A bot with no weapon worn and none its role uses owned wears the best weapon it
 // does own rather than fight barehanded: a C4 player wears any weapon he has. Which
 // one is our choice: the role's own weapon score, then the cheaper, then the lower id.
@@ -60,6 +72,7 @@ function isSuitableWeapon(kind, name, pAtk, mAtk, role, classId) {
 // rows: the owned weapons of a grade the level allows, { kind, pAtk, mAtk, price, id }
 // plus the caller's own fields; a pet's weapon is never worn. Returns a row or null.
 function stopgapWeapon(rows, role, classId) {
+    if (isCasterSupport(classId)) return null;
     let best = null, bestScore = 0;
     for (const row of rows) {
         // A priced weapon only: the free ones are quest weapons (Neti's Dagger, Old Knight's Sword).
@@ -75,6 +88,7 @@ function stopgapWeapon(rows, role, classId) {
 }
 
 module.exports = {
+    forbiddenSupportGear,
     isCasterRole,
     isCasterWeapon,
     isFistClass,

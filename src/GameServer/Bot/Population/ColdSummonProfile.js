@@ -25,8 +25,10 @@ function summonNpcStats(profile, details) {
     // The numbers a hot Npc derives from its template (accuracy, evasion).
     const combat = npc ? ColdCombatProfile.npcCombatStats(npc) : null;
     return {
+        servitor: true,
         npcId: Number(details.npcId || 0),
         maxHp: Math.max(1, Number(npc?.vitals?.maxHp || profile.maxHp * 1.15)),
+        maxMp: Math.max(0, Number(npc?.vitals?.maxMp || 0)),
         pAtk: Math.max(1, Number(npc?.stats?.pAtk || profile.pAtk * 0.85)),
         pAtkRnd: Math.max(0, Number(npc?.stats?.pAtkRnd || profile.equipment?.pAtkRnd || 0)),
         pDef: Math.max(1, Number(npc?.stats?.pDef || profile.pDef * 0.8)),
@@ -54,6 +56,7 @@ function savedSummon(profile, saved) {
     return {
         ...saved,
         ...npcStats,
+        mp: Math.min(npcStats.maxMp, Number(saved.mp ?? npcStats.maxMp)),
         skillId: Number(saved.skillId || skill?.selfId || 0),
         expiresAt: Number(saved.expiresAt),
         hp: Math.min(npcStats.maxHp, Math.max(1, savedHp || npcStats.maxHp)),
@@ -67,4 +70,21 @@ function fullSummon(profile, saved) {
     return saved.pDef > 0 ? saved : savedSummon(profile, saved);
 }
 
-module.exports = Object.assign(summonNpcStats, { savedSummon, fullSummon });
+// The saved summon retains its unmodified template stats. Apply only
+// bonuses that are active at the instant of this strike.
+function combatStats(pet, at) {
+    if (!pet.effects?.length) return pet;
+    const sources = ColdCombatProfile.statSources(pet, at);
+    const mul = key => ColdCombatProfile.statMultiplier(pet, key, at, sources);
+    const add = key => ColdCombatProfile.statAdd(pet, key, at, sources);
+    return { ...pet,
+        pAtk: pet.pAtk * mul('pAtkMul') + add('pAtkAdd'),
+        atkSpd: pet.atkSpd * mul('pAtkSpdMul'),
+        pDef: pet.pDef * mul('pDefMul') + add('pDefAdd'),
+        mDef: pet.mDef * mul('mDefMul') + add('mDefAdd'),
+        accur: pet.accur + add('pAccuracyCombatAdd'),
+        evasion: pet.evasion + add('pEvasionRateAdd'),
+        critical: pet.critical * mul('pCritRateMul') + add('pCritRateAdd') };
+}
+
+module.exports = Object.assign(summonNpcStats, { savedSummon, fullSummon, combatStats });

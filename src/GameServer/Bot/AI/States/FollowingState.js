@@ -1,3 +1,5 @@
+const PartySupportMovement = invoke('GameServer/Bot/AI/PartySupportMovement');
+const LiveCombat = require('../../CombatAI/LiveCombat');
 const { speech: botText } = require('../BotSpeechLanguage');
 const FailureLog = require('../../../../FailureLog');
 const refreshPartyMemberships = require('../../../World/PartyMembershipPublication');
@@ -5,13 +7,9 @@ const SpeckMath      = invoke('GameServer/SpeckMath');
 const World          = invoke('GameServer/World/World');
 const posture = invoke('GameServer/Actor/Generics/Posture');
 const BotRoles       = invoke('GameServer/Bot/AI/BotRoles');
-const SummonerTactics = invoke('GameServer/Bot/AI/SummonerTactics');
 const BotBuffs       = invoke('GameServer/Bot/AI/BotBuffs');
-const BotSkillCapabilities = invoke('GameServer/Bot/AI/BotSkillCapabilities');
-const BotSupportPlanner = invoke('GameServer/Bot/AI/BotSupportPlanner');
 const PartyAwareness = invoke('GameServer/Bot/AI/PartyAwareness');
 const PartyCompanionService = invoke('GameServer/Bot/AI/PartyCompanionService');
-const PartySupportMovement = invoke('GameServer/Bot/AI/PartySupportMovement');
 const WorkflowTelemetry = invoke('GameServer/Bot/AI/BotWorkflowTelemetry');
 const PartyPulling = invoke('GameServer/Bot/AI/PartyPulling');
 const PartyRevivalService = invoke('GameServer/Bot/AI/PartyRevivalService');
@@ -21,8 +19,6 @@ const ShotStock      = invoke('GameServer/Inventory/ShotStock');
 const TradeService   = invoke('GameServer/Bot/TradeService');
 const CompanionEquipmentShopping = invoke('GameServer/Bot/AI/CompanionEquipmentShopping');
 const TownPathfinder = invoke('GameServer/Bot/AI/TownPathfinder');
-const BotRetreatPlanner = invoke('GameServer/Bot/AI/BotRetreatPlanner');
-const PartyClassTactics = invoke('GameServer/Bot/AI/PartyClassTactics');
 const BotRaidSafety = invoke('GameServer/Bot/AI/BotRaidSafety');
 const HotActorLodPolicy = invoke('GameServer/Bot/AI/HotActorLodPolicy');
 const TownServiceCatalog = invoke('GameServer/Bot/Economy/TownServiceCatalog');
@@ -30,7 +26,6 @@ const ItemDisposition = invoke('GameServer/Bot/Economy/ItemDisposition');
 const HotTownRebuff = invoke('GameServer/Bot/AI/HotTownRebuff');
 const CompanionTownTransit = invoke('GameServer/Bot/AI/CompanionTownTransit');
 const InventoryCleanup = require('../CompanionInventoryCleanup');
-const HuntingVisibility = invoke('GameServer/Bot/AI/BotHuntingVisibility');
 
 const FOLLOW_RUN_DISTANCE = 250;
 const FOLLOW_RETARGET_DISTANCE = 900;
@@ -38,21 +33,12 @@ const FOLLOW_TARGET_DRIFT = 650;
 const FOLLOW_TELEPORT_DISTANCE = 4500;
 const FOLLOW_FORMATION_TOLERANCE = 45;
 const STUCK_SAMPLE_INTERVAL_MS = 750;
-// Aggression transfers threat; it must not consume every combat tick when
-// the native transfer has not yet changed the monster's target.
-const AGGRESSION_RETRY_MS = 5000;
 const COMPANION_TOWN_ERRAND_RADIUS = 7500;
 const COMPANION_TOWN_ERRAND_COOLDOWN_MS = 60000;
 const COMPANION_EQUIPMENT_CHECK_COOLDOWN_MS = 5000;
 const TOWN_CENTER_FALLBACK_RADIUS = 1500;
 const STARTER_GUIDE_TOWN_RADIUS = 1500;
 const CRITICAL_COMBAT_HP_RATIO = 0.25;
-const PARTY_RETREAT_DISTANCE = 500;
-const PARTY_RETREAT_RADIUS = 450;
-const PARTY_RETREAT_REPATH_MS = 1500;
-const SUPPORT_APPROACH_TIMEOUT_MS = 10000;
-const SUPPORT_APPROACH_REPATH_MS = 1500;
-const SUPPORT_TARGET_DRIFT = 120;
 
 function timedFollowingStage(name, callback, items = 1) {
     if (invoke('GameServer/Bot/Population/PopulationConfig').developerDiagnostics !== true) return callback();
@@ -71,29 +57,6 @@ function ratio(value, max) {
 
 function isBusy(bot) {
     return !!(bot.state.fetchTowards() || bot.state.fetchHits() || bot.state.fetchCasts());
-}
-
-function canAttemptPartyCorpseSummon(bot, partyThreat, leaderTargetId) {
-    if (partyThreat || leaderTargetId || bot.state.fetchSeated?.() || isBusy(bot)) return false;
-
-    const impairments = EffectStore.impairments(bot);
-    return !impairments.disabled && !impairments.silenced && !impairments.magicMuted;
-}
-
-function preemptForPriorityHeal(session, bot) {
-    if (bot.state?.fetchCasts?.()) return false;
-
-    const towards = bot.state?.fetchTowards?.();
-    const interruptibleMove = towards === 'melee' || towards === 'move';
-    if (!bot.state?.fetchHits?.() && !interruptibleMove) return false;
-
-    bot.attack?.clearTimers?.();
-    bot.attack?.resetQueuedEvent?.();
-    bot.state?.setHits?.(false);
-    bot.automation?.abortAll?.(bot);
-    session.currentTargetId = undefined;
-    bot.unselect?.();
-    return true;
 }
 
 function point(actor) {
@@ -308,12 +271,6 @@ function shouldKeepCurrentFollowMove(session, bot, player, leaderDistance) {
     const isMoving = !!session.moveTimer || bot.state.fetchTowards();
     if (!isMoving) return false;
     if ((session.stuckTicks || 0) >= 2) return false;
-    if (
-        bot.state.fetchTowards() === 'remote' &&
-        Number(session.pendingSupportCast?.expiresAt || 0) > Date.now()
-    ) {
-        return true;
-    }
     if (leaderDistance > FOLLOW_RETARGET_DISTANCE) return false;
 
     const target = session.lastFollowMoveTarget;
@@ -329,18 +286,10 @@ function stopFollowMove(session, bot) {
     const hadFollowMove = !!session.lastFollowMoveTarget;
     session.lastFollowMoveTarget = null;
     if (hadFollowMove && (session.moveTimer || bot.state?.fetchTowards?.()) &&
-        !bot.state?.fetchHits?.() && !bot.state?.fetchCasts?.() && !session.pendingSupportApproach &&
+        !bot.state?.fetchHits?.() && !bot.state?.fetchCasts?.() &&
         bot.state?.fetchTowards?.() !== 'remote') {
         bot.automation?.abortAll?.(bot);
     }
-}
-
-function stopSupportMelee(bot) {
-    if (bot.state?.fetchCasts?.() || (!bot.state?.fetchHits?.() && bot.state?.fetchTowards?.() !== 'melee')) return;
-    bot.attack?.clearTimers?.();
-    bot.attack?.resetQueuedEvent?.();
-    bot.state?.setHits?.(false);
-    bot.automation?.abortAll?.(bot);
 }
 
 function roleDecisionSignature(decision) {
@@ -386,184 +335,6 @@ function recordRoleDecision(session, bot, action, reason, extra = {}) {
     }
 }
 
-function castSkillOn(session, bot, Generics, target, skill, ctrl, announcement = null) {
-    session.currentTargetId = target.fetchId();
-    bot.select({ id: target.fetchId() });
-    if (announcement) {
-        BotPartyChat.expectSkillResult(session, {
-            target,
-            skill,
-            ...announcement
-        });
-    }
-    Generics.skillExec(session, bot, { id: target.fetchId(), selfId: skill.fetchSelfId(), ctrl });
-}
-
-function clearPendingSupportApproach(session, bot, { abortMove = false } = {}) {
-    if (!session.pendingSupportApproach) return false;
-    session.pendingSupportApproach = undefined;
-    if (abortMove && bot.state?.fetchTowards?.() && !bot.state?.fetchHits?.() && !bot.state?.fetchCasts?.()) {
-        bot.automation?.abortAll?.(bot);
-    }
-    return true;
-}
-
-function supportCastRange(skill) {
-    const skillDistance = Number(skill.fetchDistance?.()) || 0;
-    const partyAura = ['party', 'ally'].includes(skill.fetchTargetKind?.()) && skillDistance < 0;
-    return partyAura ? (Number(skill.fetchSemantic?.()?.radius) || Infinity) : Math.max(0, skillDistance);
-}
-
-function queueSupportSkillOn(session, bot, Generics, target, skill, ctrl, kind, announcement = null, { allowApproach = true } = {}) {
-    const castRange = supportCastRange(skill);
-    if (point(bot).distance(point(target)) <= castRange) {
-        clearPendingSupportApproach(session, bot, { abortMove: true });
-        castSkillOn(session, bot, Generics, target, skill, ctrl, announcement);
-        return 'cast';
-    }
-
-    const now = Date.now();
-    const targetLoc = loc(target);
-    const destination = allowApproach
-        ? PartySupportMovement.supportDestination(session, bot, target, castRange)
-        : null;
-    if (!destination) {
-        clearPendingSupportApproach(session, bot, { abortMove: true });
-        BotSupportPlanner.cancelSupportCast(session, bot);
-        session.returnToPartyAfterSupport = true;
-        return 'blocked';
-    }
-    const pending = session.pendingSupportApproach;
-    const sameAction = pending &&
-        Number(pending.targetId) === Number(target.fetchId()) &&
-        Number(pending.skillId) === Number(skill.fetchSelfId());
-    const targetDrift = sameAction && pending.targetLoc
-        ? distance2d(pending.targetLoc, targetLoc)
-        : Infinity;
-    const shouldRepath = !sameAction ||
-        !session.moveTimer ||
-        !bot.state?.fetchTowards?.() ||
-        targetDrift > SUPPORT_TARGET_DRIFT ||
-        now - Number(pending.lastMoveAt || 0) >= SUPPORT_APPROACH_REPATH_MS;
-
-    session.pendingSupportApproach = {
-        targetId: target.fetchId(),
-        skillId: skill.fetchSelfId(),
-        ctrl,
-        kind,
-        announcement,
-        startedAt: sameAction ? pending.startedAt : now,
-        lastMoveAt: shouldRepath ? now : pending.lastMoveAt,
-        targetLoc
-    };
-
-    if (shouldRepath) {
-        session.lastFollowMoveTarget = null;
-        bot.moveTo({ from: loc(bot), to: destination,
-            routeGuard: PartySupportMovement.routeGuard(session, bot, destination) });
-    }
-    return 'approach';
-}
-
-function resumePendingSupportApproach(session, bot, Generics, leaderSession) {
-    const pending = session.pendingSupportApproach;
-    if (!pending) return null;
-
-    const targetSession = PartyAwareness.partySessions(leaderSession).find((memberSession) => (
-        Number(memberSession.actor?.fetchId?.()) === Number(pending.targetId)
-    ));
-    const target = targetSession?.actor;
-    const skill = bot.skillset?.fetchSkill?.(pending.skillId);
-    if (!target || target.isDead?.() || !skill || Date.now() - pending.startedAt > SUPPORT_APPROACH_TIMEOUT_MS) {
-        clearPendingSupportApproach(session, bot, { abortMove: true });
-        BotSupportPlanner.cancelSupportCast(session, bot);
-        return { handled: false, expired: true };
-    }
-
-    const result = queueSupportSkillOn(
-        session,
-        bot,
-        Generics,
-        target,
-        skill,
-        pending.ctrl,
-        pending.kind,
-        pending.announcement
-    );
-    return { handled: result !== 'blocked', action: result, target, skill, kind: pending.kind };
-}
-
-function canAttemptAggression(session, target) {
-    const previous = session.lastAggressionAttempt;
-    const targetId = Number(target?.fetchId?.() || 0);
-    const protectedId = Number(target?.fetchDestId?.() || 0);
-    return !previous ||
-        previous.targetId !== targetId ||
-        previous.protectedId !== protectedId ||
-        Date.now() - previous.at >= AGGRESSION_RETRY_MS;
-}
-
-function rememberAggressionAttempt(session, target) {
-    session.lastAggressionAttempt = {
-        targetId: Number(target.fetchId()),
-        protectedId: Number(target.fetchDestId?.() || 0),
-        at: Date.now()
-    };
-}
-
-function canHealParty(bot, leaderSession) {
-    const role = BotRoles.inferRole(bot);
-    if (role === 'healer') return true;
-    // A living healer owns this job; otherwise buffers cover it using only
-    // their learned healing skills, without changing their party role.
-    return role === 'buffer' && BotSkillCapabilities.healSkills(bot).length > 0
-        && !PartyAwareness.partyActors(leaderSession).some((actor) => BotRoles.isHealer(actor));
-}
-
-function pendingSupportShouldYield(session, bot, leaderSession, pullerActor, partyThreat) {
-    const pending = session.pendingSupportApproach;
-    if (!pending) return false;
-
-    const targetSession = PartyAwareness.partySessions(leaderSession).find((memberSession) => (
-        Number(memberSession.actor?.fetchId?.()) === Number(pending.targetId)
-    ));
-    const target = targetSession?.actor;
-    if (!target || target.isDead?.()) return true;
-
-    const targetHpRatio = ratio(target.fetchHp(), target.fetchMaxHp());
-    const targetMpRatio = ratio(target.fetchMp(), target.fetchMaxMp());
-    const fallbackGroup = BotRoles.inferRole(bot) === 'buffer';
-    const pendingHeal = ['top_off', 'group_heal', 'emergency_heal', 'self_preservation'].includes(pending.kind);
-    if (pendingHeal && !canHealParty(bot, leaderSession)) return true;
-    if (pendingHeal && targetHpRatio >= 0.70) return true;
-    if (pendingHeal && !BotSkillCapabilities.selectHealSkill(bot, {
-        target, group: pending.kind === 'group_heal', fallbackGroup,
-        emergency: pending.kind === 'emergency_heal' || pending.kind === 'self_preservation'
-    })) return true;
-    if (pending.kind === 'restore_mp' && targetMpRatio >= 0.55) return true;
-    if (partyThreat && pending.kind === 'restore_mp') return true;
-    if (partyThreat && String(pending.kind || '').startsWith('buff:')) return true;
-
-    if (!canHealParty(bot, leaderSession)) return false;
-    const canHealTarget = target => [false, true].some(emergency => {
-        const skill = BotSkillCapabilities.selectHealSkill(bot, { target, emergency, fallbackGroup });
-        return skill && bot.canUseSkill?.(skill) !== false && bot.fetchMp() >= skill.fetchConsumedMp();
-    });
-    const emergency = weakestPartyMember(leaderSession, bot, pullerActor, 900, canHealTarget);
-    if (emergency?.hpRatio < 0.45) return (
-        pending.kind !== 'emergency_heal' ||
-        Number(pending.targetId) !== Number(emergency.actor.fetchId())
-    );
-    return ratio(bot.fetchHp(), bot.fetchMaxHp()) < 0.55 && canHealTarget(bot) &&
-        Number(pending.targetId) !== Number(bot.fetchId());
-}
-
-function partyActorIds(leaderSession) {
-    return new Set(PartyAwareness.combatActors(leaderSession)
-        .map((actor) => actor.fetchId())
-        .filter((id) => id !== null && id !== undefined));
-}
-
 function partyAggroMonsters(leaderSession, observer) {
     return timedFollowingStage('partyAggro', () => {
         const localMembers = PartyAwareness.defenseMembers(leaderSession, observer).map(member => member.actor);
@@ -597,15 +368,6 @@ function unsafeSupportMoment(bot, activeMobs) {
     return activeMobs > 0 || isBusy(bot);
 }
 
-function canRefreshPartyMusicDuringCombat(bot, action, partyThreat, partyRaid, botVitals, partyVitals, healerNeedsAction) {
-    if (!BotSupportPlanner.isUrgentPartyMusicRefresh(action)) return false;
-    if (isBusy(bot) || healerNeedsAction) return false;
-    if (partyRaid?.phase === 'combat' || partyThreat?.type === 'player') return false;
-    if (Number(partyThreat?.targetId || 0) === Number(bot.fetchId?.() || 0)) return false;
-    if (Number(botVitals?.hpRatio || 0) < 0.70 || Number(partyVitals?.hpRatio || 0) < 0.70) return false;
-    return true;
-}
-
 function partyMembersInSupportRange(leaderSession, bot, maxDistance = 900) {
     return PartyAwareness.partySessions(leaderSession)
         .filter((memberSession) => memberSession.actor && !memberSession.actor.isDead?.())
@@ -619,21 +381,9 @@ function partyMembersInSupportRange(leaderSession, bot, maxDistance = 900) {
         .filter((entry) => entry.distance <= maxDistance);
 }
 
-function weakestPartyMember(leaderSession, bot, preferredActor = null, maxDistance = 900, eligible = () => true) {
-    const members = partyMembersInSupportRange(leaderSession, bot, maxDistance)
-        .filter((entry) => entry.actor !== bot && eligible(entry.actor))
-        .sort((a, b) => a.hpRatio - b.hpRatio);
-    const preferred = members.find((entry) => entry.actor === preferredActor);
-    return preferred?.hpRatio < 0.95 ? preferred : (members[0] || null);
-}
-
 function weakestPartyVitals(leaderSession, bot) {
     return partyMembersInSupportRange(leaderSession, bot)
         .reduce((lowest, entry) => !lowest || entry.hpRatio < lowest.hpRatio ? entry : lowest, null);
-}
-
-function partySupportMembers(leaderSession, puller) {
-    return PartyPulling.supportMembers(leaderSession, puller);
 }
 
 function announceUnexpectedNpcAdd(session, bot, leaderSession, partyThreat, leaderTargetId) {
@@ -678,122 +428,11 @@ function moveToFollowTarget(session, bot, player) {
     return true;
 }
 
-function retreatFromThreat(session, bot, threat, player, rooted) {
-    const retreatGoal = session.lastRetreatPlan?.to;
-    const goalNearParty = !retreatGoal || Math.hypot(retreatGoal.locX - player.fetchLocX(), retreatGoal.locY - player.fetchLocY()) <= PARTY_RETREAT_RADIUS + 1;
-    const retreatInProgress = Date.now() < Number(session.partyRetreatUntil || 0) &&
-        (!!session.moveTimer || bot.state?.fetchTowards?.()) && goalNearParty;
-    session.currentTargetId = undefined;
-    bot.unselect();
-    bot.attack?.abortCast?.(session, bot);
-    bot.attack?.clearTimers?.();
-    bot.state?.setHits?.(false);
-
-    // Damage wakeups can run this state several times before a 500-unit route
-    // completes. Keep the existing escape movement instead of cancelling it
-    // and returning without a replacement route on every cooldown tick.
-    if (retreatInProgress) return true;
-    const previous = session.lastRetreatPlan;
-    if (Date.now() < Number(session.partyRetreatUntil || 0) && previous?.partyMovementAllowed === false
-        && previous.threatId === threat.fetchId()
-        && Math.hypot(previous.partyAnchor.locX - player.fetchLocX(), previous.partyAnchor.locY - player.fetchLocY()) < 64) return false;
-
-    bot.automation?.abortAll?.(bot);
-    if (rooted) return false;
-
-    const retreat = BotRetreatPlanner.retreat(session, bot, threat, {
-        distance: PARTY_RETREAT_DISTANCE,
-        preferredPoint: player,
-        partyAnchor: player,
-        partyRadius: PARTY_RETREAT_RADIUS
-    });
-    session.partyRetreatUntil = Date.now() + PARTY_RETREAT_REPATH_MS;
-    session.lastFollowMoveTarget = retreat.to;
-    return retreat.partyMovementAllowed !== false;
-}
-
-function manaPriority(entry, pullerActor) {
-    const role = BotRoles.inferRole(entry.actor);
-    if (entry.actor === pullerActor) return 0;
-    if (role === 'buffer') return 1;
-    if (role === 'healer') return 2;
-    if (role === 'mage') return 3;
-    if (role === 'archer') return 4;
-    return 5;
-}
-
-function rechargeThreshold(entry, pullerActor, emergencyTankOnly) {
-    const role = BotRoles.inferRole(entry.actor);
-    if (role === 'tank') return emergencyTankOnly ? 0.20 : (entry.actor === pullerActor ? 0.35 : 0.30);
-    return 0.55;
-}
-
-function lowestManaPartyMember(leaderSession, bot, pullerActor = null, maxDistance = 900, { emergencyTankOnly = false } = {}) {
-    return partyMembersInSupportRange(leaderSession, bot, maxDistance)
-        .filter((entry) => entry.actor !== bot)
-        .filter((entry) => BotRoles.needsPartyManaRecovery(entry.actor))
-        .filter((entry) => !emergencyTankOnly || BotRoles.inferRole(entry.actor) === 'tank')
-        .filter((entry) => entry.mpRatio < rechargeThreshold(entry, pullerActor, emergencyTankOnly))
-        .sort((a, b) => (
-            manaPriority(a, pullerActor) - manaPriority(b, pullerActor) ||
-            a.mpRatio - b.mpRatio ||
-            Number(a.actor.fetchId()) - Number(b.actor.fetchId())
-        ))[0] || null;
-}
-
-function markPartyRecharge(leaderSession, bot, target, skill) {
-    const castMs = Number(skill?.fetchCalculatedHitTime?.() || skill?.fetchHitTime?.() || 0);
-    leaderSession.partyRecoveryCast = {
-        providerId: bot.fetchId(),
-        targetId: target.fetchId(),
-        expiresAt: Date.now() + Math.max(1000, castMs + 1000)
-    };
-}
-
-function returnToPartyAfterSupport(session, bot, player, target) {
-    // A remote heal/buff may have made the support bot walk far away from the
-    // formation.  The native cast owns that movement until the hit lands; the
-    // next idle tick must head back to the leader instead of beginning combat
-    // around the assisted target.
-    if (point(target).distance(point(player)) > FOLLOW_RUN_DISTANCE) {
-        session.returnToPartyAfterSupport = true;
-    }
-}
-
 function activeBotPullTravel(session, pulling) {
     return pulling?.enabled === true &&
         pulling.puller?.session === session &&
         pulling.puller.kind === 'bot' &&
         ['approach', 'return'].includes(pulling.phase);
-}
-
-function pullBlockReason(session, botVitals, partyVitals, activeMobs, partySettings) {
-    // pullMode is authoritative. autoTaunt is only a per-session mirror and
-    // can briefly be stale after party/session lifecycle changes.
-    if (partySettings?.pullMode === 'off' || session.autoTaunt === false) return 'manual_pull_off';
-    if (session.botStay) return 'stay_order';
-    if (session.currentTargetId) return 'already_assisting';
-    if (partyVitals?.hpRatio < 0.65) return 'party_low_hp';
-    if (botVitals.hpRatio < 0.55) return 'tank_low_hp';
-    if (activeMobs >= 2) return 'active_mobs';
-    return null;
-}
-
-function assistActionForRole(role) {
-    if (role === 'archer' || role === 'mage') return 'ranged_assist';
-    if (role === 'buffer') return 'buff_support';
-    if (role === 'dagger') return 'flank_target';
-    return 'assist_leader';
-}
-
-function supportCanMeleeAssist(bot, role) {
-    return !BotRoles.isPartyCasterSupport(bot) &&
-        (!['healer', 'buffer'].includes(role) || BotRoles.hasMeleeWeapon(bot));
-}
-
-function assistReasonForRole(role) {
-    if (role === 'dagger') return 'close_assist';
-    return 'leader_target';
 }
 
 function followTargetFor(session, player) {
@@ -884,8 +523,6 @@ function deliverPurchasedResources(session, bot, playerSession) {
 
 const FollowingState = {
     deliverPurchasedResources,
-    canRefreshPartyMusicDuringCombat,
-    canAttemptPartyCorpseSummon,
 
     tick(session, bot, Generics, BotAI) {
         // One companion tick: the phases below run in this order and share
@@ -894,17 +531,13 @@ const FollowingState = {
         if (FollowingState.tickLeaderPresence(ctx)) return;
         if (FollowingState.tickLeaderRevival(ctx)) return;
         if (FollowingState.tickPartyContext(ctx)) return;
-        if (FollowingState.tickCorpseSummonAndDisable(ctx)) return;
+        if (FollowingState.tickImpairments(ctx)) return;
         if (FollowingState.tickTravel(ctx)) return;
-        if (FollowingState.tickPendingSupport(ctx)) return;
         if (FollowingState.tickInventoryCleanup(ctx)) return;
         if (FollowingState.tickRest(ctx)) return;
         if (FollowingState.tickBuffsAndErrands(ctx)) return;
-        if (FollowingState.tickSupportAndHealing(ctx)) return;
         if (invoke('GameServer/Bot/AI/ClanCommandParty').handleMovement(session, bot)) return;
-        if (FollowingState.tickDefenseAndPull(ctx)) return;
-        FollowingState.tickCombat(ctx);
-        FollowingState.tickLootAndLeaderTarget(ctx);
+        if (FollowingState.tickCombat(ctx)) return;
         FollowingState.tickIdleFollow(ctx);
     },
 
@@ -1085,7 +718,7 @@ const FollowingState = {
         if (previous?.reason === 'party_under_attack' && previous.targetType === 'npc'
             && session.currentTargetId && session.currentTargetId === previous.targetId
             && session.currentTargetId !== partyThreat?.actor?.fetchId() && session.currentTargetId !== leaderTargetId
-            && session.currentTargetId !== pulling.target?.fetchId() && !session.pendingSupportApproach && !bot.state.fetchCasts()
+            && session.currentTargetId !== pulling.target?.fetchId() && !bot.state.fetchCasts()
             && (bot.state.fetchTowards() || session.pendingPathRequest)) {
             bot.automation.abortAll(bot);
             session.currentTargetId = undefined;
@@ -1095,41 +728,19 @@ const FollowingState = {
         return false;
     },
 
-    // Necromancer corpse summon, unexpected-add announcement, hard disable.
-    tickCorpseSummonAndDisable(ctx) {
-        const { session, bot, Generics, BotAI, playerSession, partyThreat, leaderTargetId } = ctx;
-        // A necromancer may need one quiet tick after the party kills a mob:
-        // the corpse is no longer a live party threat, but it is still a valid
-        // TARGET_CORPSE_MOB for the next summon cast.
-        if (canAttemptPartyCorpseSummon(bot, partyThreat, leaderTargetId)) {
-            const corpse = SummonerTactics.corpseTarget(session, bot);
-            if (corpse) {
-                session.currentTargetId = corpse.fetchId();
-                bot.select({ id: corpse.fetchId() });
-                BotAI.executeCombat(session, bot, corpse, Generics);
-                recordRoleDecision(session, bot, 'summon_corpse', 'corpse_available', {
-                    targetId: corpse.fetchId(),
-                    skillId: session.lastCombatDecision?.skillId || null
-                });
-                return true;
-            }
-        }
+    // Report unexpected attackers before a disabled actor yields the tick.
+    tickImpairments(ctx) {
+        const { session, bot, playerSession, partyThreat, leaderTargetId } = ctx;
         announceUnexpectedNpcAdd(session, bot, playerSession, partyThreat, leaderTargetId);
         const impairments = EffectStore.impairments(bot);
 
         if (impairments.disabled) {
-            clearPendingSupportApproach(session, bot, { abortMove: true });
             session.currentTargetId = undefined;
             bot.unselect();
             recordRoleDecision(session, bot, 'disabled', 'debuff_control');
             return true;
         }
         Object.assign(ctx, { impairments });
-        // With no party threat, a summoner heals its pet below its line (PetHealRule).
-        if (!partyThreat && !bot.state?.fetchCasts?.() && SummonerTactics.healPetBetweenFights(session, bot, Generics)) {
-            recordRoleDecision(session, bot, 'heal_summon', 'between_fights');
-            return true;
-        }
         return false;
     },
 
@@ -1163,16 +774,8 @@ const FollowingState = {
         const seatedTooFar = leaderSeated
             ? distance > FOLLOW_RUN_DISTANCE && restFormationDistance > FOLLOW_FORMATION_TOLERANCE
             : distance > FOLLOW_RUN_DISTANCE;
-        if (bot.state.fetchSeated() && (partyThreat || leaderTargetId || seatedTooFar)) {
-            session.plan = 'following';
-            session.currentTargetId = partyThreat?.actor?.fetchId?.() || leaderTargetId || undefined;
+        if (bot.state.fetchSeated() && seatedTooFar && !partyThreat && !leaderTargetId) {
             posture(session, bot, false);
-            recordRoleDecision(
-                session,
-                bot,
-                partyThreat || leaderTargetId ? assistActionForRole(role) : 'follow_leader',
-                partyThreat ? 'party_under_attack' : (leaderTargetId ? assistReasonForRole(role) : 'leader_moved')
-            );
             return true;
         }
 
@@ -1232,32 +835,6 @@ const FollowingState = {
         return false;
     },
 
-    // A support approach or cast already in progress.
-    tickPendingSupport(ctx) {
-        const { session, bot, Generics, playerSession, pulling, partyThreat, leaderTargetId, personalSupportThreat } = ctx;
-        if (session.pendingSupportApproach && (personalSupportThreat || ctx.impairments?.rooted ||
-            pendingSupportShouldYield(session, bot, playerSession, pulling.puller?.actor, partyThreat || leaderTargetId))) {
-            clearPendingSupportApproach(session, bot, { abortMove: true });
-            BotSupportPlanner.cancelSupportCast(session, bot);
-        }
-        const pendingSupport = resumePendingSupportApproach(session, bot, Generics, playerSession);
-        if (pendingSupport?.handled) {
-            const pendingKind = String(pendingSupport.kind || '');
-            const pendingIsBuff = pendingKind.startsWith('buff:');
-            const supportAction = pendingSupport.action === 'cast'
-                ? (pendingIsBuff ? 'cast_support' : 'cast_heal')
-                : 'move_for_support';
-            recordRoleDecision(
-                session,
-                bot,
-                supportAction,
-                pendingIsBuff ? pendingKind.slice('buff:'.length) : pendingSupport.kind,
-                { targetId: pendingSupport.target.fetchId(), skillId: pendingSupport.skill.fetchSelfId() }
-            );
-            return true;
-        }
-        return false;
-    },
 
     // A seated party is a safe chance to unload, rather than a reason to
     // postpone it forever. Combat, revival and pending support still win.
@@ -1285,33 +862,7 @@ const FollowingState = {
 
     // Vitals, return after support, resting with the leader, low HP/MP recovery.
     tickRest(ctx) {
-        const { session, bot, BotAI, playerSession, player, leader, distance, leaderSeated, restFormationDistance, pulling, partyThreat, leaderTargetId, personalSupportThreat } = ctx;
-        const botVitals = {
-            hpRatio: ratio(bot.fetchHp(), bot.fetchMaxHp()),
-            mpRatio: ratio(bot.fetchMp(), bot.fetchMaxMp())
-        };
-        const leaderVitals = {
-            hpRatio: ratio(player.fetchHp(), player.fetchMaxHp()),
-            mpRatio: ratio(player.fetchMp(), player.fetchMaxMp())
-        };
-        const partyVitals = timedFollowingStage('partyVitals', () => (
-            weakestPartyVitals(playerSession, bot) || leaderVitals
-        ));
-        const botRecovering = botVitals.hpRatio < 0.95 || (
-            BotRoles.shouldRestForMana(bot) && botVitals.mpRatio < 0.95
-        );
-
-        if (session.returnToPartyAfterSupport && !personalSupportThreat && !isBusy(bot)) {
-            session.returnToPartyAfterSupport = false;
-            session.currentTargetId = undefined;
-            bot.unselect();
-            if (distance > FOLLOW_RUN_DISTANCE) {
-                moveToFollowTarget(session, bot, leader);
-                recordRoleDecision(session, bot, 'follow_leader', 'return_after_support');
-                return true;
-            }
-        }
-
+        const { session, bot, BotAI, leader, distance, leaderSeated, restFormationDistance, partyThreat, leaderTargetId } = ctx;
         if (!partyThreat && !leaderTargetId && leaderSeated) {
             session.currentTargetId = undefined;
             bot.unselect();
@@ -1331,37 +882,7 @@ const FollowingState = {
             return true;
         }
 
-        if (!partyThreat && !leaderTargetId && bot.state.fetchSeated() && !leaderSeated && !botRecovering) {
-            posture(session, bot, false);
-            recordRoleDecision(session, bot, 'follow_leader', 'leader_stood_ready');
-            return true;
-        }
-
-        const isActiveBotPuller = pulling.enabled &&
-            pulling.puller?.kind === 'bot' &&
-            pulling.puller?.session === session &&
-            !!pulling.target;
-        const hotTownRebuffVisit = HotTownRebuff.syncVisit(session, bot, BotAI);
-        // The puller is the one companion who must not sit while a living
-        // pull target is still assigned. A held incoming target is hidden
-        // from the camp until delivery, so without this guard low HP could
-        // make the puller sit in front of the mob it is returning with.
-        const needsMpRecovery = BotRoles.shouldRestForMana(bot) && botVitals.mpRatio < 0.15;
-        if (!partyThreat && !leaderTargetId && !isActiveBotPuller && (botVitals.hpRatio < 0.30 || needsMpRecovery)) {
-            session.plan = 'resting';
-            delete session.explicitRestOrder;
-            session.currentTargetId = undefined;
-            bot.unselect();
-            posture(session, bot, true);
-            recordRoleDecision(session, bot, botVitals.hpRatio < 0.30 ? 'recover_hp' : 'save_mp', 'resting');
-            BotPartyChat.announce(session, {
-                priority: 'coordination',
-                key: `recover-sit:${bot.fetchId()}`,
-                templates: [botText("HP/MP is low. Sitting to recover."), botText("Need a short sit for HP/MP.")]
-            });
-            return true;
-        }
-        Object.assign(ctx, { botVitals, partyVitals, hotTownRebuffVisit });
+        ctx.hotTownRebuffVisit = HotTownRebuff.syncVisit(session, bot, BotAI);
         return false;
     },
 
@@ -1454,597 +975,56 @@ const FollowingState = {
         return false;
     },
 
-    // Support plan, heal choice, rebuff requests, party buffs, healer actions.
-    tickSupportAndHealing(ctx) {
-        const { session, bot, Generics, playerSession, player, role, partyRaid, pulling, partyThreat, currentPartyAggroMonsters, leaderTargetId, impairments, botVitals, partyVitals, personalSupportThreat } = ctx;
-        let { acted, keepRoleDecision } = ctx;
-        const queueSupport = (target, skill, kind, announcement = null) => {
-            const result = queueSupportSkillOn(session, bot, Generics, target, skill, false, kind, announcement,
-                { allowApproach: !personalSupportThreat && !impairments.rooted });
-            acted = result !== 'blocked';
-            if (!acted) {
-                keepRoleDecision = true;
-                recordRoleDecision(session, bot, 'hold_position', 'unsafe_support_approach', { targetId: target.fetchId() });
-            }
-            return result;
-        };
-        const supportBuffTarget = timedFollowingStage('supportPlan', () => (
-            BotSupportPlanner.nextAction(
-                bot,
-                partySupportMembers(playerSession, pulling.puller),
-                PartyPulling.supportProviders(playerSession)
-            )
-        ));
-        const healingSupport = canHealParty(bot, playerSession);
-        const learnedHeals = healingSupport ? BotSkillCapabilities.healSkills(bot) : [];
-        const selectHeal = (options = {}) => healingSupport
-            ? BotSkillCapabilities.selectHealSkill(bot, { fallbackGroup: role === 'buffer', ...options }) : null;
-        const rechargeSkill = role === 'healer' ? BotSkillCapabilities.manaRechargeSkill(bot) : null;
-        const reachablePatient = target => {
-            if (!learnedHeals.length) return true;
-            return [selectHeal({ target }), selectHeal({ target, emergency: true })].filter(Boolean).some(skill => {
-                const range = supportCastRange(skill);
-                return point(bot).distance(point(target)) <= range ||
-                    (!personalSupportThreat && !impairments.rooted &&
-                        !!PartySupportMovement.supportDestination(session, bot, target, Math.max(0, range)));
-            });
-        };
-        const woundedPartyMember = healingSupport
-            ? weakestPartyMember(playerSession, bot, pulling.puller?.actor, 900, reachablePatient)
-            : null;
-        const woundedPartyCount = healingSupport
-            ? partyMembersInSupportRange(playerSession, bot).filter((entry) => entry.hpRatio < 0.70).length
-            : 0;
-        const healTarget = woundedPartyMember?.actor || bot;
-        const routineHealCandidate = selectHeal({ target: healTarget });
-        const emergencyHealCandidate = selectHeal({ target: healTarget, emergency: true });
-        const groupHealCandidate = healingSupport && woundedPartyCount >= 2
-            ? selectHeal({ group: true, target: healTarget })
-            : null;
-        const canAffordHeal = (skill) => !!skill && bot.canUseSkill?.(skill) !== false && bot.fetchMp() >= skill.fetchConsumedMp();
-        const routineHealSkill = routineHealCandidate;
-        const emergencyHealSkill = canAffordHeal(emergencyHealCandidate) ? emergencyHealCandidate : routineHealCandidate;
-        const groupHealSkill = canAffordHeal(groupHealCandidate) ? groupHealCandidate : null;
-        const topOffHealSkill = groupHealSkill || routineHealSkill;
-        const selfHealCandidate = selectHeal({ target: bot, emergency: true });
-        const selfHealSkill = canAffordHeal(selfHealCandidate) ? selfHealCandidate : selectHeal({ target: bot });
-        const safeManaPartyMember = role === 'healer' && rechargeSkill && !partyThreat && !leaderTargetId
-            ? lowestManaPartyMember(playerSession, bot, pulling.puller?.actor)
-            : null;
-        // A tank remains a standing melee role, but below one taunt reserve it
-        // becomes an emergency Recharge target even during combat. Healing
-        // still wins below, and a healer currently being attacked will not
-        // stop to channel mana into somebody else.
-        const emergencyTankManaMember = role === 'healer' && rechargeSkill && partyThreat &&
-            Number(partyThreat.targetId || 0) !== Number(bot.fetchId())
-            ? lowestManaPartyMember(playerSession, bot, pulling.puller?.actor, 900, { emergencyTankOnly: true })
-            : null;
-        const manaPartyMember = emergencyTankManaMember || safeManaPartyMember;
-        // Healing is the healer's first obligation.  Do not queue a regular
-        // party buff and then overwrite it with a heal in this same AI tick.
-        const healerNeedsAction = healingSupport && (
-            (woundedPartyMember?.hpRatio < 0.45 && canAffordHeal(emergencyHealSkill)) ||
-            (woundedPartyMember?.hpRatio < 0.70 && botVitals.mpRatio >= 0.35 && canAffordHeal(topOffHealSkill)) ||
-            (botVitals.hpRatio < 0.55 && botVitals.mpRatio >= 0.25 && canAffordHeal(selfHealSkill))
-        );
-        if (healerNeedsAction && !impairments.silenced) {
-            preemptForPriorityHeal(session, bot);
-        }
-        const healerCanCast = (skill) => canAffordHeal(skill) && !isBusy(bot) && !impairments.silenced;
-        const urgentPartyMusicRefresh = canRefreshPartyMusicDuringCombat(
-            bot,
-            supportBuffTarget,
-            partyThreat,
-            partyRaid,
-            botVitals,
-            partyVitals,
-            healerNeedsAction
-        );
-        const rebuff = !partyThreat && !leaderTargetId && !isBusy(bot)
-            ? timedFollowingStage('rebuffPlan', () => (
-                BotSupportPlanner.rebuffRequest(bot, PartyPulling.supportProviders(playerSession))
-            ))
-            : null;
-        if (rebuff && rebuff.provider !== bot && Date.now() - (session.lastRebuffRequestAt || 0) > 90000) {
-            session.lastRebuffRequestAt = Date.now();
-            BotPartyChat.announce(session, {
-                priority: 'coordination',
-                key: `rebuff:${rebuff.provider.fetchId()}:${rebuff.skill.fetchSelfId()}`,
-                templates: [
-                    botText("{0}, refresh {1} when safe?", rebuff.provider.fetchName(), rebuff.skill.fetchName()),
-                    botText("{0}, {1} is fading.", rebuff.provider.fetchName(), rebuff.skill.fetchName())
-                ]
-            });
-        }
-        // A routine buff must never take the action slot from a live party
-        // threat. The target may be a social ranged add that is still outside
-        // melee range, so let the normal defence branch react immediately.
-        const supportBuffAllowed = (!partyThreat && !leaderTargetId) || urgentPartyMusicRefresh;
-        if (!acted && supportBuffAllowed && supportBuffTarget && !healerNeedsAction) {
-            const activeMobs = currentPartyAggroMonsters().length;
-            if (unsafeSupportMoment(bot, activeMobs) && !urgentPartyMusicRefresh) {
-                recordRoleDecision(session, bot, 'buff_party', 'wait_for_safe_moment', {
-                    buff: supportBuffTarget.effect,
-                    targetId: supportBuffTarget.target.fetchId(),
-                    activeMobs
-                });
-                keepRoleDecision = true;
-            } else if (impairments.silenced) {
-                recordRoleDecision(session, bot, 'save_mp', 'silenced');
-                keepRoleDecision = true;
-            } else if (bot.fetchMp() < supportBuffTarget.skill.fetchConsumedMp() || botVitals.mpRatio < 0.35) {
-                recordRoleDecision(session, bot, 'save_mp', 'low_mp_for_buff', {
-                    buff: supportBuffTarget.effect,
-                    targetId: supportBuffTarget.target.fetchId()
-                });
-                keepRoleDecision = true;
-            } else {
-                acted = true;
-                // A queued cast is not a buff yet. The reservation begins in
-                // Attack.remoteHit once the native cast has actually started.
-                BotSupportPlanner.queueSupportCast(session, supportBuffTarget);
-                const supportResult = queueSupport(
-                    supportBuffTarget.target,
-                    supportBuffTarget.skill,
-                    `buff:${supportBuffTarget.effect}`
-                );
-                returnToPartyAfterSupport(session, bot, player, supportBuffTarget.target);
-                if (acted) recordRoleDecision(session, bot, supportResult === 'cast' ? 'cast_support' : 'move_for_support', supportBuffTarget.effect, {
-                    buff: supportBuffTarget.effect,
-                    skillId: supportBuffTarget.skill.fetchSelfId(),
-                    targetId: supportBuffTarget.target.fetchId()
-                });
-            }
-        }
-
-        if (!acted && healingSupport) {
-            if (woundedPartyMember?.hpRatio < 0.45 && healerCanCast(emergencyHealSkill)) {
-                acted = true;
-                recordRoleDecision(session, bot, 'heal_party', 'emergency_heal', { targetId: woundedPartyMember.actor.fetchId() });
-                queueSupport(woundedPartyMember.actor, emergencyHealSkill, 'emergency_heal', { kind: 'emergency_heal' });
-                returnToPartyAfterSupport(session, bot, player, woundedPartyMember.actor);
-            } else if (botVitals.hpRatio < 0.55 && botVitals.mpRatio >= 0.25 && healerCanCast(selfHealSkill)) {
-                acted = true;
-                recordRoleDecision(session, bot, 'heal_self', 'self_preservation', { targetId: bot.fetchId() });
-                queueSupport(bot, selfHealSkill, 'self_preservation');
-            } else if (woundedPartyMember?.hpRatio < 0.70 && botVitals.mpRatio >= 0.35 && healerCanCast(topOffHealSkill)) {
-                acted = true;
-                const groupHeal = topOffHealSkill?.fetchTargetKind?.() === 'party';
-                recordRoleDecision(session, bot, 'heal_party', groupHeal ? 'group_heal' : 'top_off', {
-                    targetId: woundedPartyMember.actor.fetchId(),
-                    woundedCount: woundedPartyCount,
-                    skillId: topOffHealSkill.fetchSelfId()
-                });
-                queueSupport(woundedPartyMember.actor, topOffHealSkill, groupHeal ? 'group_heal' : 'top_off');
-                returnToPartyAfterSupport(session, bot, player, woundedPartyMember.actor);
-            } else if (woundedPartyMember?.hpRatio < 0.70 && botVitals.mpRatio < 0.35) {
-                recordRoleDecision(session, bot, 'save_mp', woundedPartyMember.hpRatio < 0.45 ? 'low_mp_emergency' : 'party_not_critical');
-                if (woundedPartyMember.hpRatio < 0.45 && emergencyHealSkill && bot.fetchMp() < emergencyHealSkill.fetchConsumedMp()) {
-                    BotPartyChat.announceHealManaShortage(session, woundedPartyMember.actor);
-                }
-                keepRoleDecision = true;
-            } else if (impairments.silenced) {
-                recordRoleDecision(session, bot, 'save_mp', 'silenced');
-                keepRoleDecision = true;
-            } else if (botVitals.mpRatio < 0.25) {
-                recordRoleDecision(session, bot, 'save_mp', 'low_mp');
-                keepRoleDecision = true;
-            } else if (manaPartyMember && rechargeSkill && !isBusy(bot) && !healerNeedsAction) {
-                acted = true;
-                recordRoleDecision(session, bot, 'recharge_party', emergencyTankManaMember ? 'restore_tank_control_mp' : 'restore_mp', {
-                    targetId: manaPartyMember.actor.fetchId(),
-                    skillId: rechargeSkill.fetchSelfId()
-                });
-                queueSupport(manaPartyMember.actor, rechargeSkill, 'restore_mp');
-                if (acted) markPartyRecharge(playerSession, bot, manaPartyMember.actor, rechargeSkill);
-                returnToPartyAfterSupport(session, bot, player, manaPartyMember.actor);
-            } else if (!routineHealSkill && !emergencyHealSkill && !groupHealSkill && woundedPartyMember?.hpRatio < 0.70) {
-                recordRoleDecision(session, bot, 'cannot_heal', 'no_learned_heal');
-                keepRoleDecision = true;
-            }
-        }
-        Object.assign(ctx, { acted, keepRoleDecision });
-        return false;
-    },
-
-    // Self-defense, critical-HP retreat, the bot puller, holding for a pull.
-    tickDefenseAndPull(ctx) {
-        const { session, bot, Generics, BotAI, playerSession, player, role, partySettings, personalSupportThreat, rawThreatOnlyTargetsTravellingPuller, impairments, botVitals, acted } = ctx;
-        let { pulling, partyThreat, keepRoleDecision } = ctx;
-        // Defense is distinct from routine assist and does not wait for 25% HP.
-        // Priority heals above keep their action; an in-flight cast must finish
-        // before control/escape, and repeated hit wakeups keep the escape route.
-        if (!acted && personalSupportThreat && !bot.state.fetchCasts()) {
-            const control = !isBusy(bot) ? PartyClassTactics.supportCrowdControl(bot, [personalSupportThreat], {
-                selfDefense: true
-            }) : null;
-            if (control) {
-                recordRoleDecision(session, bot, 'defend_self', control.reason, {
-                    targetId: personalSupportThreat.fetchId(), skillId: control.skill.fetchSelfId()
-                });
-                castSkillOn(session, bot, Generics, control.target, control.skill, true);
-                return true;
-            }
-            if (BotRoles.usesCasterWeaponCombat(bot) || !supportCanMeleeAssist(bot, role)) {
-                const moved = retreatFromThreat(session, bot, personalSupportThreat, player, impairments.rooted);
-                recordRoleDecision(session, bot, 'retreat', impairments.rooted ? 'personal_attack_rooted' : 'personal_attack_no_control', {
-                    targetId: personalSupportThreat.fetchId(), moved
-                });
-                return true;
-            }
-        }
-
-        // A critically wounded non-tank should stop feeding the attacker.
-        // Healers still get the first action slot for a self/party heal; once
-        // no cast was started, every fragile role creates distance while
-        // remaining attached to the party lifecycle.
-        if (
-            !acted &&
-            partyThreat?.actor &&
-            role !== 'tank' &&
-            botVitals.hpRatio < CRITICAL_COMBAT_HP_RATIO &&
-            !bot.state.fetchCasts()
-        ) {
-            const moved = retreatFromThreat(session, bot, partyThreat.actor, player, impairments.rooted);
-            recordRoleDecision(session, bot, 'retreat', impairments.rooted ? 'critical_hp_rooted' : 'critical_hp_under_attack', {
-                targetId: partyThreat.actor.fetchId(),
-                hpRatio: botVitals.hpRatio,
-                moved
-            });
-            return true;
-        }
-
-        if (!acted && pulling.enabled && pulling.puller?.session === session && pulling.puller.kind === 'bot') {
-            const pullAction = PartyPulling.tickBotPuller(session, bot, playerSession, partySettings, Generics, BotAI);
-            pulling = PartyPulling.current(playerSession, partySettings);
-            if (pullAction.handled) {
-                const reason = pullAction.paused || pullAction.action || (pullAction.idle ? 'no_targets' : 'waiting');
-                recordRoleDecision(session, bot, 'party_pull', reason, {
-                    targetId: pullAction.target?.fetchId?.() || pulling.target?.fetchId?.() || null,
-                    phase: pulling.phase || null
-                });
-                // An active party fight pauses selection/delivery of the next
-                // pull, but it must not consume the puller's combat tick. Let
-                // the ordinary party-assist branch below attack the current
-                // threat; once the last mob dies, tickBotPuller resumes from
-                // the preserved pull configuration on the following tick.
-                if (pullAction.paused !== 'party_under_attack' || !partyThreat?.actor) return true;
-            }
-        }
-
-        // Once the puller has returned to the formation, it can keep the
-        // incoming mob occupied as soon as that mob reaches the puller's own
-        // attack range. Do not wait for the stricter leader-centred camp
-        // radius: it creates a visible idle window and can leave the tank
-        // taking hits without responding.
-        const pullerCanFightHeldTarget = !partyThreat &&
-            pulling.enabled &&
-            pulling.target &&
-            pulling.puller?.kind === 'bot' &&
-            pulling.puller?.session === session &&
-            PartyPulling.actorCanEngage(bot, pulling.target);
-        if (pullerCanFightHeldTarget) {
-            partyThreat = {
-                type: 'npc',
-                actor: pulling.target,
-                targetId: bot.fetchId(),
-                source: 'party_pull_puller_range'
-            };
-        }
-
-        const waitingForPullAtOwnRange = pulling.enabled && pulling.target && (
-            pulling.puller?.session !== session && (
-                !pulling.engageable || !PartyPulling.actorCanEngage(bot, pulling.target)
-            )
-        );
-        if (!acted && waitingForPullAtOwnRange) {
-            session.currentTargetId = undefined;
-            bot.unselect();
-            // The marked mob is intentionally not a chase target.  Keep the
-            // formation on the player, then join combat once this particular
-            // companion can strike from its own position.
-            recordRoleDecision(session, bot, 'follow_leader', rawThreatOnlyTargetsTravellingPuller ? 'hold_for_pull' : (pulling.paused || 'hold_for_pull'), {
-                targetId: pulling.target.fetchId(),
-                pullerId: pulling.puller?.actor?.fetchId?.() || null
-            });
-            keepRoleDecision = true;
-        }
-        Object.assign(ctx, { pulling, partyThreat, keepRoleDecision });
-        return false;
-    },
-
-    // Class tactics, tank protection and auto pull, crowd control, combat loot window, party assist.
     tickCombat(ctx) {
-        const { session, bot, Generics, BotAI, playerSession, player, role, partySettings, partyRaid, pulling, partyThreat, currentPartyAggroMonsters, leaderTargetId, botVitals, partyVitals } = ctx;
-        let { acted, keepRoleDecision } = ctx;
-        const activePartyThreats = partyThreat ? currentPartyAggroMonsters() : [];
-        const protectedSession = partyThreat?.targetId
-            ? PartyAwareness.partySessions(playerSession).find((memberSession) => (
-                Number(memberSession.actor?.fetchId?.()) === Number(partyThreat.targetId)
-            ))
-            : null;
-        const protectedRole = protectedSession === playerSession
-            ? 'leader'
-            : (protectedSession?.actor ? BotRoles.inferRole(protectedSession.actor) : null);
-
-        if (!acted && partyThreat?.actor && !isBusy(bot)) {
-            const selfTactic = PartyClassTactics.selfAction(bot, {
-                role,
-                activeMobs: activePartyThreats.length,
-                target: partyThreat.actor
-            });
-            if (selfTactic) {
-                acted = true;
-                recordRoleDecision(session, bot, 'class_tactic', selfTactic.reason, {
-                    skillId: selfTactic.skill.fetchSelfId(),
-                    activeMobs: activePartyThreats.length
-                });
-                castSkillOn(session, bot, Generics, selfTactic.target, selfTactic.skill, false);
+        const { session, bot, Generics, BotAI, playerSession: owner, partySettings, pulling,
+            partyThreat, leaderTargetId, currentPartyAggroMonsters } = ctx;
+        const members = PartyAwareness.partySessions(owner, { includeDead: true })
+            .filter(member => !PartyAwareness.isDistantQuestCourier(member, owner));
+        const commanded = leaderTargetId && (World.registeredActorById(leaderTargetId)?.actor ||
+            require('../../../World/NpcObjectIndex').find(World, Number(leaderTargetId)));
+        let target = partyThreat?.actor || commanded;
+        const pvp = partyThreat?.type === 'player' || target && !target.fetchKind;
+        if (target && (target.isDead?.() || PartyAwareness.isCombatAlly(owner, target)
+            || !invoke('GameServer/Bot/AI/ClanCommandParty').canAttack(session, target)
+            || (pvp ? !(target.fetchKarma?.() > 0 || target.fetchPvpFlag?.() > 0)
+                : !target.fetchAttackable?.() || BotRaidSafety.isProtectedRaidEntity(target)))) target = null;
+        if (target && session.botStay && session.stayLocation && distance2d(session.stayLocation, loc(target)) > 900)
+            target = null;
+        const context = { owner, members, holdPosition: !!session.botStay, tank: pulling.puller?.actor };
+        if (!target && !pulling.target) {
+            if (invoke('GameServer/Bot/AI/PendingSweep').tick(session, bot, Generics, BotAI)) return true;
+            if (LiveCombat.prepare(session, Generics, { ...context, pullInMs: pulling.enabled || partySettings.pullMode === 'auto' ? 0 : undefined })) return true;
+        }
+        if (!partyThreat && pulling.enabled && pulling.puller?.session === session && pulling.puller.kind === 'bot') {
+            const action = PartyPulling.tickBotPuller(session, bot, owner, partySettings, Generics, BotAI);
+            if (action.handled) {
+                recordRoleDecision(session, bot, 'party_pull', action.paused || action.action || 'waiting',
+                    { targetId: action.target?.fetchId?.(), phase: pulling.phase });
+                return true;
             }
         }
-
-        if (!acted && role === 'tank' && activePartyThreats.length >= 2 && !isBusy(bot)) {
-            const Commands = invoke('GameServer/Bot/AI/ClanCommandParty');
-            const massAggro = activePartyThreats.every(target => Commands.canTaunt(session, target))
-                ? PartyClassTactics.tankMassAggroAction(bot, activePartyThreats) : null;
-            if (massAggro) {
-                acted = true;
-                recordRoleDecision(session, bot, 'protect_party', massAggro.reason, {
-                    skillId: massAggro.skill.fetchSelfId(),
-                    activeMobs: activePartyThreats.length
-                });
-                castSkillOn(session, bot, Generics, massAggro.target, massAggro.skill, true);
-            }
+        if (!target && !pulling.enabled && partySettings.pullMode === 'auto' && ctx.role === 'tank' &&
+            !ctx.leaderSeated && !session.botStay && !PartyCompanionService.regroupActive(owner)) {
+            target = PartyPulling.nearestFreeMonster(bot, owner)?.target;
         }
-
-        if (!acted && role === 'tank') {
-            const nearbyNpcs = World.fetchNpcsInRadius(bot.fetchLocX(), bot.fetchLocY(), 800);
-            const monsterToAggro = partyThreat?.type === 'npc'
-                ? partyThreat.actor
-                : nearbyNpcs.find((npc) => !BotRaidSafety.isProtectedRaidEntity(npc) && npc.fetchAttackable() && !npc.isDead() && partyActorIds(playerSession).has(npc.fetchDestId()));
-
-            // Aggression is a transfer tool: use it only to take a mob away
-            // from another party member. Once it is already attacking this
-            // tank (including after a normal pull hit), continue normal combat
-            // below instead of repeatedly taunting the same target.
-            if (monsterToAggro && Number(monsterToAggro.fetchDestId?.()) !== Number(bot.fetchId())
-                && invoke('GameServer/Bot/AI/ClanCommandParty').canTaunt(session, monsterToAggro)) {
-                const skill = BotSkillCapabilities.aggressionSkill(bot);
-                if (skill && bot.fetchMp() >= skill.fetchConsumedMp() && !isBusy(bot) && canAttemptAggression(session, monsterToAggro)) {
-                    acted = true;
-                    rememberAggressionAttempt(session, monsterToAggro);
-                    recordRoleDecision(session, bot, 'protect_leader', 'leader_targeted', { targetId: monsterToAggro.fetchId() });
-                    castSkillOn(session, bot, Generics, monsterToAggro, skill, true);
-                } else if (!skill) {
-                    recordRoleDecision(session, bot, 'cannot_taunt', 'no_learned_aggression');
-                    keepRoleDecision = true;
-                } else if (botVitals.mpRatio < 0.25) {
-                    recordRoleDecision(session, bot, 'save_mp', 'low_mp_for_taunt');
-                    keepRoleDecision = true;
-                }
-            }
-        }
-
-        if (!acted && role === 'tank' && activePartyThreats.length > 0 && !isBusy(bot)) {
-            const stun = PartyClassTactics.tankStunAction(bot, activePartyThreats, { protectedRole });
-            if (stun) {
-                acted = true;
-                recordRoleDecision(session, bot, 'protect_party', stun.reason, {
-                    targetId: stun.target.fetchId(),
-                    skillId: stun.skill.fetchSelfId()
-                });
-                castSkillOn(session, bot, Generics, stun.target, stun.skill, true);
-            }
-        }
-
-        // Auto mode retains the lightweight tank fallback. Explicit Off is a
-        // quiet order, not an "avoid overpull" failure that should overwrite
-        // the tank's otherwise useful role status every tick.
-        if (!acted && !partyRaid && role === 'tank' && partySettings.pullMode === 'auto') {
-            const activeMobs = currentPartyAggroMonsters().length;
-            const blockReason = PartyPulling.hasDeadPartyMember(playerSession)
-                ? 'party_revival'
-                : pullBlockReason(session, botVitals, partyVitals, activeMobs, partySettings);
-
-            if (blockReason) {
-                recordRoleDecision(session, bot, 'avoid_overpull', blockReason, { activeMobs });
-                keepRoleDecision = true;
-            } else {
-                const nearbyNpcs = World.fetchNpcsInRadius(player.fetchLocX(), player.fetchLocY(), 900);
-                const candidates = nearbyNpcs.filter(npc => !BotRaidSafety.isProtectedRaidEntity(npc)
-                    && npc.fetchAttackable() && !npc.isDead() && npc.fetchDestId() === undefined
-                    && point(bot).distance(point(npc)) < 900)
-                    .sort((a, b) => point(bot).distance(point(a)) - point(bot).distance(point(b)));
-                const targetMonster = HuntingVisibility.select(session, 'autoPull', bot, candidates).candidate;
-
-                if (targetMonster) {
-                    if (!isBusy(bot)) {
-                        acted = true;
-                        recordRoleDecision(session, bot, 'pull_target', 'safe_pull', {
-                            targetId: targetMonster.fetchId(),
-                            activeMobs
-                        });
-                        BotAI.executeCombat(session, bot, targetMonster, Generics, { basicAttackOnly: true });
-                    }
-                }
-            }
-        }
-
-        if (!acted && partyThreat?.actor && ['mage', 'healer', 'buffer'].includes(role) && !isBusy(bot)) {
-            const crowdControl = PartyClassTactics.supportCrowdControl(bot, activePartyThreats, {
-                primaryTargetId: pulling.target?.fetchId?.() || leaderTargetId
-            });
-            if (crowdControl) {
-                acted = true;
-                recordRoleDecision(session, bot, 'control_add', crowdControl.reason, {
-                    targetId: crowdControl.target.fetchId(),
-                    skillId: crowdControl.skill.fetchSelfId()
-                });
-                castSkillOn(session, bot, Generics, crowdControl.target, crowdControl.skill, true);
-            }
-        }
-
-        if (!acted && !isBusy(bot) && invoke('GameServer/Bot/AI/PartyCombatLootPolicy').idleSupport(bot)) {
-            session.partyCombatLootReadyAt = Date.now();
-        }
-
-        if (!acted && partyThreat?.actor) {
-            const target = partyThreat.actor;
-            const targetId = target.fetchId();
-            const holdSupportLine = !supportCanMeleeAssist(bot, role);
-            if (holdSupportLine) {
-                stopSupportMelee(bot);
+        if (!target) {
+            if (session.currentTargetId && !bot.state.fetchCasts()) {
                 session.currentTargetId = undefined;
                 bot.unselect();
-                recordRoleDecision(session, bot, BotRoles.partyRoleStance(role), 'hold_support_line', {
-                    targetId,
-                    targetType: partyThreat.type,
-                    protectedId: partyThreat.targetId,
-                    threatSource: partyThreat.source || 'targeting_party'
-                });
-                keepRoleDecision = true;
-            } else {
-                // A combat-capable party member owns this tick even if an
-                // earlier hit, cast, or approach is still in flight. Support
-                // roles that hold their line may still follow the formation.
-                acted = true;
             }
-
-            if (!holdSupportLine && session.currentTargetId !== targetId) {
-                if (bot.state?.fetchTowards?.() && !bot.state?.fetchHits?.() && !bot.state?.fetchCasts?.()) {
-                    bot.automation?.abortAll?.(bot);
-                }
-                session.currentTargetId = targetId;
-                bot.select({ id: targetId });
-                recordRoleDecision(session, bot, assistActionForRole(role), 'party_under_attack', {
-                    targetId,
-                    targetType: partyThreat.type,
-                    protectedId: partyThreat.targetId,
-                    threatSource: partyThreat.source || 'targeting_party'
-                });
-            }
-
-            if (!holdSupportLine) {
-                invoke('GameServer/Bot/AI/PartyArcherCombatPolicy').reviewAutoAttack(session, bot, target, {
-                    pvp: partyThreat.type === 'player'
-                });
-            }
-            if (!holdSupportLine && !isBusy(bot)) {
-                const basicAttackOnly = role === 'healer' || role === 'buffer';
-                if (partyThreat.type === 'player') {
-                    BotAI.executePvPCombat(session, bot, target, Generics, { basicAttackOnly });
-                } else {
-                    BotAI.executeCombat(session, bot, target, Generics, {
-                        basicAttackOnly,
-                        playerPartyRaidLeaderSession: playerSession
-                    });
-                }
-            }
+            return false;
         }
-        Object.assign(ctx, { acted, keepRoleDecision });
+        const enemies = pvp || !partyThreat ? [] : currentPartyAggroMonsters().filter(npc =>
+            !BotRaidSafety.isProtectedRaidEntity(npc) && invoke('GameServer/Bot/AI/ClanCommandParty').canAttack(session, npc));
+        LiveCombat.act(session, Generics, { ...context, target, enemies, pvp });
+        const command = session.lastCombatDecision;
+        if (!pvp && command?.action === 'wait' && command.reason === 'no_available_action' &&
+            require('../PartyCombatLootPolicy').idleSupport(bot)) session.partyCombatLootReadyAt = command.at;
+        if (command) recordRoleDecision(session, bot, command.action, command.reason,
+            { targetId: command.targetId, skillId: command.skillId });
+        return true;
     },
 
-    // Pending sweep loot and the leader's selected target (asynchronous lookup).
-    tickLootAndLeaderTarget(ctx) {
-        const { session, bot, Generics, BotAI, playerSession, player, role, partyThreat, leaderTargetId } = ctx;
-        let { acted, keepRoleDecision } = ctx;
-        if (!acted && !partyThreat
-            && invoke('GameServer/Bot/AI/PendingSweep').tick(session, bot, Generics, BotAI)) acted = true;
-
-        if (!acted) {
-            const playerTargetId = leaderTargetId;
-            if (playerTargetId && playerTargetId !== bot.fetchId() && playerTargetId !== player.fetchId() && !supportCanMeleeAssist(bot, role)) {
-                stopSupportMelee(bot);
-                session.currentTargetId = undefined;
-                bot.unselect();
-                recordRoleDecision(session, bot, BotRoles.partyRoleStance(role), 'hold_support_line', { targetId: playerTargetId });
-                keepRoleDecision = true;
-            } else if (playerTargetId && playerTargetId !== bot.fetchId() && playerTargetId !== player.fetchId()) {
-                acted = true;
-                World.fetchUser(playerTargetId).then((user) => {
-                    if (PartyAwareness.leaderCombatTargetId(playerSession, { allowPlayerRaid: true }) !== playerTargetId) return;
-                    if (session.currentTargetId && session.currentTargetId !== playerTargetId) return;
-                    const targetIsTeammate = PartyAwareness.isCombatAlly(playerSession, user);
-
-                    const isAttackablePvPTarget = user.fetchKarma() > 0 || user.fetchPvpFlag() > 0;
-
-                    if (!user.state.fetchDead() && !targetIsTeammate && isAttackablePvPTarget) {
-                        if (session.botStay && session.stayLocation) {
-                            const stayDist = new SpeckMath.Point3D(session.stayLocation.locX, session.stayLocation.locY, session.stayLocation.locZ)
-                                .distance(new SpeckMath.Point3D(user.fetchLocX(), user.fetchLocY(), user.fetchLocZ()));
-                            if (stayDist > 900) {
-                                recordRoleDecision(session, bot, 'hold_position', 'stay_order');
-                                return;
-                            }
-                        }
-
-                        if (session.currentTargetId !== playerTargetId) {
-                            session.currentTargetId = playerTargetId;
-                            bot.select({ id: playerTargetId });
-                            recordRoleDecision(session, bot, assistActionForRole(role), 'pvp_target', { targetId: playerTargetId });
-                        }
-                        invoke('GameServer/Bot/AI/PartyArcherCombatPolicy').reviewAutoAttack(session, bot, user, { pvp: true });
-                        if (isBusy(bot) || !supportCanMeleeAssist(bot, role)) {
-                            return;
-                        }
-                        BotAI.executePvPCombat(session, bot, user, Generics, {
-                            basicAttackOnly: role === 'healer' || role === 'buffer'
-                        });
-                    } else {
-                        if (session.currentTargetId === playerTargetId) {
-                            session.currentTargetId = undefined;
-                            bot.unselect();
-                        }
-                    }
-                }).catch(() => {
-                    World.fetchNpc(playerTargetId).then((npc) => {
-                        if (PartyAwareness.leaderCombatTargetId(playerSession, { allowPlayerRaid: true }) !== playerTargetId) return;
-                        if (session.currentTargetId && session.currentTargetId !== playerTargetId) return;
-                        if ((!BotRaidSafety.isProtectedRaidEntity(npc) || BotRaidSafety.canEngagePlayerPartyRaid(session, npc, playerSession)) && npc.fetchAttackable() && !npc.isDead()) {
-                            if (session.botStay && session.stayLocation) {
-                                const stayDist = new SpeckMath.Point3D(session.stayLocation.locX, session.stayLocation.locY, session.stayLocation.locZ)
-                                    .distance(new SpeckMath.Point3D(npc.fetchLocX(), npc.fetchLocY(), npc.fetchLocZ()));
-                                if (stayDist > 900) {
-                                    recordRoleDecision(session, bot, 'hold_position', 'stay_order');
-                                    return;
-                                }
-                            }
-
-                            if (session.currentTargetId !== playerTargetId) {
-                                session.currentTargetId = playerTargetId;
-                                bot.select({ id: playerTargetId });
-                                recordRoleDecision(session, bot, assistActionForRole(role), assistReasonForRole(role), { targetId: playerTargetId });
-                            }
-                            invoke('GameServer/Bot/AI/PartyArcherCombatPolicy').reviewAutoAttack(session, bot, npc);
-                            if (isBusy(bot) || !supportCanMeleeAssist(bot, role)) {
-                                return;
-                            }
-                            BotAI.executeCombat(session, bot, npc, Generics, {
-                                basicAttackOnly: role === 'healer' || role === 'buffer',
-                                playerPartyRaidLeaderSession: playerSession
-                            });
-                        } else {
-                            if (session.currentTargetId === playerTargetId) {
-                                session.currentTargetId = undefined;
-                                bot.unselect();
-                            }
-                        }
-                    }).catch(() => {
-                        if (session.currentTargetId === playerTargetId) {
-                            session.currentTargetId = undefined;
-                            bot.unselect();
-                        }
-                    });
-                });
-            } else {
-                session.currentTargetId = undefined;
-                bot.unselect();
-            }
-        }
-        Object.assign(ctx, { acted, keepRoleDecision });
-    },
-
-    // Stay order, keeping formation range, ready stance.
     tickIdleFollow(ctx) {
         if (invoke('GameServer/Bot/AI/ClanCommandParty').followLeader(ctx.session, ctx.bot)) return true;
         const { session, bot, playerSession, player, role, distance, impairments, acted, keepRoleDecision } = ctx;

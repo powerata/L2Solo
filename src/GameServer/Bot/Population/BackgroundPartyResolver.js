@@ -92,13 +92,13 @@ function partyRound({ party, members, spot, elapsedMs, spotHunters, timestamp })
 // kills: the mobs the round killed, every mob of a won pull one. items: the drops each
 // member rolled, before the party's loot rule hands them out; limit and maxLoad: its
 // bag's slots and carrying load, the C4 pickup rule's (RoundLoot.keep).
-function distributeRewards({ members, spot, kills: killCount, defeatedNpcIds = [], overhitContexts = [], rng, timestamp }) {
+function distributeRewards({ members, spot, kills: killCount, defeatedNpcIds = [], overhitContexts = [], swept, rng, timestamp }) {
     const rates = ProgressionRates.profile();
     const levels = members.map((state) => Number(state.level || 1));
     const profiles = members.map((state) => ColdCombatProfile.fightProfile(state, timestamp));
     const spoilerIndex = members.findIndex((state) => BotRoles.isSpoiler(state));
     const kills = Array.from({ length: killCount }, (_, index) => ({
-        npcSelfId: defeatedNpcIds[index],
+        npcSelfId: defeatedNpcIds[index], swept: !swept || !!swept[index],
         overhitContext: overhitContexts[index]
     }));
     const rewards = ColdKillRewards.roll({
@@ -520,6 +520,7 @@ const BackgroundPartyResolver = {
         // The bottles each member drank (BackgroundResolver.startColdPotion):
         // the save debits them from its stored stock, as the solo round's.
         const memberPotions = new Map();
+        const memberSkillItems = new Map();
         const memberSoulCrystals = new Map();
         const helperRecoveries = raidCombatActive && admission?.held
             ? require('../../Clan/ClanRaidHelperRecovery').recover(party, members, timestamp) : new Map();
@@ -551,7 +552,14 @@ const BackgroundPartyResolver = {
         });
         // Raid preparation casts its own buffs; an ordinary hunt casts them between fights.
         const huntBuffs = raid || pending ? null : BackgroundResolver.castHuntPartyBuffs(combatMembers, clock.at);
-        if (huntBuffs) combatMembers = huntBuffs.members;
+        if (huntBuffs) {
+            for (const [id, items] of huntBuffs.reagents) memberSkillItems.set(id, items);
+            combatMs += huntBuffs.durationMs;
+            combatMembers = ColdClock.advanceAll(clock, huntBuffs.members, huntBuffs.durationMs, 'standing', huntRates);
+            skillUses += huntBuffs.casts;
+            summonUses += huntBuffs.summonCasts;
+            musicUses += huntBuffs.musicCasts;
+        }
         const clanHelpers = new Map(huntBuffs?.clanHelpers);
         // A party rests between fights, never in one, as hot (HotBackgroundParty:
         // no target, nothing incoming): a member below its line, or a summoner
@@ -582,7 +590,7 @@ const BackgroundPartyResolver = {
         const linesCrossed = (fought) => {
             for (let index = 0; index < fought.length; index++) {
                 const member = fought[index], state = members[index];
-                if (!(member.shotActions > 0) && !member.drunkPotions) continue;
+                if (!(member.shotActions > 0) && !member.drunkPotions && !member.skillItems) continue;
                 const id = state.characterId;
                 if (!lineStart.has(id)) lineStart.set(id, Situations.roundFacts(state));
                 const facts = Situations.roundFacts({ ...state, inventory: member.state.inventory },
@@ -596,6 +604,7 @@ const BackgroundPartyResolver = {
         // The step's bound, or the end of the fight a round ends at (ended: what ended it there).
         let bound = timestamp, ended = null;
         let mobsKilled = 0;
+        const swept = [];
         for (let i = 0; i < fightBudget; i++) {
             if (lastFight && !pending) break;
             // The first fight starts in any round; a new mob needs a whole one of the share and its walk.
@@ -669,6 +678,11 @@ const BackgroundPartyResolver = {
                     if (peer) clanHelpers.set(id, peer.state.characterId);
                 }
                 memberShotActions.set(id, (memberShotActions.get(id) || 0) + Number(member.shotActions || 0));
+                if (member.skillItems) {
+                    const spent = memberSkillItems.get(id) || {};
+                    for (const [itemId, n] of Object.entries(member.skillItems)) spent[itemId] = (spent[itemId] || 0) + n;
+                    memberSkillItems.set(id, spent);
+                }
                 if (member.drunkPotions) {
                     const drunk = memberPotions.get(id) || {};
                     for (const [selfId, count] of Object.entries(member.drunkPotions)) {
@@ -690,6 +704,7 @@ const BackgroundPartyResolver = {
                     coldCombat: {
                         ...(member.state.stats?.coldCombat || ColdCombatProfile.seedSnapshot(member.state, foughtAt + healedMs)),
                         effects: member.profile.effects || member.state.stats?.coldCombat?.effects || [],
+                        summon: member.summon || null,
                         cooldowns: member.cooldowns,
                         // The bottle it drank runs on: the next one waits for it (coldPotionRuns).
                         ...(member.potionUntil ? { potionUntil: member.potionUntil } : {}),
@@ -699,7 +714,7 @@ const BackgroundPartyResolver = {
                 }
             }));
             // The members stood through the fight and the gap's heals (the clock to their end).
-            combatMembers = ColdClock.advanceAll(clock, combatMembers, foughtMs, 'standing', huntRates);
+            combatMembers = ColdClock.advanceAll(clock, combatMembers, foughtMs, 'standing', huntRates, encounter.members);
             combatMembers = ColdClock.advanceAll(clock, combatMembers, healedMs, 'standing', huntRates);
             if (encounter.won) {
                 wins += 1;
@@ -709,6 +724,7 @@ const BackgroundPartyResolver = {
                 for (let kill = 1; kill <= paid; kill++) {
                     if (Number(encounter.debug?.mobSelfId) > 0) defeatedNpcIds.push(Number(encounter.debug.mobSelfId));
                     overhitContexts.push(kill === paid ? encounter.debug?.overhitContext || null : null);
+                    swept.push(encounter.swept[kill - 1]);
                 }
             }
             else if (!pending) losses += 1;
@@ -735,7 +751,7 @@ const BackgroundPartyResolver = {
         const doneAt = ColdClock.end(clock, bound);
         if (!restUntil) combatMembers = ColdClock.advanceAll(clock, combatMembers, doneAt - clock.at, 'standing', huntRates);
 
-        const rewards = distributeRewards({ members, spot, kills: mobsKilled, defeatedNpcIds, overhitContexts, rng, timestamp });
+        const rewards = distributeRewards({ members, spot, kills: mobsKilled, defeatedNpcIds, overhitContexts, swept, rng, timestamp });
         const memberResults = [];
         const events = [];
         let deaths = 0;
@@ -852,6 +868,7 @@ const BackgroundPartyResolver = {
                         // Only the member who held aggro or landed a buff, never the telemetry owner by default.
                         ...(wins && clanHelpers.has(Number(state.characterId)) ? { clanHelpId: clanHelpers.get(Number(state.characterId)) } : {}),
                         shotActions: memberShotActions.get(Number(state.characterId)) || 0,
+                        ...(memberSkillItems.has(Number(state.characterId)) && { skillItems: memberSkillItems.get(Number(state.characterId)) }),
                         drunkPotions: memberPotions.get(Number(state.characterId)) || null,
                         // The worker delivers member results, not the outer
                         // aggregate. Carry combat totals on this owner only.

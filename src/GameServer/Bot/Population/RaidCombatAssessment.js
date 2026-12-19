@@ -157,7 +157,7 @@ function equipmentFailures(members, roleFor = Roles.inferRole, readinessCache = 
     return [...failures];
 }
 
-function assessment(members, spot, { timestamp = Date.now(), maxFightSeconds = 720, reserve = 1.3,
+function assessment(members, spot, { timestamp = Date.now(), maxFightSeconds, reserve = 1.3,
     preparation = null, fundSupplies = false, roleFor = Roles.inferRole, compositionReady = true,
     levelAllowed = () => true, readinessCache = null, offenseEstimate = null, coreMemberIds = null } = {}) {
     const reasons = [], unchecked = [];
@@ -182,7 +182,9 @@ function assessment(members, spot, { timestamp = Date.now(), maxFightSeconds = 7
     const fighters = fightersFor(prep, roleFor);
     const coreFighters = fighters.filter(f => core(f.state));
     // Reuse the single set of prepared profiles for independent failures.
-    const estimate = offenseEstimate || damageEstimate(fighters.filter(f => f.role !== 'healer'), npc);
+    const estimate = offenseEstimate || damageEstimate(fighters.filter(f => f.role !== 'healer'), npc, {
+        offenseFor: require('../../Clan/ClanRaidOffense').forRaid(fighters, prep.at, attack), maxFightSeconds
+    });
     const { attacks, grossDps, regen, adds, addSeconds, seconds } = estimate;
     if (!Number.isFinite(grossDps) || !Number.isFinite(regen) || fighters.some(f =>
         ![f.profile.pDef, f.profile.maxHp].every(v => Number.isFinite(v) && v > 0))) {
@@ -225,7 +227,9 @@ function assessment(members, spot, { timestamp = Date.now(), maxFightSeconds = 7
         fail('raid_fight_too_long'); unchecked.push('healing', 'supplies');
         return result({ grossDps, regen, defense });
     }
-    if (seconds > maxFightSeconds) {
+    // The forecast horizon is not a deadline. An explicit limit supplied
+    // by the caller still applies (e.g. the configured free-raid search).
+    if (maxFightSeconds != null && seconds > maxFightSeconds) {
         fail('raid_fight_too_long'); unchecked.push('healing', 'supplies');
         return result({ seconds, grossDps, regen, defense });
     }

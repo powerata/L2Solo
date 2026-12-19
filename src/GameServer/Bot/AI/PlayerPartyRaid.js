@@ -1,3 +1,4 @@
+const LiveCombat = require('../CombatAI/LiveCombat');
 const Safety = invoke('GameServer/Bot/AI/BotRaidSafety');
 const posture = invoke('GameServer/Actor/Generics/Posture');
 const Combat = invoke('GameServer/Bot/AI/PartyRaidCombat');
@@ -8,8 +9,6 @@ const Tactics = invoke('GameServer/Bot/AI/BotPvpTactics');
 const Restrictions = invoke('GameServer/Effects/EffectRestrictions');
 const Awareness = invoke('GameServer/Bot/AI/PartyAwareness');
 const Revival = invoke('GameServer/Bot/AI/PartyRevivalService');
-const RaidHealQueue = invoke('GameServer/Bot/AI/RaidHealQueue');
-const PartyHeal = invoke('GameServer/Bot/AI/PartyHealPolicy');
 
 const ratio = actor => Number(actor.fetchHp()) / Math.max(1, Number(actor.fetchMaxHp()));
 const location = actor => ({ locX: actor.fetchLocX(), locY: actor.fetchLocY(), locZ: actor.fetchLocZ() });
@@ -115,7 +114,7 @@ function tick(session, bot, Generics, AI, now = Date.now()) {
     if (!Restrictions.canUseBasicAction(bot)) return true;
     if (bot.state.fetchCasts?.() && !Restrictions.canCast(bot)) bot.attack?.abortCast?.(session, bot);
     if (bot.state.fetchCasts?.() && owner.partyRevivalAttempt?.providerId === bot.fetchId()) {
-        Revival.tick(session, owner, Generics);
+        Revival.tick(session, owner, Generics, { raidPlan: plan, tank: assignedTank.actor });
     }
     if (bot.state.fetchCasts?.()) return true;
     // Foreign raids preserve the existing escape rule. Field monsters already
@@ -125,57 +124,15 @@ function tick(session, bot, Generics, AI, now = Date.now()) {
         Safety.retreat(session, bot, incoming);
         return true;
     }
-    const near = members.filter(member => Threats.distance(bot, member.actor) <= 1800);
-    const raidTank = raid.phase === 'combat' && members.includes(assignedTank) ? assignedTank.actor : null;
-    if (session.playerRaidResurrectionRecovery && ratio(bot) >= 0.65) session.playerRaidResurrectionRecovery = false;
-    if (Tactics.support(session, bot, { owner, members: near, castMembers: members, threats: [], raid: true, raidTank }, Generics, now)) {
-        decision(session, 'raid_support', null, now);
-        return true;
-    }
-    // The common support selector casts only in range. Approach a wounded
-    // member through native movement instead of leaving a low-HP opener stuck.
-    if (Roles.inferRole(bot) === 'healer' && !Awareness.underDirectNpcAttack(session) && Restrictions.canMove(bot)) {
-        const [wounded] = RaidHealQueue.targets(near, raidTank);
-        const rescue = wounded && wounded === raidTank && ratio(wounded) <= PartyHeal.RAID_TANK_RESCUE_AT;
-        const emergency = wounded && (rescue || PartyHeal.emergency(wounded.fetchMaxHp() - wounded.fetchHp(), wounded.fetchMaxHp()));
-        const heal = wounded && invoke('GameServer/Bot/AI/BotSkillCapabilities').healSkills(bot)
-            .filter(skill => Tactics.usable(bot, skill))
-            .filter(skill => skill.fetchTargetKind() !== 'ally' || Tactics.alliedForHeal(bot, wounded))
-            .filter(skill => !skill.fetchSemantic?.()?.hot || (rescue && RaidHealQueue.direct(skill))
-                || !invoke('GameServer/Bot/AI/BotSkillIntent').equivalentActive(wounded, skill, { emergency }))
-            .sort((a, b) => (rescue ? Number(RaidHealQueue.direct(b)) - Number(RaidHealQueue.direct(a))
-                || RaidHealQueue.castMs(bot, a) - RaidHealQueue.castMs(bot, b) : 0)
-                || Number(b.fetchPower?.() || 0) - Number(a.fetchPower?.() || 0))[0];
-        const healRange = heal && (heal.fetchTargetKind() === 'friendly' ? Number(heal.fetchDistance())
-            : Number(heal.fetchSemantic?.()?.radius || heal.fetchDistance() || 900));
-        const approach = heal && (Threats.distance(bot, wounded) > healRange || heal.fetchTargetKind() === 'friendly'
-            && invoke('GameServer/Automation').needsGeodataApproach(session, bot, wounded));
-        if (approach) {
-            if (bot.state.fetchTowards?.() && session.lastDecision?.action === 'raid_heal_approach'
-                && session.lastDecision.targetId === wounded.fetchId()) return true;
-            Tactics.stop(session, bot);
-            posture(session, bot, false);
-            bot.moveTo({ from: location(bot), to: location(wounded), targetActor: wounded });
-            decision(session, 'raid_heal_approach', wounded, now);
-            return true;
-        }
-    }
-    if (session.playerRaidResurrectionRecovery) {
-        bot.automation.replenishVitals(bot);
-        return hold(session, bot, 'raid_resurrection_recovery', boss, now);
-    }
-    const revival = Revival.tick(session, owner, Generics);
+    if (session.playerRaidResurrectionRecovery && ratio(bot) >= .65) session.playerRaidResurrectionRecovery = false;
+    const revival = Revival.tick(session, owner, Generics, { raidPlan: plan, tank: assignedTank.actor });
     if (revival.handled) {
         decision(session, 'raid_resurrect', revival.target || Safety.raidEntityByObjectId(revival.targetId), now);
         return true;
     }
     if (group && Commands.handleMovement(session, bot)) return true;
-    if (raid.phase === 'opening' && Combat.rechargeParty(session, bot, Generics, {
-        owner, members: near, combat: false
-    }, now)) {
-        session.roleDecision = { role: Roles.inferRole(bot), ...session.lastDecision, reason: 'raid_recharge' };
-        return true;
-    }
+    if (!group && raid.phase === 'opening' && LiveCombat.prepare(session, Generics,
+        { owner, members, tank: assignedTank.actor, mode: 'raid', now, pullInMs: 0 })) return true;
     if (group && Commands.prepareRaid(group, session, Generics, raid.bossId, { combat: raid.phase === 'combat' })) {
         decision(session, 'raid_party_preparing', boss, now);
         return true;
@@ -216,13 +173,9 @@ function tick(session, bot, Generics, AI, now = Date.now()) {
             }
         }
     }
-    if (incoming && !Safety.isProtectedRaidEntity(incoming) && session !== assignedTank) {
-        if (!bot.state.fetchTowards?.() && !bot.state.fetchHits?.()) AI.executeCombat(session, bot, incoming, Generics, { party: true });
-        return true;
-    }
-    Combat.tick(session, bot, Generics, AI, { owner: commander, supportOwner: owner, members, near, raidPlan: plan,
-        supportAnchor: group ? members.find(s => Threats.distance(s.actor, commander.actor) <= 1800) || members[0] : undefined,
-        raidTank: assignedTank, playerLeader: commander, combatBuffs: Combat.combatRaidBuffs }, now);
+    const enemies = incoming && !Safety.isProtectedRaidEntity(incoming) ? [incoming] : [];
+    LiveCombat.act(session, Generics, { owner, members, raidPlan: plan, tank: assignedTank.actor, enemies, now });
+    session.lastDecision = session.lastCombatDecision;
     session.roleDecision = { role: Roles.inferRole(bot), ...session.lastDecision, reason: session.lastDecision?.action };
     return true;
 }

@@ -2,7 +2,7 @@
 // Where a measured hunt's time and deaths go, per cell of the hunt table: the
 // same hunt the builder runs (generate-spot-table hunt, the lift on), watched
 // through the module objects the cold resolver calls (BackgroundResolver.resolveSolo
-// per step, BotEncounterReadiness at each fight's start, ColdClassPolicy.select
+// per step, BotEncounterReadiness at each fight's start, Encounter.decideTurn
 // per bot action, RestPolicy.needsRest), so the fight is the game's code,
 // unchanged. Per hunt: the wall clock split into fight, walk, rest, death
 // recovery and other (a round's combat lies in the interval before its
@@ -24,7 +24,7 @@ const BR = invoke('GameServer/Bot/Population/BackgroundResolver');
 const ColdClock = invoke('GameServer/Bot/Population/ColdClock');
 const ER = invoke('GameServer/Bot/AI/BotEncounterReadiness');
 const RP = invoke('GameServer/Bot/AI/RestPolicy');
-const CCPol = invoke('GameServer/Bot/Population/ColdClassPolicy');
+const Encounter = invoke('GameServer/Bot/CombatAI/input/ColdEncounter');
 const Diagnostics = require('../../../src/GameServer/Bot/Economy/EconomyDiagnostics');
 const PopulationConfig = require('../../../src/GameServer/Bot/Population/PopulationConfig');
 
@@ -70,7 +70,7 @@ const hpOrMp = need => need.hp < RP.THRESHOLDS.solo.hp ? 'hp' : 'mp';
 // past the hunt's end, would have taken as its budget.
 function watchHunt({ spot, line, level, form, hours, classId, kit }) {
     const end = START + hours * 3600000;
-    const real = { resolveSolo: BR.resolveSolo, atVitals: ER.atVitals, evaluate: ER.evaluate, needsRest: RP.needsRest, select: CCPol.select,
+    const real = { resolveSolo: BR.resolveSolo, atVitals: ER.atVitals, evaluate: ER.evaluate, needsRest: RP.needsRest, result: Encounter.decideTurn,
         diagnostics: PopulationConfig.developerDiagnostics };
     let rec = null, prev = null, mark = null, stepNeed = null;
     const fresh = () => ({ parts: { fight: 0, walk: 0, rest: 0, death: 0, other: 0 }, edgeMs: { before: 0, tail: 0 },
@@ -147,11 +147,12 @@ function watchHunt({ spot, line, level, form, hours, classId, kit }) {
         else if (mark && mark.actions > 0) stepNeed = out ? { hp: hpRatio, mp: mpRatio } : null;
         return out;
     };
-    CCPol.select = (profile, context) => {
-        const selected = real.select(profile, context);
-        if (!context?.prepare && mark) {
-            rec.seen.fp ||= profile;
-            const skill = selected?.skill || null, key = skill ? String(skill.selfId) : 'weapon';
+    Encounter.decideTurn = (fighter, context) => {
+        const selected = real.result(fighter, context);
+        if (mark) {
+            rec.seen.fp ||= fighter.profile;
+            const skill = selected.action === 'cast' && selected.skillId;
+            const key = skill ? String(skill) : selected.action === 'basic_attack' ? 'weapon' : selected.action;
             mark.actions += 1;
             if (skill) mark.casts += 1;
             mark.skills[key] = (mark.skills[key] || 0) + 1;
@@ -169,7 +170,7 @@ function watchHunt({ spot, line, level, form, hours, classId, kit }) {
         Object.assign(BR, { resolveSolo: real.resolveSolo });
         Object.assign(ER, { atVitals: real.atVitals, evaluate: real.evaluate });
         RP.needsRest = real.needsRest;
-        CCPol.select = real.select;
+        Encounter.decideTurn = real.result;
         PopulationConfig.developerDiagnostics = real.diagnostics;
         Diagnostics.reset();
     }

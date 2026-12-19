@@ -306,7 +306,7 @@ function endPlayerPartyRaid(leaderSession) {
         Tactics.stop(member, member.actor);
         Tactics.followSummon(member, member.actor);
         for (const key of ['currentTargetId', 'incomingThreatId', 'incomingThreatAt', 'fleeStart',
-            'fleeDestination', 'raidSafetyResumePlan', 'playerRaidRetreatAt', 'pendingSupportApproach',
+            'fleeDestination', 'raidSafetyResumePlan', 'playerRaidRetreatAt',
             'pendingPartyChatResult', 'lastFollowMoveTarget', 'playerRaidResurrectionRecovery']) delete member[key];
         member.actor.unselect?.();
         member.plan = 'following';
@@ -472,44 +472,22 @@ function hasControlledRaidMinion(target) {
     const boss = raidBossFor(target);
     if (!boss) return false;
     const raid = { bossId: objectId(boss), bossTemplateId: templateId(boss) };
-    const EffectStore = invoke('GameServer/Effects/EffectStore');
+    const effects = invoke('GameServer/Effects/EffectStore');
     const minions = raidEntities(raid).filter(npc => isRaidMinion(npc) && !npc.isDead?.());
-    return minions.length > 1 && minions.some((npc) => {
-        const impairments = EffectStore.impairments(npc);
-        return impairments.disabled;
-    });
+    return minions.length > 1 && minions.some(npc => effects.impairments(npc).disabled);
 }
 
 function botClanRaidCombatPlan(ownerSession, target) {
     const boss = raidBossFor(target);
-    if (!boss || boss.isDead?.()) {
-        if (ownerSession) ownerSession.backgroundRaidTactics = undefined;
-        return null;
-    }
+    if (!boss || boss.isDead?.()) return null;
     const raid = { bossId: objectId(boss), bossTemplateId: templateId(boss) };
-    const EffectStore = invoke('GameServer/Effects/EffectStore');
     const minions = raidEntities(raid)
         .filter((npc) => isRaidMinion(npc) && !npc.isDead?.()
             && !require('../../RaidBoss/GrandBossRules').isPassive(npc))
         .sort((left, right) => Number(objectId(left) || 0) - Number(objectId(right) || 0));
-    let state = ownerSession?.backgroundRaidTactics;
-    if (!state || Number(state.bossId || 0) !== Number(raid.bossId || 0)) {
-        state = { bossId: raid.bossId, focusMinionId: null };
-    }
-    const Priority = require('./RaidMinionPriority');
-    const hardControlled = Priority.sleeping;
-    let focusMinion = minions.find(npc => Priority.heals(npc) && !hardControlled(npc)) || minions.find((npc) => (
-        Number(objectId(npc)) === Number(state.focusMinionId || 0) && !hardControlled(npc)
-    ));
-    if (!focusMinion) focusMinion = minions.find((npc) => !hardControlled(npc))
-        || (minions.length === 1 ? minions[0] : null);
-    state.focusMinionId = objectId(focusMinion);
-    if (ownerSession) ownerSession.backgroundRaidTactics = state;
     return {
         boss,
         minions,
-        focusMinion,
-        controlTargets: minions.filter((npc) => npc !== focusMinion),
         raid
     };
 }

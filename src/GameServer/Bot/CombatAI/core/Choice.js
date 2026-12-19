@@ -1,6 +1,6 @@
 'use strict';
 
-const { available } = require('./Kit');
+const { available, manaCost } = require('./Kit');
 const { distance, freeToMove } = require('./Scene');
 
 // Priority compares different needs. Merit only compares alternatives for
@@ -10,7 +10,7 @@ const priorities = {
     escapeControl: 95, defensive: 94, interrupt: 82, cleanse: 81, activate: 80,
     hateMana: 79, healTank: 78, healerMana: 77, heal: 76, revive: 74,
     preparation: 73, burst: 73, formation: 73, summon: 72, convert: 71, pet: 70, control: 69, recharge: 68, restore: 67,
-    pickup: 63, spoil: 65, sweep: 64, debuff: 62, buff: 60, flank: 55, strike: 50, rest: 40, idle: 0
+    pickup: 63, spoil: 65, sweep: 64, debuff: 62, buff: 60, flank: 55, charge: 51, strike: 50, rest: 40, idle: 0
 };
 const pvpPriorities = { interrupt: 97, control: 84, debuff: 73, buff: 45 };
 const raidPriorities = { recoverBoss: 103, healTank: 83, revive: 80 };
@@ -36,7 +36,7 @@ class Choice {
         const permission = command.ability ?? command.action;
         if (!allowed.has(permission)) return;
         const priority = this.weights[need] ?? priorities[need];
-        if (self.sitting && !wakeFor.has(need) && command.action !== 'stand' && !['idle', 'rest'].includes(need)) return;
+        if (self.sitting && !wakeFor.has(need) && command.action !== 'stand' && command.action !== 'wait') return;
         if (!this.trace && this.best && this.best.priority > priority) return;
         const candidate = { ...command, need, priority, merit, approach: !!command.approach };
         if (preferable(candidate, this.best)) this.best = candidate;
@@ -47,11 +47,11 @@ class Choice {
     // Moving consumes this turn. A cast is reconsidered on the next snapshot.
     cast(need, skill, target, reason, merit = 0, details = {}) {
         const { self, state, pending, allowed } = this.scene;
-        if (!skill || !allowed.has(skill.ability) || !target || target.visible === false) return;
-        if (!available(self, skill)) return;
+        if (!skill || !allowed.has(skill.ability) || !target || target.visible === false || target.forbiddenSkills?.has(skill.id)) return;
+        if (!available(self, skill) || (skill.rule.requires?.charges ?? 0) > (self.charges ?? 0)) return;
         const effect = skill.rule.stackFamily || skill.rule.effect;
         if (coordinated.has(skill.ability)
-            && pending(skill.ability, target.id, skill.ability === 'buff' ? effect : undefined)) return;
+            && pending(skill.ability, target.id, skill.ability === 'buff' ? effect : skill.ability === 'control' ? skill.rule.effect : undefined)) return;
         const range = skill.range;
         const gap = distance(self, target);
         if (!Number.isFinite(gap)) return;
@@ -59,7 +59,7 @@ class Choice {
         if (approach && (!allowed.has('reposition') || !freeToMove(self) || target.reachable === false
             || state.threats.length && self.kit.caster || skill.rule.sourceTarget === 'aura')) return;
         this.offer(need, { action: approach ? 'reposition' : 'cast', ability: skill.ability,
-            targetId: target.id, skillId: skill.id, level: skill.level, range, approach, reason,
+            targetId: target.id, skillId: skill.id, level: skill.level, mpCost: manaCost(self, skill), range, approach, reason,
             ...details }, merit);
     }
 

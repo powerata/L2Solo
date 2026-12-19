@@ -6,6 +6,8 @@ const Gear = invoke('GameServer/Bot/AI/GearAcquisitionPlanner');
 const Shots = invoke('GameServer/Inventory/ShotStock');
 const Rules = invoke('GameServer/Skills/C4SkillRules');
 const Buffs = invoke('GameServer/Bot/AI/PartyBuffLoadout');
+const Selection = require('../CombatAI/profiles/Professions');
+const SkillItems = require('../CombatAI/SkillItems');
 const Capabilities = require('../../Clan/ClanCandidateCapabilities');
 const Rewards = require('../../Actor/PartyRewardMath');
 const Supply = require('./RaidSupplyPolicy');
@@ -22,23 +24,36 @@ const recruitLevelAllowed = (s, bossLevel, source = null) => levelAllowed(s, bos
     && Number(s.level) <= GrandBosses.maxLevel(source, bossLevel + 7);
 const criminal = s => !!s?.stats?.pkProfile || !!s?.pkProfile || ['pk', 'pk_hunting'].includes(s?.stats?.strategy)
     || Number(s?.stats?.karma ?? s?.karma) > 0 || Number(s?.stats?.pk ?? s?.pk) > 0;
-const role = s => Roles.isPartyMusicFighter(s) ? 'damage'
-    : Roles.inferRole(s) === 'tank' ? 'tank'
-        : ['healer', 'buffer'].includes(Roles.inferRole(s)) && Capabilities.learnedSkills(s).some(Capabilities.healingSkill)
-            ? 'healer' : ['dps', 'spoiler', 'crafter', 'archer', 'dagger'].includes(Roles.inferRole(s)) ? 'damage' : null;
+function role(s) {
+    const type = Roles.inferRole(s);
+    if (type === 'tank') return 'tank';
+    if (Roles.isPartyMusicFighter(s) || ['dps', 'spoiler', 'crafter', 'archer', 'dagger', 'mage'].includes(type)) return 'damage';
+    return ['healer', 'buffer'].includes(type) && Capabilities.learnedSkills(s).some(Capabilities.healingSkill) ? 'healer' : null;
+}
+
+function learnedNuke(s) {
+    const { primary, alternative } = Selection.profileFor(Roles.roleClassId(s), 'mage');
+    return primary && Capabilities.learnedSkills(s).some(skill => !skill.passive && skill.spell
+        && (skill.selfId === primary || skill.selfId === alternative) && skill.power > 0
+        && (!skill.itemCount || SkillItems.count(s.inventory, skill.itemId) >= skill.itemCount));
+}
 
 function candidatePower(s) {
     if (role(s) !== 'damage') return Gear.combatReadiness(s).effectiveLevel || s.level;
     const weapon = Object.values(s.inventory || {}).find(i => (i.equipped || i.equippedCount > 0) && [7, 14].includes(Number(i.slot)));
     const stats = require('../../Item/ItemTemplateIndex').find(invoke('GameServer/DataCache').items, weapon?.selfId)?.stats;
+    if (Roles.inferRole(s) === 'mage') return Priority.magePower(s, stats);
     return Number(stats?.pAtk || 0) * Number(stats?.atkSpd || 300) * (1 + Number(s.level) / 100);
 }
 
 function candidateReady(s, timestamp = Date.now()) {
-    if (!available(s, timestamp) || !role(s) || !(Supply.cash(s) > 0)) return false;
-    if (role(s) === 'tank') return tankArmor(s).length === 0;
+    if (!available(s, timestamp) || !(Supply.cash(s) > 0)) return false;
+    const wanted = role(s);
+    if (!wanted) return false;
+    if (wanted === 'tank') return tankArmor(s).length === 0;
+    if (wanted !== 'damage') return true;
+    if (Roles.inferRole(s) === 'mage' && !learnedNuke(s)) return false;
     const readiness = Gear.combatReadiness(s);
-    if (role(s) !== 'damage') return true;
     const shot = Shots.planForState(s);
     return readiness.hasWeapon && shot.perAction > 0;
 }
@@ -67,9 +82,11 @@ function compatible(a, b, assess, timestamp) {
     });
 }
 
-function hasRaidBuffs(members) {
+function hasRaidBuffs(members, mages, fighters) {
     const all = (1 << members.length) - 1;
-    let might = 0, shield = 0;
+    // Keep the all-physical group's coverage. In caster or mixed parties
+    // only actual users of each damage channel require the matching buff.
+    const missing = { might: mages ? fighters : all, shield: all, empower: mages, acumen: mages };
     for (let i = 0; i < members.length; i++) {
         const source = members[i];
         let clanRecipients;
@@ -78,8 +95,7 @@ function hasRaidBuffs(members) {
             const semantic = Rules.resolveCached(skill);
             if (semantic.effectType !== 'buff' || !['friendly', 'party', 'ally'].includes(semantic.target)) continue;
             const family = Buffs.family(semantic.effect, semantic.stackFamily);
-            if (family !== 'might' && family !== 'shield') continue;
-            if ((family === 'might' ? might : shield) === all) continue;
+            if (!missing[family]) continue;
             let recipients = all;
             if (semantic.target === 'ally' || semantic.sourceTarget === 'clan') {
                 // A clan aura includes its caster, but two clanless bots
@@ -93,24 +109,34 @@ function hasRaidBuffs(members) {
                 }
                 recipients = clanRecipients;
             }
-            if (family === 'might') might |= recipients;
-            else shield |= recipients;
-            if (might === all && shield === all) return true;
+            missing[family] &= ~recipients;
+            if (!(missing.might | missing.shield | missing.empower | missing.acumen)) return true;
         }
     }
     return false;
 }
 
 function composition(members) {
-    const tanks = members.filter(s => role(s) === 'tank');
-    const healers = members.filter(s => role(s) === 'healer');
-    const damage = members.filter(s => role(s) === 'damage');
-    const aggression = tanks.some(s => Capabilities.learnedSkills(s).some(skill => !skill.passive
-        && [28, 18].includes(Number(skill.selfId))));
+    let tanks = 0, healers = 0, damage = 0, mages = 0, fighters = 0;
+    let aggression = false, learned = true;
+    for (let i = 0; i < members.length; i++) {
+        const member = members[i], type = role(member);
+        if (type === 'tank') {
+            tanks++;
+            aggression ||= Capabilities.learnedSkills(member).some(skill => !skill.passive && [28, 18].includes(Number(skill.selfId)));
+        } else if (type === 'healer') healers++;
+        else if (type === 'damage') {
+            damage++;
+            if (Roles.inferRole(member) === 'mage') {
+                learned &&= !!learnedNuke(member);
+                mages |= 1 << i;
+            } else fighters |= 1 << i;
+        }
+    }
     const ready = members.length === 9 && new Set(members.map(id)).size === 9
-        && tanks.length === 1 && healers.length === 2 && damage.length === 6 && aggression
-        && Rewards.validMemberIndexes(members.map(s => Number(s.level))).length === 9 && hasRaidBuffs(members);
-    return { ready, tanks: tanks.length, healers: healers.length, damage: damage.length,
+        && tanks === 1 && healers === 2 && damage === 6 && aggression && learned
+        && Rewards.validMemberIndexes(members.map(s => Number(s.level))).length === 9 && hasRaidBuffs(members, mages, fighters);
+    return { ready, tanks, healers, damage,
         reason: ready ? 'raid_ready' : 'raid_roles_or_learned_skills_missing' };
 }
 
@@ -214,15 +240,29 @@ function* candidateSteps(candidates, cooldowns, tankCursor, timestamp, coverage 
                 // replacing the tank's equipment. Both variants replace ordinary
                 // slots inside the same eight-roster/72-member search budget.
                 for (const window of [upper, upper === 7 ? 6 : upper + 1]) {
-                    const healing = [], fighters = [], low = priorityTank.level + window - 7, high = priorityTank.level + window;
+                    const healing = [], fighters = [], casters = [], physical = [];
+                    const low = priorityTank.level + window - 7, high = priorityTank.level + window;
+                    let empower = false, acumen = false;
                     for (const [list, target] of [[healers, healing], [damage, fighters]]) for (const state of list) {
-                        if (state.level >= low && state.level <= high) target.push(state);
+                        if (state.level >= low && state.level <= high) {
+                            target.push(state);
+                            const hint = hints.get(id(state));
+                            if (target === fighters) (hint.mage ? casters : physical).push(state);
+                            else {
+                                empower ||= hint.magic.has('empower');
+                                acumen ||= hint.magic.has('acumen');
+                            }
+                        }
                         yield;
                     }
-                    const pair = yield* Priority.supportPair(healing, hints);
-                    fighters.sort((a, b) => hints.get(id(b)).score - hints.get(id(a)).score || id(a) - id(b)); yield;
-                    if (pair && fighters.length >= 6) {
-                        const members = [priorityTank, ...pair, ...fighters.slice(0, 6)];
+                    // Reuse the two existing shortlist slots. Other cohorts
+                    // retain the normal coverage rotation for mixed parties.
+                    const magic = empower && acumen && casters.length >= 6 && (window === upper || physical.length < 6);
+                    const group = magic ? casters : physical.length >= 6 ? physical : fighters;
+                    const pair = yield* Priority.supportPair(healing, hints, magic || physical.length < 6);
+                    group.sort((a, b) => hints.get(id(b)).score - hints.get(id(a)).score || id(a) - id(b)); yield;
+                    if (pair && group.length >= 6) {
+                        const members = [priorityTank, ...pair, ...group.slice(0, 6)];
                         if (pick(members) && priorityKey === null) priorityKey = members.map(id).join(':');
                     }
                 }

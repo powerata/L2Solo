@@ -43,6 +43,8 @@ const MOB_IMPAIRMENTS = { hard_control: 'disabled', sleep: 'disabled', root: 'ro
 function coldMobFight(mob, saved = null) {
     const { skills, aiType } = mobChoice(mob);
     return { skills, mp: saved ? Number(saved.mp ?? mob.maxMp) || 0 : Number(mob.maxMp) || 0, mpAt: 0,
+        engaged: saved?.engaged ?? !!mob.aggressiveInterruption, addVictim: saved?.addVictim,
+        effects: saved?.effects, spoiled: saved?.spoiled && { ...saved.spoiled }, hunt: saved?.hunt,
         maxMp: Number(mob.maxMp) || 0, revMp: Number(mob.revMp) || 0,
         heldUntil: Number(saved?.heldFor) || 0, dots: (saved?.dots || []).map((dot) => ({ ...dot })),
         cooldowns: { ...(saved?.cooldowns || {}) }, buffs: new Set(saved?.buffs || []),
@@ -71,10 +73,12 @@ function coldMobFightSave(fight, time) {
     if (fight.skills.length) regenMp(fight, time);
     const dots = (fight.dots || []).map((dot) => ({ ...dot, next: dot.next - time }));
     const heldFor = Math.max(0, (Number(fight.heldUntil) || 0) - time);
-    if (!fight.skills.length && !dots.length && !heldFor) return null;
     const after = (map) => Object.fromEntries(Object.entries(map).filter(([, until]) => until > time)
         .map(([key, until]) => [key, until - time]));
-    const effects = { ...(dots.length ? { dots } : {}), ...(heldFor ? { heldFor } : {}) };
+    const effects = { ...(dots.length ? { dots } : {}), ...(heldFor ? { heldFor } : {}),
+        engaged: !!fight.engaged, ...(fight.effects?.length && { effects: fight.effects }),
+        ...(fight.addVictim && { addVictim: fight.addVictim }), ...(fight.spoiled && { spoiled: fight.spoiled }),
+        ...(fight.hunt && { hunt: fight.hunt }) };
     if (!fight.skills.length) return effects;
     return { mp: fight.mp, cooldowns: after(fight.cooldowns), buffs: [...fight.buffs],
         held: { disabled: after(fight.held.disabled), rooted: after(fight.held.rooted), silenced: after(fight.held.silenced) },

@@ -1,8 +1,8 @@
 'use strict';
 
-const { known, manaCost, stocked } = require('./Kit');
+const { known, manaCost, usable, stocked } = require('./Kit');
 const { distance, disabled, freeToMove, ratio, reserve } = require('./Scene');
-const { benefit, canProvide, canReceive, casterSupport, castSpeed, covered, family, matchingEffect } = require('./Buffs');
+const { benefit, buffRoster, canProvide, canReceive, casterSupport, castSpeed, covered, family, matchingEffect } = require('./Buffs');
 
 const REFRESH_MS = 5000;
 const SUPPORT_MP = .85;
@@ -26,20 +26,19 @@ function compareSource(a, b) {
 function assignments(snapshot, living) {
     const focus = snapshot.enemies?.find(e => e.id === (snapshot.bossId ?? snapshot.focusId))
         ?? snapshot.enemies?.find(e => e.hp > 0);
-    const wants = new Map(living.map(u => [u.id, new Map()]));
+    const targets = buffRoster(living);
+    const wants = new Map(targets.map(u => [u.id, new Map()]));
     for (const provider of living) {
-        if (!provider.kit.partyPve.has('buff')) continue;
+        if (provider.controlled === false || !provider.kit.partyPve.has('buff')) continue;
         const budget = reserve(provider);
         const context = { self: provider, tankId: snapshot.tankId, hunt: snapshot.hunt, focus,
             raid: snapshot.mode === 'raid' };
         for (const skill of known(provider, 'buff')) {
-            const mask = skill.rule.requires?.weaponsAllowed;
-            if (!canProvide(provider, skill) || mask && !(mask & provider.weaponMask)
-                || !stocked(provider, skill) || provider.blockedSkills?.includes(skill.id)
+            if (!canProvide(provider, skill) || !usable(provider, skill)
                 || manaCost(provider, skill) + budget > provider.maxMp) continue;
             const key = family(skill);
             if (!key) continue;
-            const recipients = living.filter(u => canReceive(provider, u, skill));
+            const recipients = targets.filter(u => canReceive(provider, u, skill));
             const values = recipients.map(u => benefit(context, u, skill));
             const coverage = skill.group ? values.filter(Boolean).length : 1;
             const strength = skill.rule.stackOrder ?? skill.level;
@@ -56,8 +55,8 @@ function assignments(snapshot, living) {
 
     // Budget all recipients of an aura, including incidental recipients.
     // Count the cast once and leave slots for short music played at the end.
-    const slots = new Map(living.map(u => [u.id, freeSlots(u)]));
-    const selected = new Map(living.map(u => [u.id, new Set()]));
+    const slots = new Map(targets.map(u => [u.id, freeSlots(u)]));
+    const selected = new Map(targets.map(u => [u.id, new Set()]));
     const work = [];
     for (const effects of wants.values()) {
         for (const entry of effects.values()) {
@@ -100,8 +99,14 @@ function musicDue(snapshot, music) {
 }
 
 function planPreparation(snapshot, members) {
-    if (!['party_pve', 'raid'].includes(snapshot.mode) || members.length < 2 || engaged(snapshot, members)) return null;
+    if (!['party_pve', 'raid'].includes(snapshot.mode) || members.length < 2 || snapshot.protectId != null || engaged(snapshot, members)) return null;
     const living = members.filter(u => u.hp > 0);
+    const automated = living.filter(u => u.controlled !== false);
+    const dead = members.filter(u => !(u.hp > 0));
+    if (dead.length && !dead.every(u => u.resurrecting) && !snapshot.revivalPending &&
+        !automated.some(u => known(u, 'resurrect').some(s => stocked(u, s) && manaCost(u, s) <= u.maxMp))) {
+        return { stage: 'regroup', remaining: 0 };
+    }
     const work = assignments(snapshot, living);
     const opening = [], regular = [], music = [];
     for (const entry of work) {
@@ -112,32 +117,51 @@ function planPreparation(snapshot, members) {
 
     // A cast reservation prevents duplicates, but only a landed effect
     // releases the group. Re-evaluate immediately if a cast was interrupted.
-    const restoring = living.some(u => casterSupport(u) && u.mp < SUPPORT_MP * u.maxMp);
-    const occupied = living.some(u => disabled(u) || u.busy || u.casting) || snapshot.claims?.some(c => c.ability === 'buff');
-    const wounded = living.length < members.length || living.some(u => ratio(u) < .7);
+    // The party and the actor must agree before a seated member stands.
+    const restIds = new Set(snapshot.hunt?.restIds);
+    for (const unit of automated) {
+        if (unit.needsRecovery || ratio(unit) < .7 || casterSupport(unit) && unit.mp < SUPPORT_MP * unit.maxMp ||
+            unit.kit.caster && unit.mp < .5 * unit.maxMp)
+            restIds.add(unit.id);
+    }
+    const occupied = automated.some(u => disabled(u) || u.busy || u.casting) || snapshot.claims?.some(c => c.ability === 'buff');
     let stage = 'ready';
     if (opening.length) stage = 'cast_speed';
     else if (regular.length) stage = 'buffs';
-    else if (restoring || wounded) stage = 'recover';
-    else if (occupied || living.some(u => u.sitting)) stage = 'assemble';
+    else if (restIds.size || living.length < members.length) stage = 'recover';
+    else if (occupied || automated.some(u => u.sitting)) stage = 'assemble';
     else if (music.length) stage = musicDue(snapshot, music) ? 'music' : 'await_pull';
     const due = stage === 'cast_speed' ? opening : stage === 'buffs' ? regular : stage === 'music' ? music : [];
     const byProvider = new Map();
     for (const entry of due) {
         if (!byProvider.has(entry.provider.id)) byProvider.set(entry.provider.id, entry);
     }
-    return { stage, byProvider, remaining: work.length };
+    // Everyone approaches the same stationary point. Moving just the caster
+    // between opposite ends of a spread party can never cover both ends.
+    const group = due.filter(entry => entry.skill.group);
+    const anchor = living.find(u => u.controlled === false) ?? living.find(u => u.id === snapshot.anchorId)
+        ?? living.find(u => u.id === snapshot.tankId) ?? living[0];
+    const radius = group.length ? Math.min(...group.map(e => e.skill.range)) / 2 : 0;
+    const gather = radius > 0 && group.some(({ provider, recipients, skill }) =>
+        recipients.some(u => Math.hypot(u.x - provider.x, u.y - provider.y) > skill.range));
+    return { stage, byProvider, restIds, remaining: work.length, gather: gather && { anchor, radius } };
 }
 
 function prepareMember(turn) {
     const { preparation, self, pending, members } = turn.scene;
     const { stage, byProvider } = preparation;
+    if (preparation.gather) {
+        const { anchor, radius } = preparation.gather;
+        if (Math.hypot(self.x - anchor.x, self.y - anchor.y) > radius && freeToMove(self)) {
+            turn.offer('formation', self.sitting ? { action: 'stand', reason: 'gather_for_buff' }
+                : { action: 'reposition', x: anchor.x, y: anchor.y, range: radius, reason: 'gather_for_buff' });
+            return;
+        }
+    }
     const entry = byProvider.get(self.id);
     const required = entry ? manaCost(self, entry.skill) + reserve(self) : 0;
-    const refill = casterSupport(self) && self.mp < SUPPORT_MP * self.maxMp;
-    const rest = required > self.mp || refill && (self.sitting || !entry && stage !== 'cast_speed')
-        || self.sitting && self.kit.musician && entry && self.mp < self.maxMp * SUPPORT_MP
-        || stage === 'recover' && ratio(self) < .7;
+    const rest = required > self.mp || preparation.restIds.has(self.id) && (self.sitting || !entry)
+        || self.sitting && self.kit.musician && entry && self.mp < self.maxMp * SUPPORT_MP;
     if (rest) {
         turn.offer('restore', { action: self.sitting ? 'wait' : 'sit', reason: 'restore_before_pull' });
         return;
@@ -150,15 +174,12 @@ function prepareMember(turn) {
     if (!entry || pending('buff', entry.unit.id, entry.key)) return;
 
     const { skill, key, recipients } = entry;
+    const locate = unit => unit.petOwnerId == null ? members.get(unit.id) : members.get(unit.petOwnerId).pet;
     if (skill.group) {
-        const outside = recipients.map(u => members.get(u.id)).find(u => distance(self, u) > skill.range);
-        if (outside) {
-            if (freeToMove(self)) turn.offer('formation', { action: 'reposition', targetId: outside.id,
-                range: skill.range, reason: 'gather_for_buff' });
-            return;
-        }
+        const outside = recipients.map(locate).find(u => distance(self, u) > skill.range);
+        if (outside) return;
     }
-    const target = skill.group ? self : members.get(entry.unit.id);
+    const target = skill.group ? self : locate(entry.unit);
     turn.cast('preparation', skill, target, stage, entry.value, { effect: key, recipients: recipients.map(u => u.id) });
 }
 

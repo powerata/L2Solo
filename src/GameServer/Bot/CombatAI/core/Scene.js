@@ -1,6 +1,6 @@
 'use strict';
 
-const { known, stocked, available } = require('./Kit');
+const { known, stocked, available, manaCost } = require('./Kit');
 
 const modes = {
     solo_pve: {}, party_pve: { party: true }, raid: { party: true, raid: true },
@@ -27,12 +27,12 @@ function primary(unit, target) {
 }
 
 function reserve(unit) {
-    if (unit.kit.role === 'tank') return 2 * (unit.kit.byId.get(28)?.mp ?? 0);
+    if (unit.kit.role === 'tank') return 2 * (unit.kit.byId.has(28) ? manaCost(unit, unit.kit.byId.get(28)) : 0);
     if (unit.kit.musician) return unit.kit.byId.get(110)?.mp ?? 0;
     if (!isSupport(unit)) return 0;
     let cost = 0;
     for (const skill of known(unit, 'heal')) {
-        if (skill.rule.target === 'friendly' && !skill.group) cost = Math.max(cost, skill.mp);
+        if (skill.rule.target === 'friendly' && !skill.group) cost = Math.max(cost, manaCost(unit, skill));
     }
     return Math.min(unit.maxMp, cost ? 2 * cost : Math.ceil(.2 * unit.maxMp));
 }
@@ -59,7 +59,7 @@ function condition(scene, unit) {
     const spell = intent === 'maintain_cdl' ? link : primary(unit, scene.focus);
     const budget = reserve(unit);
     return { threats, safe, intent, hold: intent !== 'normal', spell, budget,
-        mainCost: spell?.mp ?? (isSupport(unit) ? Math.ceil(budget / 2) : 0) };
+        mainCost: spell ? manaCost(unit, spell) : (isSupport(unit) ? Math.ceil(budget / 2) : 0) };
 }
 
 function selectFocus(scene) {
@@ -79,6 +79,7 @@ function selectFocus(scene) {
             if (isSupport(victim)) score += 40;
         } else {
             if (raid && isBoss(scene, enemy)) score += 45;
+            if (raid && enemy.raidMinion) score += enemy.healer ? 180 : 90;
             if (victim) score += isSupport(victim) ? 70 : 25;
             if (ratio(enemy) <= .15) score += 10;
         }
@@ -101,19 +102,22 @@ function observe(snapshot) {
     if (rules.party) for (const ally of allies) if (ally.id !== self.id) members.set(ally.id, ally);
     const threats = new Map();
     const opponents = enemies.filter(visible);
+    // Idle mobs are visible to area safety checks. Only the group hunt
+    // can promote a candidate into an actual combat target.
+    const targets = opponents.filter(e => !e.observeOnly && !e.pullCandidate);
     for (const enemy of opponents) {
         if (enemy.victimId == null || disabled(enemy)) continue;
         if (!threats.has(enemy.victimId)) threats.set(enemy.victimId, []);
         threats.get(enemy.victimId).push(enemy);
     }
-    const tank = members.get(snapshot.tankId);
+    const tank = members.get(snapshot.tankId) ?? snapshot.raidTank;
     const boss = opponents.find(e => e.id === snapshot.bossId);
     const hunt = mode === 'party_pve' ? snapshot.hunt : null;
     const pack = hunt && new Set(hunt.packIds);
     const scene = {
-        ...rules, self, members, threats, enemies: opponents, mode, boss, tank,
+        ...rules, protectId: snapshot.protectId, revival: snapshot.revival, fleeing: snapshot.fleeing, avoidAreaDamage: snapshot.avoidAreaDamage, self, members, threats, enemies: opponents, mode, boss, tank,
         corpses: enemies.filter(e => e.hp <= 0 && !e.consumed && e.visible !== false),
-        hunt, pack, targets: pack ? opponents.filter(e => pack.has(e.id)) : opponents,
+        hunt, pack, targets: pack ? opponents.filter(e => !e.observeOnly && pack.has(e.id)) : targets,
         tankId: hunt?.pullerId ?? snapshot.tankId, bossId: snapshot.bossId, focusId: hunt?.focusId ?? snapshot.focusId,
         secure: !!(tank?.hp > 0 && boss && boss.victimId === tank.id && !disabled(tank)),
         allowed: rules.pvp ? (rules.party ? self.kit.partyPvp : self.kit.pvp)
@@ -123,6 +127,8 @@ function observe(snapshot) {
         pending: (ability, id, effect) => claims.some(c => c.ability === ability &&
             (c.targetId === id || c.recipients?.includes(id)) && (!effect || effect === c.effect))
     };
+    if (snapshot.revival?.scroll && !scene.allowed.has('resurrect'))
+        scene.allowed = new Set([...scene.allowed, 'resurrect']);
     scene.focus = selectFocus(scene);
     scene.state = condition(scene, self);
     return scene;

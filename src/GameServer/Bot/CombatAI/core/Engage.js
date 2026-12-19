@@ -1,19 +1,29 @@
 'use strict';
 
 const R = require('../../../Skills/C4SkillRules');
-const { available, stocked, known } = require('./Kit');
+const { available, stocked, known, manaCost } = require('./Kit');
 const { ratio, has, sleeping, disabled, freeToMove, isBoss, isSupport, isTank, isArcher } = require('./Scene');
 
 const hardControl = new Set(['sleep', 'fear', 'root', 'stun', 'paralyze', 'silence', 'slow', 'entangle']);
 const { area, bestArea, poleAim, gap } = require('./Area');
 
+// Check the full footprint, including mobs outside the assigned pack.
+// The count of threatened allies alone cannot establish that an aura is safe.
+function hateAura(turn, count, reason) {
+    if (count < 2) return;
+    const { self } = turn.scene;
+    const aura = self.kit.byId.get(18);
+    if (!aura || !bestArea(turn.scene, aura)?.count) return;
+    turn.cast('peel', aura, self, reason, 5 + count);
+}
+
 function protection(turn) {
     const { self, targets, members, raid, pvp, tankId, focus } = turn.scene;
-    if (pvp || !turn.scene.allowed.has('taunt')) return;
+    if (pvp && turn.scene.mode !== 'siege' || !turn.scene.allowed.has('taunt')) return;
     let nearby = 0;
     const aura = self.kit.byId.get(18);
     for (const enemy of targets) {
-        if (enemy.victimId === self.id || sleeping(enemy) || enemy.tauntImmune) continue;
+        if (pvp && !enemy.siegeGuard || enemy.victimId === self.id || sleeping(enemy) || enemy.tauntImmune) continue;
         const boss = isBoss(turn.scene, enemy);
         if (boss && tankId !== self.id) continue;
         const victim = members.get(enemy.victimId);
@@ -24,7 +34,7 @@ function protection(turn) {
         turn.cast(raid && boss ? 'recoverBoss' : 'peel', self.kit.byId.get(28), enemy,
             boss ? 'secure_boss' : victim ? 'protect_ally' : 'pull', merit);
     }
-    if (nearby >= 2) turn.cast('peel', aura, self, 'mass_taunt', 5 + nearby);
+    if (!pvp || targets.every(e => e.siegeGuard)) hateAura(turn, nearby, 'mass_taunt');
 }
 
 // Match an elemental debuff to the active nuke.
@@ -69,7 +79,7 @@ function control(turn, skill, enemy) {
         need = 'debuff';
         reason = 'weaken_focus';
     } else return;
-    if (!interrupt && !danger && self.mp - skill.mp < state.budget) return;
+    if (!interrupt && !danger && self.mp - manaCost(self, skill) < state.budget) return;
     if (!pvp && !interrupt && primary && victim === self && self.kit.role === 'tank'
         && state.threats.length < 2 && ratio(self) > .5) return;
     if (area(skill) && turn.scene.enemies.some(sleeping)) return;
@@ -85,8 +95,9 @@ function charge(turn, spender, required) {
     for (const skill of known(self, 'charge')) {
         const maximum = skill.rule.maxCharges ?? skill.power;
         if (maximum < required || current >= maximum) continue;
-        const remainingMp = self.mp - state.budget - spender.mp;
-        const affordable = skill.mp ? Math.floor(remainingMp / skill.mp) : maximum;
+        const remainingMp = self.mp - state.budget - manaCost(self, spender);
+        const cost = manaCost(self, skill);
+        const affordable = cost ? Math.floor(remainingMp / cost) : maximum;
         const goal = pvp ? Math.min(maximum, current + affordable) : required;
         const missing = goal - current;
         if (goal < required || missing <= 0 || affordable < missing || skill.hp * missing + spender.hp >= self.hp) continue;
@@ -94,7 +105,7 @@ function charge(turn, spender, required) {
         if (!stocked(self, skill, missing, extra)) continue;
         const melee = focus.distance <= (self.attackRange ?? 40);
         const prefer = melee ? required : Number(spender.range >= focus.distance) * 5 + required;
-        turn.cast('strike', skill, self, 'build_charges', 90 + prefer,
+        turn.cast('charge', skill, self, 'build_charges', prefer,
             { spenderId: spender.id, chargeGoal: goal });
     }
 }
@@ -135,7 +146,7 @@ function attacks(turn) {
     if (!allowed.has('attack_skill') || archer && self.noAmmo) return;
 
     const main = state.spell;
-    if (main && self.reuse?.[main.id] > 0 && !self.silenced && self.mp >= main.mp && !pvp) {
+    if (main && self.reuse?.[main.id] > 0 && !self.silenced && self.mp >= manaCost(self, main) && !pvp) {
         turn.offer('strike', { action: 'wait', reason: 'primary_reuse', skillId: main.id,
             waitMs: Math.min(2000, self.reuse[main.id]) }, 85);
     }
@@ -146,17 +157,21 @@ function attacks(turn) {
         if (kit.caster && !skill.magic || pvp && rule.mobOnly || rule.undeadOnly && !focus.undead) continue;
         if (kit.support && !pvp && !rule.undeadOnly) continue;
         if (state.hold && rule.skillType === R.DRAIN || !available(self, skill, state.budget)) continue;
-        if (area(skill)) {
-            if (targets.length < 3) continue;
-            const hit = bestArea(turn.scene, skill);
-            if (!hit || hit.count < 3 || hit.target.effectiveness?.[skill.id] < .5) continue;
+        const splash = area(skill);
+        const hit = splash && targets.length >= 3 ? bestArea(turn.scene, skill) : null;
+        if (splash && (!hit || hit.count < 3)) continue;
+        const target = hit?.target ?? focus;
+        if (target.effectiveness?.[skill.id] < .5 || skill.id === 19 && !dodge) continue;
+
+        const required = rule.requires?.charges ?? 0;
+        if (required) charge(turn, skill, required);
+        if (hit) {
             const stun = rule.effect === 'stun' && !hit.target.immune?.includes('stun') && !disabled(hit.target);
             const need = turn.scene.hunt?.phase === 'burst' ? 'burst' : 'strike';
             turn.cast(need, skill, hit.target, stun ? 'stun_pack' : 'area_damage',
                 90 + hit.count + (stun ? 5 : 0), { targetCount: hit.count });
             continue;
         }
-        if (focus.effectiveness?.[skill.id] < .5 || skill.id === 19 && !dodge) continue;
         if (rule.effect === 'stun') control(turn, skill, focus);
         if (!pvp && !kit.caster && finishing && !dodge && focus.distance <= range) continue;
         if (rule.requires?.condition & 8 && !focus.behind) {
@@ -164,9 +179,6 @@ function attacks(turn) {
                 turn.offer('flank', { action: 'reposition', targetId: focus.id, range: skill.range, reason: 'get_behind' });
             continue;
         }
-        const required = rule.requires?.charges ?? 0;
-        if (required) charge(turn, skill, required);
-        if (required > (self.charges ?? 0)) continue;
         if (main && skill !== main && kit.primary.includes(skill.id) && !pvp) continue;
         let merit = 30 + Math.min(10, skill.power / 100);
         if (skill === main || skill.id === 19 || pvp && skill.id === 261) merit = 80;
@@ -176,6 +188,10 @@ function attacks(turn) {
         else if (rule.skillType === R.BLOW) merit = rule.requires?.condition & 8 ? 75 : 60 + skill.power / 1000;
         else if (required > 0) merit = 60 + required;
         else if (rule.skillType === R.DRAIN && ratio(self) < .5) merit = 55;
+        if (self.stance === 'ranged' && skill.range >= 400) merit += 10;
+        if (self.stance === 'aggressive') merit += 15;
+        if (self.stance === 'defensive' && rule.skillType !== R.DRAIN) merit -= 10;
+        merit += self.skillPriorities?.[skill.id] ?? 0;
         const reason = skill === main ? 'primary_nuke' : skill.id === 19 ? 'counter_evasion' : 'damage_skill';
         turn.cast('strike', skill, focus, reason, merit);
     }
@@ -225,7 +241,7 @@ function collect(turn) {
 // Survival and care still compete in every phase. Withhold routine damage
 // until the pull arrives. A loose mob immediately opens the protection slot.
 function formation(turn) {
-    const { hunt, self, targets, state } = turn.scene;
+    const { hunt, self, targets } = turn.scene;
     if (!hunt || hunt.phase === 'burst' || hunt.phase === 'single') return false;
     const pulling = self.id === hunt.pullerId;
     const distance = gap(self, hunt.camp);
@@ -234,16 +250,15 @@ function formation(turn) {
             if (gap(self, hunt.item) > 40) moveTo(turn, hunt.item, 40, 'approach_drop');
             else turn.offer('pickup', { action: 'pickup', targetId: hunt.item.id, reason: 'collect_drop' });
         }
-        if (!self.sitting && state.safe && (ratio(self) < .7 || self.kit.caster && self.mp < self.maxMp * .5))
-            turn.offer('restore', { action: 'sit', reason: 'recover_between_pulls' });
     } else if (hunt.phase === 'hold' && hunt.emergency) {
         return false;
     } else if (hunt.phase === 'hold' && pulling) {
-        const nearby = targets.filter(e => !disabled(e) && e.distance <= 200);
-        if (nearby.length >= 2 && !targets.some(sleeping)) {
-            turn.cast('peel', self.kit.byId.get(18), self, 'anchor_pack', nearby.length);
+        const aura = self.kit.byId.get(18);
+        if (aura) {
+            const nearby = targets.filter(e => !disabled(e) && !e.tauntImmune && e.distance <= aura.range);
+            hateAura(turn, nearby.length, 'anchor_pack');
         }
-        if (nearby.length >= 3) {
+        if (targets.length >= 3) {
             const stun = self.kit.byId.get(48);
             const hit = stun && bestArea(turn.scene, stun);
             if (hit?.count >= 3) turn.cast('defensive', stun, hit.target, 'stun_pack', hit.count);
@@ -259,21 +274,31 @@ function formation(turn) {
 function engage(turn) {
     const { self, focus, targets, pvp, raid, secure } = turn.scene;
     if (!pvp && (!turn.scene.hunt || turn.scene.hunt.phase === 'recover')) for (const corpse of turn.scene.corpses) {
-        if (corpse.sweepable) turn.cast('sweep', self.kit.byId.get(42), corpse, 'collect_spoil', -corpse.distance);
+        if (corpse.sweepable && (corpse.spoilerId == null || corpse.spoilerId === self.id)) turn.cast('sweep', self.kit.byId.get(42), corpse, 'collect_spoil', -corpse.distance);
     }
     if (formation(turn)) return;
+    // The first hostile action against a guard also wakes its boss.
+    // Only the assigned opener may initiate contact with an idle raid.
+    if (raid && turn.scene.tankId != null && !isTank(turn.scene, self) && turn.scene.boss &&
+        !targets.some(enemy => enemy.victimId != null || enemy.engaged)) {
+        turn.offer('strike', { action: 'wait', reason: 'wait_for_opener' });
+        return;
+    }
     protection(turn);
     if (turn.scene.allowed.has('control')) for (const skill of known(self, 'control')) {
         if (!available(self, skill)) continue;
         for (const enemy of targets) control(turn, skill, enemy);
     }
-    if (!focus) return;
+    if (!focus || turn.scene.fleeing) return;
     if (raid && !secure && !isTank(turn.scene, self) && isBoss(turn.scene, focus)) {
         turn.offer('strike', { action: 'wait', reason: 'wait_for_tank' });
         return;
     }
     if (self.pet?.hp > 0 && !disabled(self.pet) && self.pet.targetId !== focus.id) {
         turn.offer('pet', { action: 'pet_attack', targetId: focus.id, petId: self.pet.id, reason: 'servitor_focus' });
+    }
+    if (!pvp && self.soulCrystalId && focus.canMark) {
+        turn.offer('spoil', { action: 'soul_crystal', targetId: focus.id, itemId: self.soulCrystalId, reason: 'mark_soul' });
     }
     if (!pvp && !raid) spoil(turn);
     attacks(turn);

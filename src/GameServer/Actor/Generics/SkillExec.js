@@ -7,7 +7,6 @@ const SummonPvp = require('../SummonPvp');
 function cancelFailedSupportTarget(session, actor, data, skill) {
     const target = { fetchId: () => Number(data?.id || 0) };
     invoke('GameServer/Bot/AI/BotActionFeedback').record(session, actor, target, skill, 'rejected', 'missing_target');
-    invoke('GameServer/Bot/AI/BotSupportPlanner').cancelPendingSupportCast(session, actor, target, skill, 'missing_target');
     invoke('GameServer/Bot/AI/BotPartyChat').cancelExpectedSkillResult(session, actor, target, skill);
 }
 
@@ -31,7 +30,6 @@ function skillExec(session, actor, data) {
     const SpoilSweep = invoke('GameServer/Npc/SpoilSweep');
 
     function startCast(target) {
-        if (data.raidHealRequestId && !invoke('GameServer/Bot/AI/RaidHealQueue').beginRequest(session, data.raidHealRequestId)) return;
         actor.attack.remoteHit(session, target, skill);
     }
 
@@ -116,7 +114,7 @@ function skillExec(session, actor, data) {
             else if (skill.fetchTargetKind() === 'enemy' && (enemySummon || npc.fetchAttackable?.() === true || data.ctrl === true)) {
                 actor.attack.remoteHit(session, npc, skill);
             }
-        }, { allowDeadTarget: SpoilSweep.isSweepSkill(data.selfId)
+        }, { allowDeadTarget: skill.fetchTargetKind() === 'corpse_mob' || SpoilSweep.isSweepSkill(data.selfId)
             && (session.playerAutopilot || String(session?.accountId || '').startsWith('bot_')) });
     }).catch(() => {
         World.fetchUser(data.id).then((user) => {

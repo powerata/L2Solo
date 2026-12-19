@@ -1,6 +1,7 @@
 const refreshPartyMemberships = require('../../World/PartyMembershipPublication');
 const { seeded } = require('../AI/TendencyRoll');
 const { STEP_MS, PASS_MS } = require('./PvpEncounterBudget');
+const { MEMORY_MS } = require('../CombatAI/AggressorMemory');
 const Database = invoke('Database');
 const ColdPartyConflict = require('./ColdPartyConflict');
 const PvpJournal = require('../../../PvpJournal');
@@ -24,12 +25,22 @@ function sessions(e) {
 }
 function restoreTargets(e, roster) {
     const roles = new Map(e.roles);
+    const now = Date.now();
     for (const session of roster) {
         const id = Number(session.actor.fetchId());
         session.pvpEncounter = e;
         const side = e.sides.find(s => s.memberIds.includes(id));
         const enemy = e.sides.find(s => s !== side);
         if (!['initiator', 'target', 'support'].includes(roles.get(id))) continue;
+        const previous = session.coldLifeState?.stats?.coldPvp;
+        // Only the original principal is covered by continued_encounter.
+        // Everyone else still needs evidence of a recent hostile action.
+        if (previous?.retries) session.pvpControlRetry = new Map(Object.entries(previous.retries));
+        if (enemy.memberIds.includes(previous?.targetId) && previous.hostileAt <= now
+            && now - previous.hostileAt <= MEMORY_MS) {
+            const victim = roster.find(s => Number(s.actor.fetchId()) === previous.targetId);
+            if (victim) (victim.pvpAggressors ??= new Map()).set(id, { at: previous.hostileAt, victimId: previous.targetId });
+        }
         const target = roster.find(s => Number(s.actor.fetchId()) === enemy.principalId)?.actor;
         if (e.reason === 'territory' && side === e.sides[0]) {
             session.nextPvpChatAt = Math.max(Number(session.nextPvpChatAt || 0), e.expiresAt);

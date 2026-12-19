@@ -3034,6 +3034,14 @@ const BotLifeState = {
                 Number(before[String(selfId)].amount), inventory[String(selfId)].amount, 1);
         }
 
+        // The resolver debits a private bag. Keep the kill's new loot while
+        // settling only the ingredients actually used on successful casts.
+        if (result.debug?.skillItems) {
+            const costs = Object.entries(result.debug.skillItems)
+                .map(([id, count]) => ({ selfId: Number(id), count: Math.min(Number(state.inventory?.[id]?.amount) || 0, count) }))
+                .filter(row => row.count > 0 && inventory[row.selfId]);
+            if (costs.length) inventory = RoundLoot.removeFrom(inventory, costs);
+        }
         if (consumeFacts) Consumption.attach(result, consumeFacts);
         const beforeChristmas = inventory;
         const christmasBots = require('../../Events/ChristmasBots');

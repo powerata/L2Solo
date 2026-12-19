@@ -1,7 +1,9 @@
+const Rules = require('../../Skills/C4SkillRules');
+const Weapon = require('./BotWeaponCompatibility');
 const Roles = invoke('GameServer/Bot/AI/BotRoles');
 const ClassPolicy = invoke('GameServer/Bot/AI/BotClassPolicy');
 const Effects = invoke('GameServer/Effects/EffectStore');
-const { hasEquippedShield } = invoke('GameServer/Bot/AI/PartyClassTactics');
+const hasEquippedShield = actor => actor?.backpack?.fetchEquippedArmors?.().some(item => item.fetchKind?.() === 'Armor.Shield');
 
 const aliases = {
     chant_of_battle:'might', power_of_paagrio:'might', soul_shield:'shield', chant_of_shielding:'shield',
@@ -69,94 +71,161 @@ function canTarget(actor, effect) {
     return !!actor?.inventory && invoke('GameServer/Bot/Population/ColdCombatProfile').hasEquippedShield(actor);
 }
 
-function useful(actor, skill, context = {}) {
-    const key=family(skill.fetchSemantic?.()?.effect);
-    if (!canTarget(actor, key)) return false;
+// The usefulness decision reads the same role, weapon and shield facts for
+// native characters and saved parties. Clan coverage is a separate cast fact.
+function benefit(subject, key, context, caster, weaponKind) {
     if (situational[key] && context[situational[key]] !== true) return false;
-    if (key==='decrease_weight' || key==='kiss_of_eva') return false;
-    if (key==='bless_shield' && actor.backpack?.fetchItems
-        && !actor.backpack.fetchItems().some(i=>i.fetchEquipped?.() && Number(i.fetchSlot?.())===8)) return false;
-    const caster=Roles.usesCasterWeaponCombat(actor) || ([49,50,51,52].includes(Roles.roleClassId(actor))
-        && !!actor.backpack?.fetchEquippedWeapon?.() && !Roles.hasMeleeWeapon(actor));
+    if (key === 'decrease_weight' || key === 'kiss_of_eva') return false;
+    if (key === 'vampiric_rage' && weaponKind === 'Weapon.Bow') return false;
     if (['might','haste','focus','death_whisper','guidance','vampiric_rage'].includes(key)
-        && ['healer','buffer'].includes(Roles.inferRole(actor)) && caster) return false;
+        && ['healer','buffer'].includes(Roles.inferRole(subject)) && caster) return false;
     if (['dance_of_warrior','dance_of_fire','dance_of_fury','dance_of_inspiration','song_of_hunter','dance_of_light'].includes(key)) {
-        return ClassPolicy.buffUseful(actor,'might') === true && !caster;
+        return ClassPolicy.buffUseful(subject,'might') === true && !caster;
     }
-    if (key==='dance_of_mystic') return Roles.inferRole(actor)==='mage';
-    if (key==='dance_of_concentration') return caster;
-    if (key==='wild_magic') return Roles.inferRole(actor)==='mage';
-    return ClassPolicy.buffUseful(actor,key) !== false;
+    if (key === 'dance_of_mystic' || key === 'wild_magic') return Roles.inferRole(subject) === 'mage';
+    if (key === 'dance_of_concentration') return caster;
+    return ClassPolicy.buffUseful(subject,key) !== false;
 }
 
-// Select whole native casts, budgeting every aura recipient. A brief heal or
-// cooldown must not change the desired set, so MP/busy state is excluded here.
-function build(members, providers, context, api) {
-    const actors=members.map(m=>m.actor).filter(a=>a && !a.isDead?.() && !a.state?.fetchDead?.());
-    const partyActors=new Set(actors),SummonControl=invoke('GameServer/Npc/SummonControl');
-    for(const actor of actors) {
-        const summon=SummonControl.activeSummon(actor);
-        if(summon)partyActors.add(summon);
+function useful(actor, skill, context = {}) {
+    const key = family(skill.fetchSemantic?.()?.effect);
+    if (!canTarget(actor, key)) return false;
+    if (key === 'bless_shield' && actor.backpack?.fetchItems
+        && !actor.backpack.fetchItems().some(i => i.fetchEquipped?.() && Number(i.fetchSlot?.()) === 8)) return false;
+    const caster = Roles.usesCasterWeaponCombat(actor) || ([49,50,51,52].includes(Roles.roleClassId(actor))
+        && !!actor.backpack?.fetchEquippedWeapon?.() && !Roles.hasMeleeWeapon(actor));
+    return benefit(actor, key, context, caster);
+}
+
+function coldUseful(profile, skill, context = {}) {
+    const key = family(Rules.resolveCached(skill).effect);
+    const gear = profile.equipment || {};
+    if ((key === 'bless_shield' || key === 'advanced_block') && !(gear.shieldPDef > 0)) return false;
+    const caster = Roles.usesCasterWeaponCombat(profile) || ([49,50,51,52].includes(Roles.roleClassId(profile))
+        && !!gear.weaponKind && (gear.weaponKind === 'Weapon.Bow'
+            || Weapon.isCasterWeapon(gear.weaponKind, gear.weaponName, gear.pAtk, gear.mAtk)));
+    return benefit(profile, key, context, caster, gear.weaponKind);
+}
+
+// Convert recipient references into positions. The selection below never
+// reaches into a native actor or a worker's fight state.
+function plan(actors, party, offers, effects, usefulFor, preferGroupBuffs) {
+    const positions = new Map(), targets = [], rows = [];
+    function index(actor) {
+        if (positions.has(actor)) return positions.get(actor);
+        const id = targets.length;
+        positions.set(actor, id);
+        targets.push({ party: party.has(actor), effects: effects(actor) });
+        return id;
     }
-    const skills=providers.filter(p=>p && !p.isDead?.() && !p.state?.fetchDead?.())
-        .flatMap(provider=>api.skills(provider).map(skill=>({provider,skill,
-            aura:api.recipients(members,provider,skill)})));
-    const skillFamily=skill=>family(skill.fetchSemantic().effect,skill.fetchSemantic().stackFamily);
-    const effectFamily=effect=>family(effect.key,effect.stackFamily);
-    const used=new Map(), limits=new Map(), selected=new Map(), selectedFamilies=new Map();
-    const init=actor=>{
-        if(used.has(actor))return;
-        // Party summons share the aura loadout, but keep ownership of their
-        // single-target buffs. Clan recipients outside the party only reserve
-        // slots; their effects are never ours to remove or replace.
-        const actorManaged=new Set(partyActors.has(actor) ? skills
-            .filter(({skill,aura})=>api.isAura(skill) ? aura.includes(actor) : actors.includes(actor))
-            .map(({skill})=>skillFamily(skill)) : []);
-        const effects=api.effects(actor);
-        const protectedEffects=effects.filter(e=>Effects.includedInBuffCount(e)
-            && (!actorManaged.has(effectFamily(e)) || e.dispellable===false || e.type!=='buff'));
-        used.set(actor,protectedEffects.length);
-        limits.set(actor,Math.max(0,Effects.BUFF_LIMIT-Math.max(0,effects.filter(e=>e.type==='debuff').length-Effects.DEBUFF_RESERVED_SLOTS)));
-        selected.set(actor,new Set(protectedEffects.map(e=>normalize(e.key))));
-        selectedFamilies.set(actor,new Set(protectedEffects.map(effectFamily)));
+    const members = actors.map(index);
+    for (const offer of offers) {
+        const { providerId, selfId, level, mp, semantic, aura, recipients } = offer;
+        rows.push({ providerId, selfId, level, mp, aura, recipients: recipients.map(index),
+            beneficiaries: (recipients.length ? recipients : actors).filter(a => usefulFor(a, offer)).map(index),
+            key: normalize(semantic.effect), group: family(semantic.effect, semantic.stackFamily),
+            order: Number(semantic.stackOrder || 0) });
+    }
+    const { selected, chosen } = select(members, targets, rows, preferGroupBuffs);
+    const refs = [...positions.keys()];
+    return {
+        selected: new Map(selected.map((keys, i) => [refs[i], keys])),
+        chosen: chosen.map(({ source, recipients, beneficiaries, key, group, priority, efficiency }) => ({
+            provider: offers[source].provider, skill: offers[source].skill, key, group, priority, efficiency,
+            recipients: recipients.map(i => refs[i]), beneficiaries: beneficiaries.map(i => refs[i])
+        }))
     };
-    actors.forEach(init);
-    const candidates=[];
-    for(const {provider,skill,aura} of skills) {
-        const key=normalize(skill.fetchSemantic().effect),group=skillFamily(skill);
-        if(api.isAura(skill) && !aura.length)continue;
-        const groups=aura.length?[aura]:actors.map(a=>[a]);
-        for(const recipients of groups) {
-            recipients.forEach(init);
-            const beneficiaries=recipients.filter(a=>api.useful(a,skill,provider,context));
-            if(!beneficiaries.length)continue;
-            candidates.push({provider,skill,key,group,recipients,beneficiaries,
-                priority:priorities[group] ?? (situational[group]?92:50),
-                efficiency:beneficiaries.length/recipients.length});
+}
+
+// Budget every native aura recipient, including summons. A clan recipient
+// outside the party reserves existing effects even if we could refresh them.
+function select(members, targets, rows, preferGroupBuffs) {
+    const managed = targets.map(() => new Set());
+    const candidates = [];
+    rows.forEach((row, source) => {
+        for (const id of row.aura ? row.recipients : members) {
+            if (targets[id].party) managed[id].add(row.group);
+        }
+        if (!row.beneficiaries.length || (row.aura && !row.recipients.length)) return;
+        const priority = priorities[row.group] ?? (situational[row.group] ? 92 : 50);
+        if (row.recipients.length) {
+            candidates.push({ ...row, source, priority, efficiency: row.beneficiaries.length / row.recipients.length });
+        } else {
+            for (const id of row.beneficiaries) {
+                candidates.push({ ...row, source, priority, recipients: [id], beneficiaries: [id], efficiency: 1 });
+            }
+        }
+    });
+    const effectFamily = effect => family(effect.key, effect.stackFamily);
+    const selected = [], families = [], remaining = [];
+    targets.forEach(({ effects }, i) => {
+        const kept = effects.filter(e => Effects.includedInBuffCount(e)
+            && (!managed[i].has(effectFamily(e)) || e.dispellable === false || e.type !== 'buff'));
+        const debuffs = effects.filter(e => e.type === 'debuff').length;
+        remaining.push(Effects.BUFF_LIMIT - Math.max(0, debuffs - Effects.DEBUFF_RESERVED_SLOTS) - kept.length);
+        selected.push(new Set(kept.map(e => normalize(e.key))));
+        families.push(new Set(kept.map(effectFamily)));
+    });
+    candidates.sort((a,b) => b.priority - a.priority || a.group.localeCompare(b.group)
+        || b.order - a.order || b.level - a.level
+        || (preferGroupBuffs ? b.beneficiaries.length - a.beneficiaries.length : 0)
+        || b.efficiency - a.efficiency || b.beneficiaries.length - a.beneficiaries.length
+        || a.mp - b.mp || a.providerId - b.providerId || a.selfId - b.selfId);
+    const chosen = [];
+    for (const cast of candidates) {
+        if (cast.recipients.some(i => families[i].has(cast.group) || remaining[i] <= 0)) continue;
+        chosen.push(cast);
+        for (const i of cast.recipients) {
+            remaining[i]--;
+            selected[i].add(cast.key);
+            families[i].add(cast.group);
         }
     }
-    // Within one benefit, retain the stronger learned version. At equal
-    // strength prefer casts which avoid occupying unrelated recipients' slots.
-    // Raids instead prefer covering more beneficiaries per cast; every aura
-    // recipient still goes through the same slot budget below.
-    candidates.sort((a,b)=>b.priority-a.priority || a.group.localeCompare(b.group)
-        || Number(b.skill.fetchSemantic().stackOrder||0)-Number(a.skill.fetchSemantic().stackOrder||0)
-        || Number(b.skill.fetchLevel?.()||1)-Number(a.skill.fetchLevel?.()||1)
-        || (api.preferGroupBuffs ? b.beneficiaries.length-a.beneficiaries.length : 0)
-        || b.efficiency-a.efficiency
-        || b.beneficiaries.length-a.beneficiaries.length
-        || Number(a.skill.fetchConsumedMp?.()||0)-Number(b.skill.fetchConsumedMp?.()||0)
-        || Number(a.provider.fetchId?.()||0)-Number(b.provider.fetchId?.()||0)
-        || Number(a.skill.fetchSelfId?.()||0)-Number(b.skill.fetchSelfId?.()||0));
-    const chosen=[];
-    for(const c of candidates) {
-        // Do not reintroduce a chant after selective casts covered its useful
-        // recipients, or budget two ordinary versions of the same benefit.
-        if(c.recipients.some(a=>selectedFamilies.get(a).has(c.group) || used.get(a)>=limits.get(a)))continue;
-        chosen.push(c);
-        for(const a of c.recipients){used.set(a,used.get(a)+1);selected.get(a).add(c.key);selectedFamilies.get(a).add(c.group);}
-    }
-    return {chosen,selected};
+    return { chosen, selected };
 }
 
-module.exports={build,canTarget,useful,family,normalize,raidRecoveryFamilies};
+function build(members, providers, context, api) {
+    const alive = actor => actor && !actor.isDead?.() && !actor.state?.fetchDead?.();
+    const actors = members.map(m => m.actor).filter(alive);
+    const party = new Set(actors), Summon = invoke('GameServer/Npc/SummonControl');
+    for (const actor of actors) {
+        const summon = Summon.activeSummon(actor);
+        if (summon) party.add(summon);
+    }
+    const offers = [];
+    for (const provider of providers.filter(alive)) {
+        for (const skill of api.skills(provider)) {
+            const recipients = api.recipients(members, provider, skill);
+            const aura = api.isAura(skill);
+            if (aura && !recipients.length) continue;
+            offers.push({ provider, skill, recipients, aura, semantic: skill.fetchSemantic(),
+                providerId: Number(provider.fetchId?.() || 0), selfId: Number(skill.fetchSelfId?.() || 0),
+                level: Number(skill.fetchLevel?.() || 1), mp: Number(skill.fetchConsumedMp?.() || 0) });
+        }
+    }
+    return plan(actors, party, offers, api.effects, (actor, row) => api.useful(actor, row.skill, row.provider, context),
+        api.preferGroupBuffs);
+}
+
+function cold(fighters, skillsFor, timestamp) {
+    const alive = fighters.filter(fighter => fighter.vitals.hp > 0);
+    const offers = [];
+    const clan = f => Number(f.state.clanId || f.state.stats?.clanId || 0);
+    for (const provider of alive) {
+        for (const skill of skillsFor(provider.profile)) {
+            const semantic = Rules.resolveCached(skill);
+            const recipients = semantic.target === 'self' ? [provider]
+                : semantic.target === 'party' ? alive
+                : semantic.target === 'ally' ? alive.filter(f => f === provider || (clan(provider) > 0 && clan(f) === clan(provider)))
+                : [];
+            offers.push({ provider, skill, semantic, recipients, aura: recipients.length > 0,
+                providerId: Number(provider.state.characterId || 0), selfId: Number(skill.selfId || 0),
+                level: Number(skill.level || 1), mp: Number(skill.mp || 0) });
+        }
+    }
+    return plan(alive, new Set(alive), offers,
+        actor => (actor.profile.effects || []).filter(effect => !effect.expiresAt || effect.expiresAt > timestamp),
+        (actor, row) => coldUseful(actor.profile, row.skill), false);
+}
+
+module.exports = { build, cold, canTarget, useful, coldUseful, family, normalize, raidRecoveryFamilies };

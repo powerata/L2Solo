@@ -1,16 +1,15 @@
 // One aggregate recovery outcome. The worker commits the entire roster
 // atomically even when gratitude is on cooldown or memory is not loaded.
 const Profile = invoke('GameServer/Bot/Population/ColdCombatProfile');
-const Rules = invoke('GameServer/Skills/C4SkillRules');
+const { decideParty } = require('../CombatAI/core');
+const { coldSnapshot, record } = require('../CombatAI/input/ColdSnapshot');
 const Formulas = invoke('GameServer/Formulas');
 const ColdHelp = require('../../Social/ColdCombatHelpMemory');
 const RECOVERY_MS = 15000;
-const distance = (a, b) => Math.hypot(a.loc?.locX - b.loc?.locX, a.loc?.locY - b.loc?.locY, a.loc?.locZ - b.loc?.locZ);
 function resolve({ party, members, timestamp: at, episodeId, assessRelationship }) {
     // The legacy sequential resolver cannot commit a paid rescue atomically.
     if (!episodeId) return null;
-    const dead = members.find(s => s.vitals.hp <= 0);
-    if (!dead) return null;
+    if (!members.some(s => s.vitals.hp <= 0)) return null;
     const safe = members.every(s => s.phase === 'cold' && !s.stats?.pvpEncounter && !s.stats?.travel
         && !(s.stats?.coldPvp?.flagUntil > at));
     const result = (reason, patches, nextAt, helps = []) => {
@@ -29,25 +28,25 @@ function resolve({ party, members, timestamp: at, episodeId, assessRelationship 
         debug: { reason, fights: 0, wins: 0, resurrections: helps.length } };
     };
     if (!safe) return null;
-    for (const caster of members.filter(s => s.vitals.hp > 0)) {
-        const profile = Profile.profileFor(caster, at);
-        const skill = profile.skills.find(s => {
-            const r = Rules.resolve(s);
-            return !s.passive && r.skillType === Rules.RESURRECT && r.target === 'corpse_player'
-                && !s.itemId && !r.itemConsumeId && !s.hp && !r.notUsedInC4
-                && Number(s.mp || 0) <= caster.vitals.mp
-                && !(caster.stats?.coldCombat?.cooldowns?.[s.selfId] > at)
-                && distance(caster, dead) <= Number(r.castRange || 400);
-        });
-        if (!skill) continue;
+    const fighters = members.map(state => ({ state, profile: Profile.profileFor(state, at),
+        vitals: state.vitals, cooldowns: state.stats?.coldCombat?.cooldowns,
+        x: state.loc?.locX, y: state.loc?.locY }));
+    const { commands } = decideParty({ mode: 'party_pve', members: fighters.map(f => coldSnapshot(f, at)), enemies: [] });
+    for (const command of commands) {
+        if (command.action !== 'cast' || command.ability !== 'resurrect') continue;
+        const fighter = fighters.find(f => f.state.characterId === command.actorId);
+        const caster = fighter.state;
+        const dead = members.find(s => s.characterId === command.targetId);
+        const skill = record(fighter, command.skillId);
+        if (!dead || !skill || skill.itemCount) continue;
         const until = at + RECOVERY_MS;
         const patches = new Map(members.filter(s => s.vitals.hp > 0).map(s => [s.characterId, {
             activity: 'resting', stats: { ...s.stats, restUntil: until }
         }]));
         patches.set(caster.characterId, { activity: 'resting',
-            vitals: { ...caster.vitals, mp: caster.vitals.mp - Number(skill.mp || 0) },
+            vitals: { ...caster.vitals, mp: caster.vitals.mp - command.mpCost },
             stats: { ...caster.stats, restUntil: until, coldCombat: { ...caster.stats?.coldCombat,
-                cooldowns: { ...caster.stats?.coldCombat?.cooldowns, [skill.selfId]: at + Number(skill.reuse || 0) } } }
+                cooldowns: { ...caster.stats?.coldCombat?.cooldowns, [skill.selfId]: at + Profile.skillReuseMs(fighter.profile, skill, at) } } }
         });
         patches.set(dead.characterId, { activity: 'resting', restoreExpPercent: Number(skill.power || 0), vitals: { ...dead.vitals, hp: Formulas.respawnHp(dead.vitals.maxHp) },
             stats: { ...dead.stats, restUntil: until,

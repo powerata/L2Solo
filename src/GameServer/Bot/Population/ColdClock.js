@@ -122,13 +122,19 @@ function advance(clock, body, ms, posture, roundRates) {
 // A party acts together for ms: one clock, each living member regenerating at its
 // own rates (ratesById: characterId -> rates; a member without rates does not).
 // Returns the new members.
-function advanceAll(clock, members, ms, posture, ratesById) {
+function advanceAll(clock, members, ms, posture, ratesById, fighters = null) {
     clock.at += ms;
     clock.activeMs += ms;
-    return members.map((member) => {
+    return members.map((member, index) => {
         const memberRates = ratesById.get(member.characterId);
         if (!memberRates || !(Number(member.vitals?.hp) > 0)) return member;
-        return { ...member, ...regen({ vitals: member.vitals, stats: member.stats }, ms,
+        // A caster may sit while its tank keeps fighting. Split the same elapsed
+        // time between postures, including for a pet travelling with its owner.
+        const sat = Math.min(ms, fighters?.[index]?.seatedMs || 0);
+        const body = sat > 0 ? regen(member, sat, coldRestRegenPerTick(member, {
+            profile: memberRates.profile, timestamp: clock.at - ms
+        }), memberRates.profile) : member;
+        return { ...member, ...regen(body, ms - sat,
             posture === 'moving' ? memberRates.moving : memberRates.standing, memberRates.profile) };
     });
 }

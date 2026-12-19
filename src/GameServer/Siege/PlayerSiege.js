@@ -201,7 +201,7 @@ function targets(siege, clanId) {
 function stopAssignment(session) {
     const bot = session.actor;
     for (const key of ['siegeDestination', 'siegeMoveAgainAt', 'siegeApproach', 'siegeTowerApproach',
-        'siegeFocusId', 'siegeMonsterId', 'siegeBuffApproach', 'siegeSupportFailures', 'siegePvpFocus', 'siegeGuardClaim', 'siegeClearMove', 'siegeClearFailures',
+        'siegeFocusId', 'siegeMonsterId', 'siegeSupportFailures', 'siegePvpFocus', 'siegeGuardClaim', 'siegeClearMove', 'siegeClearFailures',
         'siegeDefensePost', 'siegeSortieRoute', 'siegeFlagExit']) {
         delete session[key];
     }

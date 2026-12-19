@@ -9,6 +9,9 @@ const Pull = invoke('GameServer/Bot/AI/BotPullEstimate');
 const HitRules = invoke('GameServer/Combat/HitRules');
 const CombatantView = invoke('GameServer/Combat/CombatantView');
 const Diagnostics = require('../Economy/EconomyDiagnostics');
+const Allowed = require('../CombatAI/AllowedActions');
+const SkillItems = require('../CombatAI/SkillItems');
+const Professions = require('../CombatAI/profiles/Professions');
 const { fnv1a32 } = require('../Fnv1a');
 
 const MIN_EFFICIENCY = 0.15;
@@ -66,7 +69,8 @@ function actorProfile(actor) {
             reuseReady: actor.canUseSkill?.(skill) !== false,
             semantic: skill.fetchSemantic?.() || {}, passive: skill.fetchPassive?.(),
             spell: skill.fetchSpell?.(), power: skill.fetchPower?.(), mp: skill.fetchConsumedMp?.(),
-            hitTime: skill.fetchHitTime?.(), reuse: skill.fetchReuseTime?.(), distance: skill.fetchDistance?.()
+            hitTime: skill.fetchHitTime?.(), reuse: skill.fetchReuseTime?.(), distance: skill.fetchDistance?.(),
+            itemId: skill.fetchItemConsumeId?.(), itemCount: skill.fetchItemConsumeCount?.()
         }))
     };
 }
@@ -74,13 +78,41 @@ function actorProfile(actor) {
 function actorProfiles(actors) {
     return actors.filter(Boolean).flatMap(actor => {
         const profile = actorProfile(actor);
+        const inventory = skillStock(profile, id => actor.backpack?.fetchItemFromSelfId?.(id)?.fetchAmount?.());
+        const state = { inventory, vitals: { mp: actor.fetchMp?.() } };
         if (actor.summon && !actor.summon.isDead?.() && !actor.summon.state?.fetchDead?.()) {
-            return [profile, { ...actorProfile(actor.summon), role: 'dps', servitor: true,
+            const servitor = { ...actorProfile(actor.summon), role: 'dps', servitor: true,
                 hp: Number(actor.summon.fetchHp?.() ?? actor.summon.fetchMaxHp?.()) || undefined,
-                ...petHealFields(profile, actor.fetchMp?.()) }];
+                ...petHealFields(profile, actor.fetchMp?.()) };
+            return coldProfiles(profile, state, undefined, { servitor, shot: undefined });
         }
-        return coldProfiles(profile, { vitals: { mp: actor.fetchMp?.() } });
+        return coldProfiles(profile, state, undefined, { shot: undefined });
     });
+}
+
+// Keep a value snapshot of offensive reagents only. A route may outlive
+// several fights and a restock that mutates the original inventory in place.
+const reagents = new WeakMap();
+function skillStock(profile, read) {
+    const skills = profile.skills;
+    if (!skills) return;
+    let needed = reagents.get(skills);
+    if (!needed || needed.size !== skills.length) {
+        const ids = new Set();
+        for (const skill of skills) {
+            if (skill.itemId > 0 && skill.itemCount > 0 && !skill.passive
+                && DAMAGE_TYPES.has((skill.semantic || Rules.resolveCached(skill)).skillType)) ids.add(skill.itemId);
+        }
+        reagents.set(skills, needed = { ids, size: skills.length });
+    }
+    if (!needed.ids.size) return;
+    const stock = {};
+    for (const id of needed.ids) stock[id] = { amount: Math.max(0, Number(read(id)) || 0) };
+    return stock;
+}
+
+function coldStock(profile, inventory) {
+    return skillStock(profile, id => SkillItems.count(inventory, id));
 }
 
 // The servitor beside a cold bot's profile at timestamp: its living saved
@@ -132,11 +164,8 @@ function coldProfiles(profile, state = {}, timestamp = Date.now(), options = {})
     if (servitor) profiles.push(servitor);
     // The shot the fight loads from the bot's stock (ColdCombatProfile.shotSupply).
     if (state.inventory) profiles[0].shot = 'shot' in options ? options.shot : coldCombatProfile().shotSupply(state, timestamp);
-    const role = profile.role || Roles.combatRoleFor(profile);
-    if (role === 'mage' || role === 'healer') {
-        profiles[0].soloAttackScores = invoke('GameServer/Bot/Population/ColdClassPolicy')
-            .soloAttackScores(profiles[0], { summon: profiles.length > 1 });
-    }
+    const stock = options.stock || coldStock(profile, state.inventory ?? profile.skillStock);
+    if (stock) profiles[0].skillStock = stock;
     return profiles;
 }
 
@@ -153,7 +182,10 @@ function shotKind(shot) {
 // actorProfile) over the shot kind in the low two bits.
 function profileKey(profiles) {
     if (!profiles.length) return -1;
-    return (profiles.length > 1 ? Number(profiles[1].npcId) || 1 : 0) * 4 + shotKind(profiles[0].shot);
+    const pet = profiles.length > 1 ? Number(profiles[1].npcId) || 1 : 0;
+    const stock = profiles[0].skillStock;
+    const key = stock ? fnv1a32(pet + '|' + JSON.stringify(stock)) : pet;
+    return key * 4 + shotKind(profiles[0].shot);
 }
 const shotKindOfKey = key => key & 3;
 
@@ -176,7 +208,7 @@ function skillStats(actor) {
 
 function targetView(target, stats = DAMAGE_VULN_STATS) {
     if (!target || typeof target.fetchHp !== 'function') return target || {};
-    // ColdClassPolicy supplies the same projection as native target scans.
+    // Both paths supply the same projection as native target scans.
     if (target.matchupTarget) return target.matchupTarget;
     // Native effect evaluation loads World/GameTime; cold workers must use
     // their serialized target stats without importing the live world.
@@ -229,14 +261,6 @@ function profileBonus(profile) {
     };
 }
 
-// The executor's pick (BotCombatUtility) ranks one actor's attacks on one
-// target: its race and undead bonuses multiply all its physical hits alike and
-// stay out (a hot actor's effects are not read in the cold worker).
-function skillModifier(actor, target, skill, view = targetView(target)) {
-    return modifier(view, skill.fetchSemantic?.(), skill.fetchSpell?.() === true,
-        actor.backpack?.fetchTotalWeaponKind?.() || '');
-}
-
 // The plain damage rates of a kit (HuntCycle's kit ratio, which applies the
 // hit roll itself): a profile's auto-attack at the cold fight's attack cycle
 // (ColdCombatProfile.normalAttackMs) and a spell of `power` against a
@@ -282,6 +306,9 @@ function normalChannel(profile, target, { Cold, shot: supply, kind, bow, attacke
 }
 
 function skillChannel(profile, target, skill, { Cold, shot: supply, kind, bow, attacker, defender, bonus, spendableMp = number(profile.maxMp, 0) }) {
+    const itemCasts = skill.itemId > 0 && skill.itemCount > 0
+        ? Math.floor(SkillItems.count(profile.skillStock, skill.itemId) / skill.itemCount) : Infinity;
+    if (!itemCasts) return null;
     const semantic = skill.semantic || Rules.resolve(skill);
     const magic = skill.spell === true;
     // At full HP, as the gate judges (Death Link and Fatal by the caster's HP: HitRules.skillPower).
@@ -304,16 +331,15 @@ function skillChannel(profile, target, skill, { Cold, shot: supply, kind, bow, a
     const hitDamage = struck * hit;
     const weight = hitDamage * 1000 / Cold.actionDelayMs(profile, skill, shot?.spiritshot === true);
     return { weight, hit, struck, modifier: modifier(target, semantic, magic, kind, true, bonus), magic, area,
-        soloScore: profile.soloAttackScores?.[skill.selfId],
+        skillId: skill.selfId,
         survivalWeight: Math.min(weight, hitDamage / Math.max(0.25, number(skill.reuse, 0) / 1000)),
-        damageBudget: number(skill.mp, 0) > 0
-            ? Math.floor(spendableMp / skill.mp) * hitDamage : Infinity };
+        damageBudget: Math.min(itemCasts, number(skill.mp, 0) > 0 ? Math.floor(spendableMp / skill.mp) : Infinity) * hitDamage };
 }
 
 // The MP a profile's attacks may spend: what it has now (mp, atVitals; else a
 // full bar) above the share an offensive skill leaves (BotClassPolicy's
-// reserve, the executor's own, BotCombatUtility): a solo healer keeps a
-// quarter of its bar for its heals and fights with its weapon below it. A
+// reserve, the executor's own): a solo healer keeps a
+// quarter of its bar for its heals. A
 // servitor has no such rule. 0 without a known bar.
 function spendableMp(profile, role) {
     const maxMp = number(profile.maxMp, 0);
@@ -336,11 +362,12 @@ function channels(profile, target) {
     const context = channelContext(profile, target);
     context.spendableMp = spendableMp(profile, role);
     const result = [];
-    if (role !== 'mage') result.push(normalChannel(profile, target, context));
+    const weapon = profile.servitor || role !== 'mage' && Allowed.allows(profile, 'basic_attack');
+    if (weapon) result.push(normalChannel(profile, target, context));
     for (const skill of profile.skills || []) {
         const semantic = skill.semantic || Rules.resolve(skill);
         if (skill.passive || !DAMAGE_TYPES.has(semantic.skillType) || semantic.target !== 'enemy'
-            || semantic.notUsedInC4 || (role === 'mage' && skill.spell !== true)
+            || semantic.notUsedInC4 || (!weapon && skill.spell !== true)
             || (semantic.undeadOnly && target.undead !== true)
             || (number(profile.maxMp, 0) > 0 && number(skill.mp, 0) > context.spendableMp)
             || (semantic.requires?.weaponsAllowed && !(semantic.requires.weaponsAllowed & profile.weaponMask))
@@ -355,14 +382,17 @@ function channels(profile, target) {
 // or its weapon hit (PetTankRule prices the hit before the cast). shot: the
 // supply its fight holds, else the profile's.
 function expectedHit(profile, target, skill = null, shot = profile.shot) {
+    if (!skill && !profile.servitor && (profile.role === 'mage' || !Allowed.allows(profile, 'basic_attack'))) return 0;
     const context = channelContext(profile, target, shot);
     const channel = skill ? skillChannel(profile, target, skill, context) : normalChannel(profile, target, context);
     return channel ? channel.hit * channel.modifier : 0;
 }
 
 // expectedHit for a live actor (hot): skill by its id, a pet or a bot alike.
-function actorHit(actor, target, skill = null) {
+function actorHit(actor, target, skill = null, { servitor = false } = {}) {
     const profile = actorProfile(actor);
+    profile.servitor = servitor;
+    if (skill) profile.skillStock = skillStock(profile, id => actor.backpack?.fetchItemFromSelfId?.(id)?.fetchAmount?.());
     const id = skill?.fetchSelfId?.();
     return expectedHit(profile, target, id === undefined ? null : profile.skills.find(record => record.selfId === id) || null);
 }
@@ -433,11 +463,12 @@ function readyProfiles(profiles, state, timestamp) {
     if (!owner || !state.inventory) return profiles;
     const shot = coldCombatProfile().shotSupply(state, timestamp);
     const summon = state.stats?.coldCombat?.summon;
-    if (profiles.length === 1 && !summon?.active && !Roles.isSummoner(owner)) {
+    const stock = coldStock(owner, state.inventory);
+    if (profiles.length === 1 && !summon?.active && !Roles.isSummoner(owner) && sameData(owner.skillStock, stock)) {
         return shotKind(owner.shot) === shotKind(shot) ? profiles : [{ ...owner, shot }];
     }
     const ready = coldProfiles(owner, { inventory: state.inventory, vitals: {},
-        stats: { coldCombat: { summon: summon && { ...summon, hp: summon.maxHp } } } }, timestamp, { shot });
+        stats: { coldCombat: { summon: summon && { ...summon, hp: summon.maxHp } } } }, timestamp, { shot, stock });
     if (ready[1]) ready[1].summonCastMs = 0;
     return ready;
 }
@@ -467,7 +498,8 @@ function soloVerdictKey(state, timestamp, ready = false) {
     } else servitor = JSON.stringify(servitorProfile(kit, state, timestamp)) ?? '';
     // A servitor's record in 53 bits, as the kit store names a kit: a key kept per bot stays small.
     if (servitor.length > 16) servitor = fnv1a32(servitor) * 2 ** 21 + (fnv1a32(servitor, 0x9e3779b9) & 0x1fffff);
-    return `${kitHashes.join(',')}|${survivalKnown(state) ? 1 : 0}|${shotKind(Cold.shotSupply(state, timestamp))}|${servitor}`;
+    const stock = coldStock(kit, state.inventory);
+    return `${kitHashes.join(',')}|${survivalKnown(state) ? 1 : 0}|${shotKind(Cold.shotSupply(state, timestamp))}|${servitor}|${stock ? JSON.stringify(stock) : ''}`;
 }
 // readyProfiles of a body near a player, from the live actor: its living pet at
 // full HP, else the one it can raise, MP, reuse and cast time aside.
@@ -594,25 +626,19 @@ function soloChannels(profile, target, attacksOf = channels) {
     const attacks = attacksOf(profile, target);
     // a bot that sits for MP and fights with its weapon (an archer,
     // a self-healer: RestPolicy.sitsForMana) spends MP only while its bar is
-    // near full (BotCombatUtility's price): its fight is the normal attack.
+    // near full (Offense's MP price): its fight is the normal attack.
     if (!Roles.usesCasterWeaponCombat(profile) && RestPolicy.sitsForMana(profile)) {
         const normal = attacks.filter(attack => attack.normal);
         if (normal.length) return normal;
     }
-    if (!profile.soloAttackScores) return attacks;
-    // The executor chooses by native skill priority, not maximum DPS. Healers
-    // may prefer cheap Disrupt Undead over stronger Might of Heaven too.
-    let best = null, score = -Infinity;
-    for (const attack of attacks) {
-        if (!Number.isFinite(attack.soloScore)) continue;
-        const current = attack.soloScore + Math.round(180 * Math.log2(
-            Math.max(0.01, Math.min(2, attack.modifier))));
-        if (current > score) { best = attack; score = current; }
+    if (profile.servitor || Allowed.allows(profile, 'basic_attack')) return attacks;
+    const primary = Professions.primaryIds(Roles.classIdOf(profile));
+    if (target.pull >= 3 && attacks.some(a => a.area)) return attacks.filter(a => a.area);
+    for (const id of primary) {
+        const hit = attacks.find(a => a.skillId === id && a.modifier >= .5);
+        if (hit) return [hit];
     }
-    if (best) return [best];
-    // Holy-only healers use their weapon against living targets; a mage
-    // without an available spell does not have that ordinary melee rotation.
-    return (profile.role || Roles.combatRoleFor(profile)) === 'mage' ? [] : attacks.slice(0, 1);
+    return attacks;
 }
 
 // The route's gate: would the bot, whole, start this fight alone
@@ -762,18 +788,19 @@ const heldProfiles = [];
 function heldSolo(state, timestamp) {
     const kit = matchupKit(state, { timestamp }), known = survivalKnown(state);
     const shot = state.inventory ? coldCombatProfile().shotSupply(state, timestamp) : undefined;
+    const stock = coldStock(kit, state.inventory);
     // The stored profile stands for the spread one coldProfiles reads: the
     // servitor reads no survivalKnown.
     const servitor = servitorProfile(kit, state, timestamp);
     for (let at = heldProfiles.length - 1; at >= 0; at--) {
         const held = heldProfiles[at];
         if (held.kit !== kit || held.timestamp !== timestamp || held.known !== known
-            || !sameData(held.shot, shot) || !sameData(held.servitor, servitor)) continue;
+            || !sameData(held.shot, shot) || !sameData(held.stock, stock) || !sameData(held.servitor, servitor)) continue;
         if (Diagnostics.active()) Diagnostics.count('matchup_profiles', 'held', 'hit');
         return held.profiles;
     }
-    const profiles = coldProfiles({ ...kit, survivalKnown: known }, state, timestamp, { shot, servitor });
-    heldProfiles.push({ kit, timestamp, known, shot, servitor, profiles });
+    const profiles = coldProfiles({ ...kit, survivalKnown: known }, state, timestamp, { shot, servitor, stock });
+    heldProfiles.push({ kit, timestamp, known, shot, servitor, stock, profiles });
     if (heldProfiles.length > HELD_PROFILES) heldProfiles.shift();
     if (Diagnostics.active()) Diagnostics.count('matchup_profiles', 'held', 'built');
     return profiles;
@@ -927,5 +954,5 @@ function damageRate(profiles, target = {}) {
     return rates.reduce((sum, rate) => sum + rate, 0);
 }
 
-module.exports = { MIN_EFFICIENCY, SOLO_GATE_MARGIN, actorProfiles, coldProfiles, servitorProfile, profileKey, shotKind, sameData, shotKindOfKey, readyProfiles, actorReadyProfiles, targetView, skillModifier, channels, damageRate, attackRate, spellRate, incomingRate, soloVerdictKey,
-    profileStats, skillStats, evaluate, atVitals, ownersAtVitals, soloSurvival, soloCanHunt, pullVerdict, soloSpotUpperBound, stateProfiles, spotMatchup, speciesPulls, spotShares, admitsNone, expectedHit, actorHit };
+module.exports = { MIN_EFFICIENCY, SOLO_GATE_MARGIN, actorProfiles, coldProfiles, servitorProfile, profileKey, shotKind, sameData, shotKindOfKey, readyProfiles, actorReadyProfiles, targetView, channels, damageRate, attackRate, spellRate, incomingRate, soloVerdictKey,
+    profileStats, skillStats, modifier, evaluate, atVitals, ownersAtVitals, soloSurvival, soloCanHunt, pullVerdict, soloSpotUpperBound, stateProfiles, spotMatchup, speciesPulls, spotShares, admitsNone, expectedHit, actorHit };

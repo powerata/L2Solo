@@ -140,10 +140,10 @@ class Actor extends ActorModel {
         let reuse = Math.max(0, Number(skill.fetchReuseTime()) || 0);
         if (!semantic.staticReuse) {
             const magic = skill.fetchSpell?.() === true;
-            reuse *= EffectStats.multiplier(this, magic ? 'mReuseMul' : 'pReuseMul');
-            reuse /= EffectStats.multiplier(this, magic ? 'mReuseDiv' : 'pReuseDiv');
             const speed = Number(magic ? this.fetchCollectiveCastSpd?.() : this.fetchCollectiveAtkSpd?.()) || 333;
-            reuse *= 333 / speed;
+            reuse = require('../Formulas').skillReuseMs(reuse, speed,
+                EffectStats.multiplier(this, magic ? 'mReuseMul' : 'pReuseMul'),
+                EffectStats.multiplier(this, magic ? 'mReuseDiv' : 'pReuseDiv'));
         }
         if (reuse > 100 && invoke('GameServer/Skills/SkillMastery').succeeds(this, skill)) {
             reuse = 100;

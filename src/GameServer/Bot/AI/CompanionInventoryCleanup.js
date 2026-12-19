@@ -1,4 +1,5 @@
 'use strict';
+const LiveCasts = require('../CombatAI/input/LiveCasts');
 const { speech: botText } = require('./BotSpeechLanguage');
 
 const Floor = require('../Population/SurvivalFloor');
@@ -60,7 +61,7 @@ function announceCapacity(session, actor) {
 function errand(session, actor, BotAI) {
     if (!(actor?.fetchMaxLoad?.() > 0) || Number(session.companionUnloadRetryAt || 0) > Date.now()
         || session.activeTrade || session.trade || session.activeNegotiation
-        || session.coldLifeState?.stats?.tradeMeeting || session.pendingSupportCast || session.pendingSupportApproach
+        || session.coldLifeState?.stats?.tradeMeeting || actor.state?.fetchCasts?.() || LiveCasts.pending(actor, Date.now())
         || !Floor.bagMarks(actor).weight) return null;
     const leader = playerLeader(session);
     const townName = leader && sharedTown(actor, leader);

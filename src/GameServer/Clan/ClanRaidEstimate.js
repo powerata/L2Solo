@@ -53,7 +53,7 @@ function estimate(members, spot, cache = new Map(), options = {}) {
         } else entry.preparation = prepareGroup(members);
         entry.fighters = Forecast.fightersFor(entry.preparation, entry.roleFor).map(fighter => ({ ...fighter,
             ...(core(fighter.state) ? {} : { contribution: .65 }) }));
-        entry.offenseFor = Offense.forRaid(entry.fighters, entry.preparation.at, Forecast.attack, { coldReuse: true });
+        entry.offenseFor = Offense.forRaid(entry.fighters, entry.preparation.at, Forecast.attack);
         // Helpers without an affordable reserve still contribute ordinary
         // uncharged attacks. Their poverty never vetoes the main party.
         entry.helpers = entry.fighters.filter(f => !core(f.state) && f.role !== 'healer');
@@ -93,7 +93,8 @@ function estimate(members, spot, cache = new Map(), options = {}) {
         if (offenseEstimate?.complete && Number.isFinite(offenseEstimate.grossDps) && Number.isFinite(offenseEstimate.regen)) {
             const { grossDps, regen, seconds } = offenseEstimate;
             const reason = grossDps <= regen * 1.5 ? 'raid_damage_below_regeneration'
-                : !Number.isFinite(seconds) || seconds > (options.maxFightSeconds ?? 720) ? 'raid_fight_too_long' : null;
+                : !Number.isFinite(seconds) || options.maxFightSeconds != null && seconds > options.maxFightSeconds
+                    ? 'raid_fight_too_long' : null;
             if (reason) return { assessment: { ready:false, reason, reasons:[reason], grossDps, regen,
                 ...(Number.isFinite(seconds) ? { seconds } : {}), unchecked:['defense','healing','supplies'] }, estimate:null };
         }

@@ -10,10 +10,21 @@ function canProvide(unit, skill) {
     return skill.rule.target !== 'friendly' || isSupport(unit);
 }
 
+// Keep pets out of player-only readiness checks and give each pet
+// its own stack families and slot budget for friendly and party buffs.
+function buffRoster(living) {
+    const targets = [...living];
+    for (const owner of living) {
+        if (owner.pet?.hp > 0) targets.push({ ...owner.pet, petOwnerId: owner.id, clanId: owner.clanId });
+    }
+    return targets;
+}
+
 function canReceive(provider, unit, skill) {
+    if (skill.rule.target === 'pet') return unit.petOwnerId === provider.id;
     if (skill.rule.target === 'self' && !skill.group) return provider.id === unit.id;
     if (skill.rule.target === 'ally' || skill.rule.sourceTarget === 'clan')
-        return provider.id === unit.id || provider.clanId > 0 && provider.clanId === unit.clanId;
+        return provider.id === (unit.petOwnerId ?? unit.id) || provider.clanId > 0 && provider.clanId === unit.clanId;
     return skill.group || skill.rule.target === 'friendly';
 }
 
@@ -46,8 +57,19 @@ function benefit(scene, unit, skill) {
     const { effect, target } = skill.rule;
     const key = family(skill);
     const support = casterSupport(unit);
-    const caster = unit.kit?.caster || support;
-    const nuker = unit.kit?.role === 'mage';
+    const nuker = unit.kit?.role === 'mage' || unit.petOwnerId != null && unit.role === 'mage';
+    const caster = unit.kit?.caster || support || nuker;
+    if (target === 'pet') {
+        if (effect === 'servitor_ultimate_defense') return unit.underFire && ratio(unit) <= .3 ? 15 : 0;
+        return effect === 'final_servitor' ? 13 : 10;
+    }
+    if (effect === 'dance_of_siren') return nuker ? 12 : 0;
+    if (effect === 'song_of_meditation') return caster ? 11 : 0;
+    if (effect === 'song_of_renewal') return caster || unit.kit?.skills.attack_skill ? 10 : 0;
+    if (effect === 'song_of_champion') {
+        const allowed = scene.pvp ? unit.kit?.partyPvp : unit.kit?.partyPve;
+        return !caster && allowed?.has('attack_skill') && unit.kit.skills.attack_skill ? 9 : 0;
+    }
     if (effect === 'war_cry' || effect === 'duelist_spirit') return scene.focus && !scene.pvp &&
         !scene.raid && !scene.hunt && ratio(scene.focus) <= .15 ? 0 : 9;
     if (effect === 'lionheart') return scene.self.underFire ? 7 : 0;
@@ -73,8 +95,8 @@ function benefit(scene, unit, skill) {
         return !caster ? 9 : 0;
     }
     if (universal.has(key) || universal.has(effect)) return isTank(scene, unit) ? 8 : 6;
-    if (target === 'pet' || target === 'self' && ['majesty', 'mana_regeneration', 'accuracy'].includes(effect)) return 5;
+    if (target === 'self' && ['majesty', 'mana_regeneration', 'accuracy'].includes(effect)) return 5;
     return 0;
 }
 
-module.exports = { benefit, canProvide, canReceive, casterSupport, castSpeed, covered, family, matchingEffect, recipients };
+module.exports = { benefit, buffRoster, canProvide, canReceive, casterSupport, castSpeed, covered, family, matchingEffect, recipients };

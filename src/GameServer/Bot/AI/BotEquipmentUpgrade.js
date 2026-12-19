@@ -2,6 +2,7 @@ const ServerResponse = invoke('GameServer/Network/Response');
 const BotRoles = invoke('GameServer/Bot/AI/BotRoles');
 const BotEquipmentCompatibility = invoke('GameServer/Bot/AI/BotEquipmentCompatibility');
 const BotWeaponCompatibility = invoke('GameServer/Bot/AI/BotWeaponCompatibility');
+const { isCasterSupport } = require('../CombatAI/profiles/ProfessionRules');
 const ArmorPolicy = invoke('GameServer/Bot/AI/BotArmorPolicy');
 const ClanGear = require('../../Items/ClanGear');
 const { gradeForLevel, GRADES: RANK_ORDER } = invoke('GameServer/Bot/AI/GearGradeRule');
@@ -299,7 +300,7 @@ function findBestUpgrades(session) {
     // No weapon worn and none its role uses in the bag: the best weapon it owns
     // (stopgapWeapon, the cold equip's rule too), marked stopgap: wearing what it owns
     // is no reason to take one (ClanWarehouseEquipmentPolicy).
-    if (!actor.backpack.fetchEquippedWeapon?.()
+    if (!isCasterSupport(actor.fetchClassId()) && !actor.backpack.fetchEquippedWeapon?.()
         && !otherUpgrades.some(({ slot }) => slot === ARMOR_SLOTS.weapon || slot === ARMOR_SLOTS.dual)) {
         const pick = BotWeaponCompatibility.stopgapWeapon(items.flatMap((item) => (
             item.isWeapon?.() && rankAllowed(item, actor)
@@ -376,13 +377,13 @@ function safeCandidate(session, itemId) {
     return { item, slot, score: scoreItem(actor, item), reason: null };
 }
 
-function refreshAfterEquipment(session, upgrades) {
+function refreshAfterEquipment(session, upgrades, removed = []) {
     const actor = session.actor;
     // A weapon upgrade can change both the grade and the compatible shot kind.
     // Restock and re-enable after equipping; bots cannot send a client hotbar
     // toggle themselves.
     if (session.playerAutopilot) invoke('GameServer/Inventory/ShotStock').enableAutoShot(actor);
-    else invoke('GameServer/Clan/ClanConsumableSupply').afterWeaponChange(actor, upgrades.map(({ slot }) => slot), 'BotGear');
+    else invoke('GameServer/Clan/ClanConsumableSupply').afterWeaponChange(actor, [...removed, ...upgrades.map(({ slot }) => slot)], 'BotGear');
 
     if (session.dataSendToOthers) {
         session.dataSendToOthers(ServerResponse.charInfo(actor), actor);
@@ -398,7 +399,7 @@ function refreshAfterEquipment(session, upgrades) {
     );
 }
 
-function applyUpgradeEntries(session, upgrades) {
+function applyUpgradeEntries(session, upgrades, removed) {
     const actor = session.actor;
     upgrades.forEach(({ item, slot }) => {
         if (Number(item.fetchSlot()) !== Number(slot)) {
@@ -410,7 +411,7 @@ function applyUpgradeEntries(session, upgrades) {
         }
         actor.backpack.equipGear(session, item);
     });
-    refreshAfterEquipment(session, upgrades);
+    refreshAfterEquipment(session, upgrades, removed);
     return upgrades;
 }
 
@@ -434,6 +435,21 @@ function sameInputs(left, right) {
     return true;
 }
 
+function removeIncompatibleGear(session) {
+    const actor = session.actor;
+    const classId = actor.fetchClassId();
+    const removed = [];
+    if (!isCasterSupport(classId) || session.playerAutopilot || !actor.backpack.unequipGear) return removed;
+    for (const item of actor.backpack.fetchItems()) {
+        if (!item.fetchEquipped() || !BotWeaponCompatibility.forbiddenSupportGear(classId, item.fetchSlot(),
+            item.fetchKind(), item.fetchName(), item.fetchPAtk?.(), item.fetchMAtk?.())) continue;
+        const slot = item.fetchSlot();
+        actor.backpack.unequipGear(session, slot);
+        removed.push(slot);
+    }
+    return removed;
+}
+
 function applyBestUpgrades(session, options = {}) {
     if (!canApplyNow(session, options)) return [];
 
@@ -444,15 +460,16 @@ function applyBestUpgrades(session, options = {}) {
         Diagnostics.count('hot_gear', 'skipped', 'same_inputs');
         return [];
     }
+    const removed = removeIncompatibleGear(session);
     const upgrades = findBestUpgrades(session);
     Diagnostics.count('hot_gear', 'scanned', upgrades.length ? 'upgrade' : 'none');
-    if (upgrades.length === 0) {
+    if (upgrades.length === 0 && removed.length === 0) {
         Item.bindInventory(session.actor.backpack, inputs[0]);
         emptyPasses.set(session, inputs);
         return [];
     }
     emptyPasses.delete(session);
-    return applyUpgradeEntries(session, upgrades);
+    return applyUpgradeEntries(session, upgrades, removed);
 }
 
 function listSafeLoadouts(session) {

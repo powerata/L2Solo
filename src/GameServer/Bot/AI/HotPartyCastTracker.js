@@ -29,13 +29,13 @@ function effectKey(skill) {
 
 function expectedDamage(actor, target, skill) {
     const Rules = invoke('GameServer/Skills/C4SkillRules');
-    if (![Rules.DAMAGE, Rules.DAMAGE_EFFECT, Rules.DRAIN, Rules.BLOW].includes(skill?.fetchSkillType?.())) return 0;
+    if (!isDamageSkill(skill)) return 0;
     const stat = (body, name) => Number(body?.[`fetchCollective${name}`]?.() ?? body?.[`fetch${name}`]?.()) || 0;
     const magic = skill.fetchSpell?.() === true;
     const attack = stat(actor, magic ? 'MAtk' : 'PAtk'), defense = stat(target, magic ? 'MDef' : 'PDef');
-    const power = Number(skill.fetchPower?.()) || 0;
-    if (!(attack > 0 && defense > 0 && power > 0)) return 0;
     const Hit = invoke('GameServer/Combat/HitRules'), View = invoke('GameServer/Combat/CombatantView');
+    const power = Hit.skillPower({ skillType: skill.fetchSkillType() }, skill.fetchPower?.(), actor.fetchHp?.(), actor.fetchMaxHp?.());
+    if (!(attack > 0 && defense > 0 && power > 0)) return 0;
     const damage = magic ? Hit.expectedMagicSkill(View.view({ mAtk: attack }), View.view({ mDef: defense }), { power })
         : Hit.expectedPhysicalSkill(View.view({ pAtk: attack }), View.view({ pDef: defense }), { power, blow: skill.fetchSkillType() === Rules.BLOW });
     return Math.max(0, Number(damage) || 0) * 0.8;

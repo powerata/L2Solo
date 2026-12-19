@@ -167,11 +167,6 @@ function equipmentFromTemplates(items = [], spellcaster = false, fallback = {}) 
     };
 }
 
-function activeEffects(effects = [], timestamp = Date.now()) {
-    return effects.filter((effect) => effect && effect.type !== 'debuff' && effect.toggle !== true
-        && (!effect.expiresAt || number(effect.expiresAt) > timestamp));
-}
-
 function effectStats(effect = {}) {
     const structured = effect.stats || {};
     if (Object.keys(structured).length) return structured;
@@ -197,7 +192,14 @@ function statSources(profile, timestamp, options = {}) {
         get night() { return options.night ?? GameTime.isNight(timestamp); }
     };
     const sources = [];
-    for (const effect of activeEffects(profile.effects, timestamp)) {
+    for (const effect of profile.effects || []) {
+        if (!effect || effect.toggle || effect.expiresAt && effect.expiresAt <= timestamp) continue;
+        // A debuff contributes only its own stat modifiers. A missing
+        // payload must never resolve to a legacy buff of the same name.
+        if (effect.type === 'debuff') {
+            if (effect.stats) sources.push(effect.stats);
+            continue;
+        }
         if (effect.conditionalStats?.length) sources.push(...SkillRequirements.passiveStats(effect, gear, situation));
         else sources.push(effectStats(effect));
     }
@@ -1010,28 +1012,6 @@ function kitEffects(state, equipped) {
         ...itemEffects.values()];
 }
 
-function activeMusicEffects(profile = {}, timestamp = Date.now()) {
-    return activeEffects(profile.effects, timestamp).filter((effect) => (
-        C4SkillRules.resolveCached({
-            selfId: effect.id,
-            name: effect.name,
-            level: effect.level
-        }).isDance === true
-    ));
-}
-
-function partyMusicSkills(profile = {}) {
-    return (profile.skills || []).filter((skill) => {
-        if (skill.passive) return false;
-        const semantic = C4SkillRules.resolveCached(skill);
-        const required = number(semantic.requires?.weaponsAllowed);
-        return semantic.isDance === true
-            && semantic.target === 'party'
-            && !semantic.notUsedInC4
-            && (!required || (required & number(profile.weaponMask)) !== 0);
-    });
-}
-
 // One normal attack of a fight profile (Formulas.normalAttackMs, the hot
 // Attack.js cycle), its buffs read at timestamp. Kept per profile object: a
 // fight profile is rebuilt whenever its numbers change. The 250 ms floor is
@@ -1045,33 +1025,6 @@ function normalAttackMs(profile = {}, timestamp = Date.now()) {
         reuseMul: bow ? multiplier(profile, 'atkReuseMul', timestamp) : 1 }));
     attackTimes.set(profile, ms);
     return ms;
-}
-
-function partyMusicMpCost(profile, skill, timestamp = Date.now()) {
-    const semantic = C4SkillRules.resolveCached(skill);
-    let cost = Math.max(0, number(skill.mp));
-    if (semantic.isDance === true) {
-        cost += activeMusicEffects(profile, timestamp).length * Math.max(0, number(semantic.nextDanceCost));
-    }
-    return Math.max(0, Math.floor(cost * multiplier(profile, 'danceMpConsumeMul', timestamp)));
-}
-
-function partyMusicEffect(skill, timestamp = Date.now()) {
-    const semantic = C4SkillRules.resolveCached(skill);
-    const durationMs = Math.max(0, number(semantic.durationMs ?? skill.buffTime, 120000));
-    const skillId = number(skill.selfId);
-    return {
-        key: String(semantic.effect || `skill_${skillId}`),
-        id: skillId,
-        name: skill.name || semantic.effect || `Skill ${skillId}`,
-        level: number(skill.level, 1),
-        type: 'buff',
-        durationMs,
-        expiresAt: timestamp + durationMs,
-        stackFamily: semantic.stackFamily || null,
-        stackOrder: semantic.stackOrder ?? null,
-        stats: { ...(semantic.stats || {}) }
-    };
 }
 
 const ATTACK_SKILL_TYPES = new Set([C4SkillRules.DAMAGE, C4SkillRules.DAMAGE_EFFECT, C4SkillRules.DEATH_LINK,
@@ -1508,6 +1461,17 @@ function expectedHitChance(accuracy, evasion) {
     return known(accuracy) && known(evasion) ? Formulas.hitChance(accuracy, evasion) : 1;
 }
 
+// Same reuse clock as Actor.markSkillReuse. Skill Mastery procs cannot be
+// assumed by a forecast and are not represented in a background profile.
+function skillReuseMs(profile, skill, at, sources) {
+    const rule = C4SkillRules.resolveCached(skill);
+    const reuse = Number(rule.reuseTime ?? skill.reuse) || 0;
+    if (!profile || !reuse || rule.staticReuse) return Math.max(0, reuse);
+    return Math.round(Formulas.skillReuseMs(reuse, skill.spell ? profile.castSpd : profile.atkSpd,
+        multiplier(profile, skill.spell ? 'mReuseMul' : 'pReuseMul', at, sources),
+        multiplier(profile, skill.spell ? 'mReuseDiv' : 'pReuseDiv', at, sources)));
+}
+
 // A skill takes its C4 cast time, cut by a loaded spiritshot; a skill row
 // without a cast time falls back to 1000 ms (spell) or 600 ms (physical).
 // A normal attack: normalAttackMs (a bow draws and reloads).
@@ -1595,9 +1559,9 @@ function kitStoreSize() { return kitProfiles.size; }
 module.exports = {
     PROFILE_VERSION, classIdOf, capture, legacySnapshot, treeSnapshot, profileFor, buildCount, buildMs, withBuildSite,
     fightProfile, heldFightProfile, currentCp, seedSnapshot, oldSeedRepair, candidateProfiles, fightSources, combatView, kitEvents, gearOf, skillsFor, forgetBuild, kitStoreSize,
-    isAttackSkill, offensiveSkills, summonDetails, summonSkills, corpseSummonSkills, activeMusicEffects, partyMusicSkills, partyMusicMpCost, partyMusicEffect, normalAttackMs,
+    isAttackSkill, offensiveSkills, summonDetails, summonSkills, corpseSummonSkills, normalAttackMs,
     spotSpawns, npcForSpot, killDraw, killChances, npcCombatStats, npcVulnerability, npcTraitResist, skillSnapshotsFromRecords, skillRecordsFromTree, treeSkillLevel,
-    statMultiplier: multiplier, statAdd: add, hitStatAdd, statSources,
+    statMultiplier: multiplier, statAdd: add, hitStatAdd, statSources, skillReuseMs,
     // The cold fight's views, hit roll, action times, shots and opening (BackgroundResolver, the solo gate).
     hitSources, attackerView, defenderView, forgetViews, hitSucceeds, expectedHitChance, actionDelayMs, summonAttackMs,
     shotSupply, actionShot, openingMs, attackReach,

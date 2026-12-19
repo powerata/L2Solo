@@ -30,7 +30,7 @@ const Weights = require('../weights');
 const Decompose = require('./decompose');
 const Matchup = require('../rules/fight-matchup');
 
-const CCPol = invoke('GameServer/Bot/Population/ColdClassPolicy');
+const Encounter = invoke('GameServer/Bot/CombatAI/input/ColdEncounter');
 const CCP = invoke('GameServer/Bot/Population/ColdCombatProfile');
 const Potions = invoke('GameServer/Bot/AI/HealingPotionStock');
 const PveEncounter = require('../../../src/GameServer/Bot/Population/ColdPveEncounter');
@@ -142,7 +142,7 @@ function sampleCells(table, counts) {
 // read finds its pending encounter and is not a start).
 function huntStarts(c, spotProfile) {
     const spot = Decompose.speciesSpot(spotProfile, c.selfId), line = lineFor(c.key, c.level, c.classId);
-    const real = { key: PveEncounter.key, read: PveEncounter.read, select: CCPol.select };
+    const real = { key: PveEncounter.key, read: PveEncounter.read, result: Encounter.decideTurn };
     const starts = [];
     let candidate = null;
     PveEncounter.key = (members, at, partyId) => {
@@ -155,14 +155,14 @@ function huntStarts(c, spotProfile) {
         if (candidate && candidate.timestamp === null) Object.assign(candidate, { timestamp, pending: !!pending });
         return pending;
     };
-    CCPol.select = (profile, context) => {
-        if (candidate && !context?.prepare) {
+    Encounter.decideTurn = (fighter, context) => {
+        if (candidate) {
             if (!candidate.pending && candidate.timestamp !== null) {
                 starts.push({ state: structuredClone(candidate.state), spot: candidate.spot, timestamp: candidate.timestamp });
             }
             candidate = null;
         }
-        return real.select(profile, context);
+        return real.result(fighter, context);
     };
     try {
         const watched = Decompose.watchHunt({ spot, line, level: c.level, form: c.form, hours: HOURS, classId: c.classId,
@@ -170,7 +170,7 @@ function huntStarts(c, spotProfile) {
         return { line, watched, starts };
     } finally {
         Object.assign(PveEncounter, { key: real.key, read: real.read });
-        CCPol.select = real.select;
+        Encounter.decideTurn = real.result;
     }
 }
 
@@ -202,13 +202,13 @@ function measureCell(c, spotProfile, { states, seeds }) {
     const asIs = Decompose.summarize(watched, HOURS), seen = asIs.seen;
     const owner = seen.profiles?.find(q => q.servitor !== true);
     const picked = spread(starts, states);
-    const fight = fightCopy(), random = Math.random, select = CCPol.select;
+    const fight = fightCopy(), random = Math.random, result = Encounter.decideTurn;
     const replays = [], plain = [];
     let avoided = 0, cut = 0, longestMs = 0, botActions = 0;
     // The bot's own actions (the fight's action count holds the mob's too): one class-policy pick each.
-    CCPol.select = (profile, context) => {
-        if (!context?.prepare) botActions += 1;
-        return select(profile, context);
+    Encounter.decideTurn = (fighter, context) => {
+        botActions += 1;
+        return result(fighter, context);
     };
     try {
         picked.forEach((s, si) => {
@@ -233,7 +233,7 @@ function measureCell(c, spotProfile, { states, seeds }) {
                     botActions, Number(d.skillUses) || 0, Number(d.potionsUsed) || 0, r.died ? 1 : 0, Number(d.heals) || 0]);
             }
         });
-    } finally { Math.random = random; CCPol.select = select; }
+    } finally { Math.random = random; Encounter.decideTurn = result; }
     // The matchup once per start state and pull (its answer is a function of
     // the two within the cell), counted once per replay of them.
     const once = new Map();
@@ -244,7 +244,7 @@ function measureCell(c, spotProfile, { states, seeds }) {
     });
     for (const start of plain) delete start.holder;
     return { k: c.k, key: c.key, level: c.level, spotId: c.spotId, selfId: c.selfId, form: c.form, line, classId: c.classId, kind: c.kind,
-        cell: c.cell, huntCell: asIs.cell, same: asIs.cell.every((v, i) => v === c.cell[i]), maxHp: owner?.maxHp ?? null, maxMp: owner?.maxMp ?? null,
+        cell: c.cell, huntCell: asIs.cell, same: c.cell ? asIs.cell.every((v, i) => v === c.cell[i]) : null, maxHp: owner?.maxHp ?? null, maxMp: owner?.maxMp ?? null,
         starts: starts.length, states: plain, replays, avoided, cut, longestReplayMs: longestMs,
         R: reference(replays), fm: alongside(fm), RS: reference(replays.filter(r => !r[7])), fmS: alongside(fm.filter((m, i) => !replays[i][7])),
         ms: Date.now() - started };

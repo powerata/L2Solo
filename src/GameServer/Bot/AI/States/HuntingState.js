@@ -1,3 +1,4 @@
+const LiveCombat = require('../../CombatAI/LiveCombat');
 const { speech: botText } = require('../BotSpeechLanguage');
 const FailureLog = require('../../../../FailureLog');
 const posture = invoke('GameServer/Actor/Generics/Posture');
@@ -12,6 +13,7 @@ const SpotService    = invoke('GameServer/Bot/AI/SpotService');
 const Karma          = invoke('GameServer/Karma');
 const DecisionService = invoke('GameServer/Bot/AI/BotDecisionService');
 const PartyAwareness = invoke('GameServer/Bot/AI/PartyAwareness');
+const { isGroupOnly } = require('../../CombatAI/profiles/ProfessionRules');
 const BotTargetScorer = invoke('GameServer/Bot/AI/BotTargetScorer');
 const TargetMatchup = invoke('GameServer/Bot/AI/BotTargetMatchup');
 const EncounterReadiness = invoke('GameServer/Bot/AI/BotEncounterReadiness');
@@ -19,18 +21,14 @@ const BotPullEstimate = invoke('GameServer/Bot/AI/BotPullEstimate');
 const BotPvpRisk      = invoke('GameServer/Bot/AI/BotPvpRisk');
 const BotRoles        = invoke('GameServer/Bot/AI/BotRoles');
 const RestPolicy      = invoke('GameServer/Bot/AI/RestPolicy');
-const SoloSelfHeal = invoke('GameServer/Bot/AI/SoloSelfHeal');
 const RestPotion = invoke('GameServer/Bot/AI/RestPotion');
-const DangerMoment    = invoke('GameServer/Bot/AI/DangerMoment');
 const SummonerTactics = invoke('GameServer/Bot/AI/SummonerTactics');
 const BotTownTravel  = invoke('GameServer/Bot/AI/BotTownTravel');
 const BotSpotTravel  = invoke('GameServer/Bot/AI/BotSpotTravel');
 const BotRetreatPlanner = invoke('GameServer/Bot/AI/BotRetreatPlanner');
 const EscapePolicy = invoke('GameServer/Bot/AI/BotEscapePolicy');
-const BotEmergencyFinisher = invoke('GameServer/Bot/AI/BotEmergencyFinisher');
 const BotRaidSafety   = invoke('GameServer/Bot/AI/BotRaidSafety');
 const HotActorLodPolicy = invoke('GameServer/Bot/AI/HotActorLodPolicy');
-const BotRangedCombatPositioning = invoke('GameServer/Bot/AI/BotRangedCombatPositioning');
 const BotHuntingTargetPolicy = invoke('GameServer/Bot/AI/BotHuntingTargetPolicy');
 const Diagnostics = invoke('GameServer/Bot/Economy/EconomyDiagnostics');
 const TownNpcApproach = invoke('GameServer/Bot/AI/TownNpcApproach');
@@ -116,6 +114,15 @@ function leaveShop(session, bot, now = Date.now()) {
 
 function isSoloHunter(session) {
     return session.plan === 'hunting' && session.partyCompanion !== true && !session.followPlayerSession;
+}
+
+// A party id can outlive a wiped or disconnected group. A new pull needs
+// another living member close enough to participate.
+function needsHuntingParty(session, bot) {
+    if (session.playerAutopilot || !isGroupOnly(bot.fetchClassId?.())) return false;
+    const leader = session.followPlayerSession || session;
+    return !PartyAwareness.partyActors(leader).some(actor => actor !== bot
+        && PartyAwareness.withinPartyDefenseRange(leader, actor, session));
 }
 
 // When a solo hunter's held selling leaf (its build's sale) takes the bag to town: while
@@ -264,6 +271,7 @@ function commonReason(candidates) {
 }
 
 function findPreferredMonster(session, bot, radius, options = {}) {
+    if (needsHuntingParty(session, bot)) return null;
     const scanStartedAt = Date.now();
     const allNearbyNpcs = World.fetchNpcsInRadius(bot.fetchLocX(), bot.fetchLocY(), radius);
     // Target scans read the already held advice; they never prepare an
@@ -514,8 +522,6 @@ function beginVoluntaryRecovery(session, bot, BotAI, readiness = null) {
     session.restWhole = false;
     session.restWhole = !!readiness && RestingState.rested(session, bot);
     if (session.currentTargetId) clearTarget(session, bot, session.currentTargetId);
-    // A heal, ready or coming, that beats the rest is cast instead, on its feet (SoloSelfHeal).
-    if (isSoloHunter(session) && SoloSelfHeal.healsInsteadOfRest(session, bot)) return;
     TownNpcApproach.reset(session);
     session.lastTargetEvaluation = undefined;
     session.lastCombatDecision = undefined;
@@ -731,25 +737,6 @@ function clearTarget(session, bot, targetId, retryCooldown = false) {
     session.sweepAttemptedTargetId = undefined;
     bot.unselect();
     return true;
-}
-
-// Low MP sends only a bot that rests for mana away from a fight; a melee
-// bot keeps swinging, as it keeps hunting with low MP.
-function needsEmergencyRetreat(bot) {
-    return RestPolicy.needsRetreat(bot,
-        bot.fetchHp() / Math.max(1, bot.fetchMaxHp()),
-        bot.fetchMp() / Math.max(1, bot.fetchMaxMp()));
-}
-
-function retreatFromThreat(session, bot, threat) {
-    posture(session, bot, false);
-    clearTarget(session, bot, session.currentTargetId);
-    session.plan = 'fleeing';
-    session.recoveryLocked = true;
-    session.fleeStart = Date.now();
-    session.incomingThreatId = undefined;
-    session.incomingThreatAt = undefined;
-    BotRetreatPlanner.retreat(session, bot, threat, { distance: EMERGENCY_RETREAT_DISTANCE });
 }
 
 function targetProgressing(session, bot, target) {
@@ -977,7 +964,6 @@ module.exports = {
 
         // 3. Immediate self-defense outranks recovery. Sitting while a mob is
         // actively hitting the bot only turns the recovery state into a death loop.
-        // The danger moment reads the mobs on the bot from the same world scan.
         const threatScan = {};
         const incomingMonster = isSoloHunter(session)
             ? PartyAwareness.npcThreateningActor(session, undefined, threatScan)
@@ -988,30 +974,18 @@ module.exports = {
             if (BotRaidSafety.retreat(session, bot, incomingMonster, { distance: EMERGENCY_RETREAT_DISTANCE })) {
                 return;
             }
-            const currentGround = currentHuntingGround(session, bot);
-            const matchupProfiles = TargetMatchup.actorProfiles([bot]);
+            assignTarget(session, bot, incomingMonster);
+            if (bot.state.fetchCasts() || bot.state.fetchHits()) return;
+            const canEscape = EscapePolicy.canRetreatFrom(session, bot, incomingMonster, threatScan.near);
+            const currentGround = canEscape && currentHuntingGround(session, bot);
             const groundSafety = currentGround
                 ? LevelingRoutes.groundVerdict(currentGround, { level: bot.fetchLevel() }, {
                     mode: 'solo',
-                    matchupProfiles,
+                    matchupProfiles: TargetMatchup.actorProfiles([bot]),
                     equipment: equippedItems(bot)
                 })
                 : { allowed: true };
-            const moment = groundSafety.allowed ? DangerMoment.take(session, bot, incomingMonster,
-                { profiles: matchupProfiles, near: threatScan.near }) : null;
-            if (moment === 'drank') return;
-            if ((!groundSafety.allowed || (moment ? moment === 'flee' : needsEmergencyRetreat(bot)))
-                && EscapePolicy.canRetreatFrom(session, bot, incomingMonster, threatScan.near)) {
-                if (groundSafety.allowed && isSoloHunter(session) &&
-                    BotEmergencyFinisher.tryFinish(session, bot, incomingMonster, Generics, BotAI)) return;
-                retreatFromThreat(session, bot, incomingMonster);
-                return;
-            }
-            assignTarget(session, bot, incomingMonster);
-            posture(session, bot, false);
-            if (BotRangedCombatPositioning.reposition(session, bot, incomingMonster)) return;
-            if (bot.state.fetchTowards() || bot.state.fetchHits() || bot.state.fetchCasts()) return;
-            BotAI.executeCombat(session, bot, incomingMonster, Generics);
+            BotAI.executeCombat(session, bot, incomingMonster, Generics, { unsafeGround: !groundSafety.allowed, canEscape });
             return;
         }
 
@@ -1028,40 +1002,10 @@ module.exports = {
             bot.state.fetchTowards() || bot.state.fetchHits() || bot.state.fetchCasts()
         );
         const encounterActionInFlight = !!liveEncounterTarget || nativeCombatActionInFlight;
-        // Native attack/cast flags briefly drop between individual swings.
-        // A live selected NPC still owns the encounter during that gap, so a
-        // critically wounded bot must retreat instead of clearing the target
-        // and sitting down in front of it.
-        // The danger moment runs mid-swing too: a potion does not wait for the
-        // swing flags, which a melee bot re-arms in the same callback.
-        const moment = liveEncounterTarget ? DangerMoment.take(session, bot, liveEncounterTarget) : null;
-        if (moment === 'drank') return;
-        if (liveEncounterTarget && (moment ? moment === 'flee'
-            : !nativeCombatActionInFlight && needsEmergencyRetreat(bot))
-            && (BotRaidSafety.isProtectedRaidEntity(liveEncounterTarget)
-                || EscapePolicy.canRetreatFrom(session, bot, liveEncounterTarget))) {
-            if (session.spotRelocation) BotSpotTravel.cancel(session, bot, 'low_resources_in_combat');
-            if (BotRaidSafety.retreat(session, bot, liveEncounterTarget, { distance: EMERGENCY_RETREAT_DISTANCE })) {
-                return;
-            }
-            const ground = currentHuntingGround(session, bot);
-            const allowed = !ground || LevelingRoutes.groundVerdict(ground, { level: bot.fetchLevel() }, {
-                mode: 'solo', equipment: equippedItems(bot)
-            }).allowed;
-            if (allowed && isSoloHunter(session) &&
-                BotEmergencyFinisher.tryFinish(session, bot, liveEncounterTarget, Generics, BotAI)) return;
-            retreatFromThreat(session, bot, liveEncounterTarget);
-            return;
+        if (!encounterActionInFlight && !session.currentTargetId && isSoloHunter(session)) {
+            const turn = LiveCombat.plan(session);
+            if (turn.command.action !== 'wait' && LiveCombat.submit(session, Generics, turn)) return;
         }
-        // Match RestingState's role-aware wake policy.  Melee/dps bots are
-        // allowed to keep hunting with low MP; otherwise they immediately
-        // wake again at full HP and oscillate between hunting and resting.
-        // Between fights a solo bot heals itself where that beats sitting.
-        if (!encounterActionInFlight && !session.currentTargetId && isSoloHunter(session)
-            && SoloSelfHeal.tryBetweenFights(session, bot, Generics)) return;
-        // A summoner keeps its pet alive between fights too (PetHealRule), solo or in a party.
-        if (!encounterActionInFlight && !session.currentTargetId
-            && !bot.state?.fetchCasts?.() && SummonerTactics.healPetBetweenFights(session, bot, Generics)) return;
         // Then a healing potion where the rest it saves pays for it (RestPotion).
         if (!encounterActionInFlight && !session.currentTargetId && isSoloHunter(session)
             && RestPotion.tryBetweenFights(session, bot, () => SummonerTactics.petRestView(bot))) return;
@@ -1097,6 +1041,20 @@ module.exports = {
                 // failed native transaction and must not reroll every tick.
                 session.lastDecision = { action: 'search_locally', reason: 'occupation_deferred', activity: leaf.activity };
             }
+        }
+
+        // Incoming attacks, retreat and town errands have priority above.
+        // Only voluntary PvE stops when the party goes away. HotPartyLifecycle
+        // raises party_left so the next build asks for another group.
+        if (needsHuntingParty(session, bot)
+            && (!session.currentTargetId || NpcObjectIndex.find(World, Number(session.currentTargetId)))) {
+            if (session.spotRelocation) BotSpotTravel.cancel(session, bot, 'no_solo_ground');
+            if (session.currentTargetId) {
+                bot.automation?.abortAll?.(bot);
+                clearTarget(session, bot, session.currentTargetId);
+            }
+            session.lastDecision = { action: 'seek_party', reason: 'no_solo_ground' };
+            return;
         }
 
         // A hunting-ground relocation owns the movement/combat window. Do not
@@ -1157,7 +1115,6 @@ module.exports = {
             }
             // Its ground admits it once its pet is up or whole (BotDecisionService): it
             // raises the pet out of the fight, or sits for the MP or the pet's HP.
-            if (decision.action === 'summon' && SummonerTactics.raisePet(session, bot, Generics)) return;
             if (decision.action === 'rest' && (decision.reason === 'ground_needs_rest' || decision.reason === 'no_hunting_spot')) {
                 beginVoluntaryRecovery(session, bot, BotAI);
                 return;
@@ -1192,11 +1149,7 @@ module.exports = {
                             at: Date.now()
                         };
                     } else if (npc.isDead()) {
-                        const corpseSkill = SummonerTactics.corpseSummonSkill(bot, npc);
-                        if (corpseSkill) {
-                            BotAI.executeCombat(session, bot, npc, Generics);
-                            return;
-                        }
+                        if (LiveCombat.act(session, Generics, { target: npc })) return;
                         if (Math.random() < 0.20) {
                             BotAI.say(session, BotAI.getRandomPhrase('victory'), { ambient: true, key: 'victory' });
                         }
@@ -1235,8 +1188,7 @@ module.exports = {
                             };
                             return;
                         }
-                        if (BotRangedCombatPositioning.reposition(session, bot, npc)) return;
-                        if (bot.state.fetchTowards() || bot.state.fetchHits() || bot.state.fetchCasts()) {
+                        if (bot.state.fetchCasts()) {
                             return;
                         }
 
@@ -1254,27 +1206,6 @@ module.exports = {
                             }
                         }
 
-                        const progression = invoke('GameServer/Items/SoulCrystalProgression');
-                        const stats = session.coldLifeState?.stats;
-                        const goal = stats?.soulCrystalGoal;
-                        const rule = session.questStates?.get(350)?.isStarted() && progression.targetRule(npc);
-                        const crystals = rule?.maxStage <= 10 && npc.fetchHp() <= npc.fetchMaxHp() / 2
-                            && !npc.fetchSoulCrystalAbsorber?.(bot)
-                            ? bot.backpack.fetchItems().filter(item => progression.crystal(item) && item.fetchAmount() > 0) : null;
-                        const crystal = crystals?.length === 1 && crystals[0];
-                        if (crystal && crystal.fetchAmount() === 1 && progression.crystal(crystal).stage < rule.maxStage
-                            && progression.canUse(session, crystal, npc)
-                            && (!goal || invoke('GameServer/Bot/Economy/BotSoulCrystal')
-                                .canAdvanceActor(bot, goal, crystal.fetchSelfId(), stats.equipmentPlan))) {
-                            const itemSkill = invoke('GameServer/Items/C4ItemSkills').resolve(crystal.fetchSelfId());
-                            const skill = bot.backpack.buildItemSkill(itemSkill);
-                            if (skill && bot.fetchMp() - skill.fetchConsumedMp() >= (goal ? bot.fetchMaxMp() / 4 : 0)
-                                && bot.canUseSkill?.(skill) !== false) {
-                                bot.select({ id: npc.fetchId() });
-                                bot.backpack.useDrainSoulItem(session, crystal.fetchId(), itemSkill, skill);
-                                if (bot.state.fetchCasts()) return;
-                            }
-                        }
                         BotAI.executeCombat(session, bot, npc, Generics);
                     }
                 }).catch(() => {

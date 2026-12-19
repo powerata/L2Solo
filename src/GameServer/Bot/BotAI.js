@@ -7,9 +7,7 @@ const Speech = invoke('GameServer/Bot/AI/BotSpeechTemplates');
 const { raiseDecision } = require('./AI/DecisionEvents');
 const BotStatus      = invoke('GameServer/Bot/AI/BotStatus');
 const BotRoles       = invoke('GameServer/Bot/AI/BotRoles');
-const BotCombatUtility = invoke('GameServer/Bot/AI/BotCombatUtility');
-const SkillIntent = invoke('GameServer/Bot/AI/BotSkillIntent');
-const PartyArcherCombatPolicy = invoke('GameServer/Bot/AI/PartyArcherCombatPolicy');
+const LiveCombat = require('./CombatAI/LiveCombat');
 const PopulationService = invoke('GameServer/Bot/Population/PopulationService');
 const BotEquipmentUpgrade = invoke('GameServer/Bot/AI/BotEquipmentUpgrade');
 const PartyCompanionService = invoke('GameServer/Bot/AI/PartyCompanionService');
@@ -22,14 +20,7 @@ const ChatArrivalState = invoke('GameServer/Bot/AI/ChatArrivalState');
 const BotRaidSafety = invoke('GameServer/Bot/AI/BotRaidSafety');
 const HotActorLodPolicy = invoke('GameServer/Bot/AI/HotActorLodPolicy');
 const HotAiDispatcher = invoke('GameServer/Bot/AI/HotAiDispatcher');
-const SummonerTactics = invoke('GameServer/Bot/AI/SummonerTactics');
-const SpoilSweep = invoke('GameServer/Npc/SpoilSweep');
 const EffectRestrictions = invoke('GameServer/Effects/EffectRestrictions');
-const BotRangedCombatPositioning = invoke('GameServer/Bot/AI/BotRangedCombatPositioning');
-const HealingPotionStock = invoke('GameServer/Bot/AI/HealingPotionStock');
-const SoloSelfHeal = invoke('GameServer/Bot/AI/SoloSelfHeal');
-const BotClassPolicy = invoke('GameServer/Bot/AI/BotClassPolicy');
-const PvpPolicy = require('./AI/BotPvpPolicy');
 const { performance } = require('perf_hooks');
 const ActorQueries = require('../World/ActorSpatialQueries');
 const { hasPlayerClient } = require('./Population/PlayerActivitySignal');
@@ -48,19 +39,6 @@ let realPlayerCache = { world: null, revision: -1, checkedAt: 0, sessions: [] };
 
 function getRandomPhrase(category, ...args) {
     return Speech.line(`combat.${category}`, { target: args[0] });
-}
-
-// Only the stationary ranged PvP rotation needs a second choice when the
-// ordinary planner's preferred attack would require a few steps forward.
-function attackFromPost(bot, target, role, policy, preferred) {
-    if (!preferred || SkillIntent.inRange(bot, target, preferred.skill)) return preferred;
-    let best;
-    for (const skill of policy.pvp ? PvpPolicy.kit(bot).attacks : bot.skillset.skills) {
-        if (!SkillIntent.inRange(bot, target, skill) || role === 'mage' && !skill.fetchSpell?.()) continue;
-        const candidate = BotCombatUtility.evaluate(bot, target, skill, role, policy);
-        if (candidate && (!best || candidate.score > best.score)) best = candidate;
-    }
-    return best;
 }
 
 function newbieSpawnCoords(classId) {
@@ -121,7 +99,6 @@ function clearTacticalState(session) {
     session.lastTargetEvaluation = undefined;
     session.lastCombatDecision = undefined;
     session.lastPvpDecision = undefined;
-    session.dangerMoment = undefined;
     session.retreatProgress = undefined;
     session.retreatFailure = undefined;
     session.spoilAttemptedTargetId = undefined;
@@ -160,82 +137,6 @@ function stateFaulted(session, bot, plan, error, now = Date.now()) {
 function recordHotStage(name, startedAt) {
     if (!DiagnosticConfig.developerDiagnostics) return;
     HotActorLodPolicy.recordSubsystem(name, performance.now() - startedAt, 1);
-}
-
-function targetIdOf(target) {
-    return Number(target?.fetchId?.() || 0) || null;
-}
-
-function canPaySkill(actor, skill) {
-    const cost = Math.max(0, Number(skill?.fetchConsumedMp?.() || 0));
-    return Number(actor?.fetchMp?.() || 0) >= cost;
-}
-
-function targetIsDead(target) {
-    return target?.isDead?.() === true || target?.state?.fetchDead?.() === true;
-}
-
-function trySpoil(session, bot, npc, Generics) {
-    if (!session || !bot || !npc || (!session.playerAutopilot && !BotRoles.isSpoiler(bot)) || targetIsDead(npc)) return false;
-    if (npc.fetchAttackable?.() !== true) return false;
-
-    const targetId = targetIdOf(npc);
-    if (!targetId || session.spoilAttemptedTargetId === targetId) return false;
-
-    const skill = bot.skillset?.fetchSkill?.(SPOIL_SKILL_ID);
-    if (!skill || !canPaySkill(bot, skill) || bot.canUseSkill?.(skill) === false
-        || typeof Generics?.skillExec !== 'function') return false;
-    // Spoil lands on any monster, but one with no spoil list gives a bot nothing
-    // for its MP. That lasts the whole encounter: no second look at the rewards.
-    if (!SpoilSweep.hasSpoilList(npc)) {
-        session.spoilAttemptedTargetId = targetId;
-        return false;
-    }
-
-    // The attempt is encounter-scoped. Record it only after the transient
-    // preflight gates pass, so a bot that recovers MP or leaves reuse can try
-    // Spoil again before the same mob dies.
-    session.spoilAttemptedTargetId = targetId;
-    session.lastCombatDecision = {
-        action: 'cast_spoil',
-        role: 'spoiler',
-        skillId: Number(skill.fetchSelfId?.() || SPOIL_SKILL_ID),
-        skillName: skill.fetchName?.() || 'Spoil',
-        targetId,
-        at: Date.now()
-    };
-    Generics.skillExec(session, bot, { id: targetId, selfId: SPOIL_SKILL_ID, ctrl: true });
-    return true;
-}
-
-function trySweep(session, bot, npc, Generics) {
-    if (!session || !bot || !npc || (!session.playerAutopilot && !BotRoles.isSpoiler(bot)) || !targetIsDead(npc)) return false;
-    if (npc.fetchAttackable?.() !== true) return false;
-
-    if (!SpoilSweep.isUnswept(npc)) return false;
-    const spoilerId = SpoilSweep.spoilerId(npc);
-    if (spoilerId && spoilerId !== targetIdOf(bot)) return false;
-
-    const targetId = targetIdOf(npc);
-    if (!targetId || session.sweepAttemptedTargetId === targetId) return false;
-    if (bot.state?.fetchCasts?.()) return false;
-    const skill = bot.skillset?.fetchSkill?.(SWEEP_SKILL_ID);
-    if (!skill || !canPaySkill(bot, skill) || bot.canUseSkill?.(skill) === false
-        || typeof Generics?.skillExec !== 'function') return false;
-
-    session.sweepAttemptedTargetId = targetId;
-    const pending = session.pendingSweeps?.get(targetId);
-    if (pending) pending.retryAt = Date.now() + 750;
-    session.lastCombatDecision = {
-        action: 'cast_sweep',
-        role: 'spoiler',
-        skillId: Number(skill.fetchSelfId?.() || SWEEP_SKILL_ID),
-        skillName: skill.fetchName?.() || 'Sweeper',
-        targetId,
-        at: Date.now()
-    };
-    Generics.skillExec(session, bot, { id: targetId, selfId: SWEEP_SKILL_ID, ctrl: true });
-    return true;
 }
 
 const BotAI = {
@@ -786,250 +687,14 @@ const BotAI = {
             }
             return false;
         }
-        const canCast = EffectRestrictions.canCast(bot);
-        const canAttack = EffectRestrictions.canAttack(bot);
-        // Stun, sleep, fear, and paralyze disable every action. Stop before
-        // ranged positioning as well: internal hot-bot movement and combat
-        // calls do not pass through the player's packet-level effect gates.
-        if (!EffectRestrictions.canUseBasicAction(bot)) {
-            if (session) {
-                session.lastCombatDecision = {
-                    action: 'blocked',
-                    reason: 'control_effect',
-                    targetId: Number(npc?.fetchId?.() || 0) || null,
-                    at: Date.now()
-                };
-            }
-            return false;
-        }
+        if (!EffectRestrictions.canUseBasicAction(bot)) return false;
         if (!options.pvp && invoke('GameServer/Bot/AI/HotResourceCompetition').beforeAttack(session, npc)) return false;
-        if (options.emergencyFinisher && !options.pvp) {
-            const finish = invoke('GameServer/Bot/AI/BotEmergencyFinisher').evaluate(session, bot, npc);
-            if (!finish) return false;
-            session.lastCombatDecision = { ...finish, reason: 'safe_emergency_finisher', at: Date.now() };
-            if (finish.action === 'cast_skill') {
-                Generics.skillExec(session, bot, { id: npc.fetchId(), selfId: finish.skillId, ctrl: true });
-            } else {
-                Generics.attackExec(session, bot, { id: npc.fetchId(), ctrl: true });
-            }
-            return true;
-        }
-        const role = BotRoles.combatRoleFor(bot);
-        const conserveArcherSkills = PartyArcherCombatPolicy.conserveSkills(session, bot, npc, { ...options, role });
-        const basicAttackOnly = options.basicAttackOnly || conserveArcherSkills;
-        // A potion is a survival action for a fight already in progress, not
-        // routine topping-off. The policy also blocks repeats for the same
-        // target and while a previous potion HoT remains active.
-        if (HealingPotionStock.tryUseInCombat(session, bot, npc, { role, pvp: options.pvp === true })) {
-            return true;
-        }
-        // A solo bot on mobs heals itself by the rule hot and cold share.
-        if (!options.pvp && BotClassPolicy.modeFor(bot, { session }) === 'solo_pve'
-            && SoloSelfHeal.tryInFight(session, bot, npc, Generics)) {
-            return true;
-        }
-        // Arena duels and solo PK hunts bypass the party defence tick.
-        // Only use their authorized opponent, never pull in nearby players.
-        const pvpMode = options.pvp && PvpPolicy.modeFor(bot, { ...options, session });
-        const duel = pvpMode === 'solo_pvp' && !options.tacticalControl && !basicAttackOnly && !options.holdPosition
-            && session.actor === bot && !npc.fetchKind;
-        if (duel) {
-            const tactics = invoke('GameServer/Bot/AI/BotPvpTactics');
-            const now = Date.now();
-            const context = { owner: session, members: [session], focus: npc, threats: [{ actor: npc }], arena: options.arena };
-            if (tactics.healing(session, now) || tactics.support(session, bot, context, Generics, now)
-                || tactics.control(session, bot, context, npc, Generics, now)
-                || invoke('GameServer/Bot/AI/BotPvpPositioning').reposition(session, bot, context, now)) return true;
-        }
-        if (!options.pvp && !basicAttackOnly && trySpoil(session, bot, npc, Generics)) {
-            return true;
-        }
-        if (!options.holdPosition && BotRangedCombatPositioning.reposition(session, bot, npc, { role })) {
-            return true;
-        }
-        const BOW_ATTACK_RANGE = 700;
-        const hasBow = bot?.backpack?.fetchTotalWeaponKind?.() === 'Weapon.Bow';
-        const casterWeaponCombat = BotRoles.usesCasterWeaponCombat(bot);
-        if (pvpMode === 'party_pvp' && PvpPolicy.supportOnly(bot)) {
-            session.lastCombatDecision = { action: 'hold_support_line', role, reason: 'party_support', at: Date.now() };
-            return false;
-        }
-        const mageMeleeFinish = !options.pvp && casterWeaponCombat && canAttack
-            ? BotCombatUtility.mageMeleeFinishOpportunity(bot, npc)
-            : null;
-        if (mageMeleeFinish) {
-            session.lastCombatDecision = {
-                action: 'basic_attack',
-                role,
-                reason: 'mage_melee_finisher',
-                targetId: Number(npc?.fetchId?.() || 0) || null,
-                targetHp: mageMeleeFinish.targetHp,
-                estimatedDamage: mageMeleeFinish.damagePerHit,
-                estimatedHits: mageMeleeFinish.estimatedHits,
-                at: Date.now()
-            };
-            Generics.attackExec(session, bot, {
-                id: npc.fetchId(),
-                ctrl: true
-            });
-            return true;
-        }
-        // Support controllers may reserve MP instead of casting offensively.
-        // Staff casters may then assist only with a cheap melee finisher;
-        // melee support classes retain their normal weapon fallback.
-        const combatPolicy = {
-            ...HotBotPolicyOverlay.combatPolicy(session),
-            ...(pvpMode ? { mode: pvpMode, party: pvpMode === 'party_pvp' }
-                : typeof options.party === 'boolean' ? { party: options.party } : {}),
-            pvp: options.pvp === true,
-            tacticalControl: options.tacticalControl === true || duel,
-            avoidAreaDamage: options.avoidAreaDamage === true || (
-                (allowedPlayerPartyRaid || allowedBotClanRaid) && BotRaidSafety.hasControlledRaidMinion(npc)
-            )
-        };
-        // Bot casts use the internal SkillExec path and therefore do not pass
-        // through the packet-level SkillRequest control-effect gate.
-        const summonAction = basicAttackOnly || !canCast
-            ? null
-            : SummonerTactics.combatAction(session, bot, npc, Generics);
-        if (summonAction?.handled) {
-            session.lastCombatDecision = {
-                action: summonAction.reason,
-                role,
-                skillId: summonAction.skill?.fetchSelfId?.() || null,
-                targetId: summonAction.target?.fetchId?.() || npc?.fetchId?.() || null,
-                at: Date.now()
-            };
-            return true;
-        }
-        // Necromancers may still use the corpse through SummonerTactics above.
-        // Damage and charge preparation must not restart against that corpse.
-        if (npc.isDead?.() === true || npc.state?.fetchDead?.() === true || npc.fetchHp?.() <= 0) {
-            session.lastCombatDecision = { action: 'blocked', reason: 'target_dead_or_missing', at: Date.now() };
-            return false;
-        }
-        const selfTactic = basicAttackOnly || !canCast ? null
-            : invoke('GameServer/Bot/AI/PartyClassTactics').selfAction(bot, {
-                role,
-                activeMobs: Number(options.activeMobs ?? 1),
-                target: npc,
-                raidBoss: allowedBotClanRaid || allowedPlayerPartyRaid
-            });
-        if (selfTactic) {
-            session.lastCombatDecision = { action:'self_support', role, reason:selfTactic.reason,
-                skillId:selfTactic.skill.fetchSelfId(), targetId:bot.fetchId(), at:Date.now() };
-            Generics.skillExec(session,bot,{id:bot.fetchId(),selfId:selfTactic.skill.fetchSelfId(),ctrl:true});
-            return true;
-        }
-        combatPolicy.rejectedAlternatives = [];
-        // Only charge professions need a second plan in PvP.
-        const offense = basicAttackOnly || !canCast ? null
-            : options.pvp ? {
-                ready: PvpPolicy.select(bot, npc, role, combatPolicy),
-                charge: PvpPolicy.kit(bot).charges && BotCombatUtility.selectChargePlan(bot, role, combatPolicy, npc)
-            } : BotCombatUtility.selectAttackAndChargePlan(bot, npc, role, combatPolicy);
-        const chargePlan = offense?.charge;
-        const chargeSkill = chargePlan?.skill;
-        if (chargeSkill) {
-            session.lastCombatDecision = {
-                action: 'charge_skill',
-                role,
-                skillId: chargeSkill.fetchSelfId(),
-                skillName: chargeSkill.fetchName?.() || null,
-                plannedSkillId: chargePlan.spender.fetchSelfId(),
-                requiredCharges: chargePlan.requiredCharges,
-                castsRemaining: chargePlan.castsRemaining,
-                reason: chargePlan.reason,
-                charges: Number(bot.fetchCharges?.() ?? bot.charges ?? 0) || 0,
-                at: Date.now()
-            };
-            Generics.skillExec(session, bot, {
-                id: bot.fetchId(),
-                selfId: chargeSkill.fetchSelfId(),
-                ctrl: true
-            });
-            return true;
-        }
-        const decision = options.inRangeOnly ? attackFromPost(bot, npc, role, combatPolicy, offense?.ready) : offense?.ready;
-        // The pet tanks a solo fight: the chosen hit waits on its hate (PetTankRule).
-        if (SummonerTactics.ownerWaits(session, bot, npc, summonAction, decision?.skill)) {
-            session.lastCombatDecision = { action: 'summon_tanks', role, targetId: npc.fetchId(), at: Date.now() };
-            return true;
-        }
-        if (decision && !Casts.mayCast(session, npc, decision.skill)) {
-            session.lastCombatDecision = { action: 'blocked', reason: 'party_cast_reserved', targetId: npc.fetchId(), at: Date.now() };
-            return false;
-        }
-        if (decision) {
-            session.lastCombatDecision = {
-                action: 'cast_skill',
-                role,
-                skillId: decision.skill.fetchSelfId(),
-                skillName: decision.skill.fetchName?.() || null,
-                score: decision.score,
-                reasons: decision.reasons,
-                intent: decision.intent,
-                targetId: npc.fetchId(),
-                resourceCost: { mp: decision.cost, hp: Number(decision.skill.fetchConsumedHp?.() || 0) },
-                rejectedAlternatives: combatPolicy.rejectedAlternatives,
-                at: Date.now()
-            };
-            Generics.skillExec(session, bot, {
-                id: npc.fetchId(),
-                selfId: decision.skill.fetchSelfId(),
-                ctrl: true
-            });
-            return true;
-        }
-
-        // Physical mute may still allow a spell, but must never fall through
-        // to the direct attackExec path when no spell was selected.
-        if (!canAttack) {
-            session.lastCombatDecision = {
-                action: 'blocked',
-                role,
-                reason: 'physical_attack_disabled',
-                targetId: Number(npc?.fetchId?.() || 0) || null,
-                at: Date.now()
-            };
-            return false;
-        }
-
-        // A hot staff caster may use its weapon only as a cheap finisher. If the
-        // target cannot be killed in roughly two ordinary hits, waiting for
-        // mana or letting the rest of the party continue is preferable to
-        // turning the caster into a melee fighter.
-        if (casterWeaponCombat && options.pvp !== true) {
-            session.lastCombatDecision = {
-                action: 'blocked',
-                role,
-                reason: 'mage_melee_reserved_for_finisher',
-                targetId: Number(npc?.fetchId?.() || 0) || null,
-                at: Date.now()
-            };
-            return false;
-        }
-
-        if (options.pvp && !EffectRestrictions.canMove(bot)) {
-            const range = invoke('GameServer/Actor/AttackRange');
-            if (!range.isWithinRange(bot, npc, range.fetchNormalAttackRange(bot))) {
-                session.lastCombatDecision = { action: 'blocked', role, reason: 'immobile_out_of_range', at: Date.now() };
-                return false;
-            }
-        }
-        session.lastCombatDecision = {
-            action: 'basic_attack',
-            role,
-            reason: conserveArcherSkills ? 'party_archer_conserve_skills' : 'no_usable_offensive_skill',
-            rejectedAlternatives: combatPolicy.rejectedAlternatives || [],
-            at: Date.now()
-        };
-        Generics.attackExec(session, bot, {
-            id: npc.fetchId(),
-            ctrl: true,
-            ...(hasBow && !options.inRangeOnly ? { range: BOW_ATTACK_RANGE } : {})
-        });
-        return true;
+        const owner = session.followPlayerSession || session;
+        const members = options.members || (options.party || session.partyCompanion || session.hotBackgroundPartyId || session.botSiegeParty
+            ? invoke('GameServer/Bot/AI/PartyAwareness').partySessions(owner) : [session]);
+        const raidPlan = allowedPlayerPartyRaid || allowedBotClanRaid ? BotRaidSafety.botClanRaidCombatPlan(owner, npc) : null;
+        return LiveCombat.act(session, Generics, { ...options, owner, members, target: npc, raidPlan, goals: session.coldLifeState?.stats,
+            mode: session.botSiegeParty ? 'siege' : options.mode });
     },
 
     say(session, text, chatter = null) {
@@ -1074,7 +739,9 @@ const BotAI = {
     },
 
     trySweep(session, bot, npc, Generics) {
-        return trySweep(session, bot, npc, Generics);
+        if (!npc?.isDead?.() || !invoke('GameServer/Npc/SpoilSweep').isUnswept(npc)) return false;
+        const turn = LiveCombat.plan(session, { target: npc });
+        return turn.command?.ability === 'sweep' && LiveCombat.submit(session, Generics, turn);
     }
 };
 

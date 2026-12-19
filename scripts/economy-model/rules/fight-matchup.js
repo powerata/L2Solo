@@ -3,8 +3,7 @@
 // mob species, from the state the fight starts in (HP, MP, cooldowns still
 // running, a bottle still running), through the game's own rules: the pull as
 // one mob packed by the bot's area share (BotPullEstimate.pullView), the bot's
-// turn as the cold fight takes it (a bottle first, then the solo self-heal,
-// then the game's pick, BackgroundResolver.combat.chooseSkill), action delays,
+// turn selected by the same combat core as a cold encounter, action delays,
 // the mob's mean action and pace on the fighter it strikes
 // (ColdMobAction.actionMix). The turns follow the expected state (the policy
 // decides from the expected HP, MP and mob HP left), but the kill is the
@@ -23,13 +22,12 @@
 require('../../../src/Global');
 
 const BR = invoke('GameServer/Bot/Population/BackgroundResolver');
-const CCPol = invoke('GameServer/Bot/Population/ColdClassPolicy');
+const Encounter = invoke('GameServer/Bot/CombatAI/input/ColdEncounter');
+const { record } = invoke('GameServer/Bot/CombatAI/input/ColdSnapshot');
 const CCP = invoke('GameServer/Bot/Population/ColdCombatProfile');
 const CMA = invoke('GameServer/Bot/Population/ColdMobAction');
 const ER = invoke('GameServer/Bot/AI/BotEncounterReadiness');
 const Pull = invoke('GameServer/Bot/AI/BotPullEstimate');
-const SoloSelfHeal = invoke('GameServer/Bot/AI/SoloSelfHeal');
-const Potions = invoke('GameServer/Bot/AI/HealingPotionStock');
 const TendencyRoll = invoke('GameServer/Bot/AI/TendencyRoll');
 const Rules = invoke('GameServer/Skills/C4SkillRules');
 
@@ -130,9 +128,11 @@ function engagement({ profile: p, fp, mob, k = 1, areaShare = 0, start, bag = nu
     const view = Pull.pullView(oneMob(mob), k, areaShare), one = oneMob(view);
     const at0 = Number(start.at) || 0, maxHp = Number(fp.maxHp) || Number(p.maxHp) || 1;
     const shot = p.shot || null, mix = CMA.actionMix(view, { profile: fp, state: holder }, at0);
-    const fighter = { vitals: { hp: Number(start.hp), mp: Number(start.mp), maxHp },
+    const fighter = { profile: fp, state: { ...holder, characterId: holder?.characterId ?? 1, inventory: { ...bag } },
+        vitals: { hp: Number(start.hp), mp: Number(start.mp), maxHp, maxMp: fp.maxMp }, charges: 0,
+        potionUntil: at0 + Math.max(0, Number(start.potionLeft) || 0),
         cooldowns: Object.fromEntries(Object.entries(start.cooldowns || {}).map(([id, left]) => [id, at0 + Number(left)])) };
-    const roller = { profile: fp, state: holder, charges: 0, cooldowns: {}, vitals: fighter.vitals };
+    const mobFight = CMA.coldMobFight(view);
     const vitals = fighter.vitals, atomsOf = new Map();
     // pool[b]: the chance the pull lives with b bins of HP left (bin width bw).
     const bw = view.maxHp / HP_BINS;
@@ -140,21 +140,11 @@ function engagement({ profile: p, fp, mob, k = 1, areaShare = 0, start, bag = nu
     pool[HP_BINS] = 1;
     let t = 0, botAt = 0, mobAt = CCP.openingMs(fp, view), turns = 0, mobAction = 0;
     let killedMs = 0, botActions = 0, mobActions = 0, mobActionsSquare = 0, potions = 0, mpSpent = 0;
-    let used = 0, potionHot = null, potionUntil = at0 + Math.max(0, Number(start.potionLeft) || 0), inventory = null, pace = null;
     const casts = {};
-    // A running bottle's ticks up to now (the cold fight's potion HoT; its tick
-    // applier is private to the resolver).
-    const ticks = now => {
-        while (potionHot && potionHot.remaining > 0 && potionHot.nextAt <= now) {
-            vitals.hp = Math.min(maxHp, vitals.hp + potionHot.heal);
-            potionHot.remaining -= 1;
-            potionHot.nextAt += potionHot.intervalMs;
-        }
-        if (potionHot && potionHot.remaining <= 0) potionHot = null;
-    };
-    const spend = (record, at) => {
+    const ticks = now => BR.combat.applyColdPotionTicks(fighter, now);
+    const spend = (record, at, cost) => {
         const before = vitals.mp;
-        BR.combat.spendSkill(fighter, record, at);
+        BR.combat.spendSkill(fighter, record, at, cost);
         mpSpent += alive * (before - vitals.mp);
         casts[record.selfId] = (casts[record.selfId] || 0) + alive;
     };
@@ -174,48 +164,41 @@ function engagement({ profile: p, fp, mob, k = 1, areaShare = 0, start, bag = nu
         t = botAt;
         ticks(t);
         const at = at0 + t;
-        // One bottle per fight, none while one runs (the resolver's coldBottleFree,
-        // private to it: this is its copy).
-        if (!(used > 0) && !potionHot && potionUntil <= at) {
-            inventory ||= { ...(bag || {}) };
-            const potion = Potions.consumeColdPotion(inventory, vitals.hp, maxHp, holder);
-            if (potion) {
-                const effect = Potions.coldEffectFor(potion, t);
-                vitals.hp = Math.min(maxHp, vitals.hp + Number(effect.immediateHeal || 0));
-                potionHot = effect.hot ? { ...effect.hot } : null;
-                if (effect.hot) potionUntil = at + Potions.HOT_MS;
-                used += 1;
-                potions += alive;
-                botAt += POTION_MS;
-                continue;
-            }
-        }
         let left = 0;
         for (let b = 1; b <= HP_BINS; b++) left += pool[b] * b;
         const mobHp = left * bw / alive;
-        // The solo self-heal (SoloSelfHeal.inFight) on the fight's pace from the
-        // bot's first turn; that turn only sets the pace.
-        if (!pace) pace = { at: t, hp: vitals.hp, mobHp, healed: 0 };
-        else {
-            const actor = CCPol.actorFor(fp, { hp: vitals.hp, mp: vitals.mp, cooldowns: fighter.cooldowns, time: at, charges: 0 });
-            const heal = SoloSelfHeal.inFight(actor, { mobHp, ...SoloSelfHeal.pace(pace, { at: t, hp: vitals.hp, mobHp }) });
-            if (heal) {
-                const before = vitals.hp, record = heal.coldRecord;
-                vitals.hp = Math.min(maxHp, before + Math.max(0, SoloSelfHeal.healAmount(actor, heal, heal.fetchSemantic?.() || {}, false)));
-                pace.healed += vitals.hp - before;
-                spend(record, at);
-                botAt += CCP.actionDelayMs(fp, record, CCP.actionShot(shot, record)?.spiritshot === true);
-                continue;
-            }
-        }
         turns += 1;
         botActions += alive;
-        const selected = BR.combat.chooseSkill(fp, vitals.hp, vitals.mp, fighter.cooldowns, at, 0, null, { mob: view, mobHp, party: false });
-        const skill = selected?.skill || null;
-        const atoms = hitAtoms(atomsOf, roller, selected, one, at0, shot);
+        fighter.now = at;
+        const command = Encounter.decideTurn(fighter, { mob: view, allies: [fighter], at, time: t, mobFight, mobHp });
+        if (command.action === 'wait' && command.reason === 'primary_reuse') {
+            botAt += Math.max(1, command.waitMs);
+            continue;
+        }
+        if (command.action === 'potion') {
+            if (BR.combat.usePotion(fighter, command.itemId, t)) potions += alive;
+            botAt += POTION_MS;
+            continue;
+        }
+        if (command.action !== 'cast' && command.action !== 'basic_attack') break;
+        const skill = command.action === 'cast' ? record(fighter, command.skillId) : null;
+        const rule = skill && Rules.resolveCached(skill);
+        const selected = skill ? { ...command, skill, magic: rule.isMagic ?? skill.spell,
+            power: BR.effectiveSkillPower(fighter.profile, skill, fighter.vitals.hp) } : command;
+        if (skill && command.ability !== 'attack_skill' && command.ability !== 'cdl') {
+            const loaded = CCP.actionShot(shot, skill);
+            if (command.ability === 'spoil') (mobFight.spoiled ||= {})[command.targetId] = fighter.state.characterId;
+            else if (!BR.combat.landSupport(fighter, [fighter], command, at, loaded)) break;
+            spend(skill, at, command.mpCost);
+            vitals.hp -= Number(skill.hp || 0);
+            botAt += CCP.actionDelayMs(fighter.profile, skill, loaded?.spiritshot === true);
+            atomsOf.clear();
+            continue;
+        }
+        const atoms = hitAtoms(atomsOf, fighter, selected, one, at0, shot);
         // An area skill strikes every mob of the pull, each for the full hit.
         const struck = skill && Number(view.pull) > 1 && Rules.hitsArea(Rules.resolveCached(skill)) ? Number(view.pull) : 1;
-        if (skill) spend(skill, at);
+        if (skill) spend(skill, at, command.mpCost);
         botAt += CCP.actionDelayMs(fp, skill, CCP.actionShot(shot, skill)?.spiritshot === true);
         // The pull's HP left after the hit; HP split linearly between the two
         // nearest bins, a remainder under one bin kept at one bin.
