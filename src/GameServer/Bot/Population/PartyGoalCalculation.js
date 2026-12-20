@@ -30,7 +30,7 @@ function validMembers(party, members, partial = false) {
     return !!party && Array.isArray(members) && members.length > 0 && members.length <= capacity
         && new Set(members.map(state => state?.characterId)).size === members.length
         && members.every(state => Number.isSafeInteger(state?.characterId) && state.characterId > 0
-            && ['cold', 'hot'].includes(state.phase) && Number.isFinite(Number(state.updatedAt || 0)))
+            && state.phase === 'hot' && Number.isFinite(Number(state.updatedAt || 0)))
         && Array.isArray(party.memberIds) && party.memberIds.length > 0 && party.memberIds.length <= capacity
         && new Set(party.memberIds).size === party.memberIds.length
         && party.memberIds.every(id => Number.isSafeInteger(id) && id > 0)
@@ -88,7 +88,7 @@ async function calculate(party, members, prepare, timestamp, current = () => tru
 // required member accepts; null otherwise. Runs where the party steps: the
 // leader's step in the background thread, or main for a party near the player.
 // bridgeReason: the thread's funded-bridge read (PartyStay.joins).
-function recruitCheck(party, members, { spots, timestamp, bridgeReason = null }) {
+function recruitCheck(party, members, { spots, timestamp, bridgeReason = null, manualGuestId = null }) {
     // lazy: optional material rules load only for a recruit check (this file loads with the protocol)
     const Material = require('./CraftMaterialParty');
     // lazy: optional gear rules (item data) load only for a recruit check
@@ -102,9 +102,10 @@ function recruitCheck(party, members, { spots, timestamp, bridgeReason = null })
     const joint = require('./PartyGoalPolicy').recruitment(roster, members, { spots, timestamp });
     // A recruit whose own stay would leave at once is no join (PartyStay.joins).
     const current = new Set((party.memberIds || []).map(Number));
-    const refused = members.some(member => (material ? Progression.adventurer(member) : Progression.personal(member))
+    const voters = manualGuestId === null ? members : members.filter(member => member.characterId !== manualGuestId);
+    const refused = voters.some(member => (material ? Progression.adventurer(member) : Progression.personal(member))
         && !joint.progressReviews.find(row => row.characterId === Number(member.characterId))?.accept)
-        || members.some(member => !current.has(Number(member.characterId))
+        || voters.some(member => !current.has(Number(member.characterId))
             && !require('./PartyStay').joins(member, { now: timestamp, bridgeReason }));
     return refused ? null : { objective: joint.objective, memberGoals: joint.memberGoals, agreement: agreement || null };
 }

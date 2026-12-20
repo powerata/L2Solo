@@ -37,7 +37,7 @@ async function run() {
         for (let i = 0; i < slots.length; i++) await DB.setCharacterHenna(id, i + 1, slots[i]);
         const legacy = { classId: 55, hennas: [], coldCombat: Profile.legacySnapshot({ level: 52, stats: { classId: 55 } }) };
         await DB.execute([`INSERT INTO bot_life_state(characterId,accountName,characterName,level,phase,activity,
-            currentRegion,locX,locY,locZ,statsJson,inventorySummary) VALUES(?, 'bot_henna_buyer','HennaBuyer',52,'cold','shopping','Giran',?,?,?,?,'{}')`,
+            currentRegion,locX,locY,locZ,statsJson,inventorySummary) VALUES(?, 'bot_henna_buyer','HennaBuyer',52,'hot','shopping','Giran',?,?,?,?,'{}')`,
             [id, loc.locX, loc.locY, loc.locZ, JSON.stringify(legacy)]]);
         await Life.init();
         let state = Life.cachedState(id);

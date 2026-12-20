@@ -142,8 +142,9 @@ function revalidateRegalia(session, { publish = true } = {}) {
     }
 }
 
+let siegeRuntime;
 function recovery(actor, kind) {
-    const runtime = require('./Runtime');
+    const runtime = siegeRuntime ||= require('./Runtime');
     const siege = runtime.battlefield(runtime.castleFor(clanId(actor)));
     if (!siege || kind !== 'exp' && !contains(position(actor), siege.definition.castleGrounds)) return 0;
     return functionLevel(siege, kind);

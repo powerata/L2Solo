@@ -197,14 +197,14 @@ async function main() {
     }
 
     const Bridge = require('../src/GameServer/Bot/Population/ColdRaidWorldBridge');
-    const { ColdSimulationCoordinator } = require('../src/GameServer/Bot/Population/ColdSimulationCoordinator');
+    const { EconomyCoordinator } = require('../src/GameServer/Bot/Population/EconomyCoordinator');
     const originalSettle = Bridge.settle;
     const settlements = [];
     try {
         Bridge.settle = async input => { settlements.push(input); return { ok: true }; };
         for (const committed of [{ partyRow: { partyId: party.partyId, updatedAt: at } },
             { raidPartyRow: { partyId: party.partyId, updatedAt: at }, raidRespawnAt: at + 60000 }]) {
-            const coordinator = new ColdSimulationCoordinator();
+            const coordinator = new EconomyCoordinator();
             const stop = new Error('stop after settlement step');
             let settled = false;
             coordinator.step = async (name, id, work) => {

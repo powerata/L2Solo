@@ -43,12 +43,9 @@ const CheckpointCoordinator = require('./DatabaseCheckpointCoordinator');
 const HistoryStore = require('./HistoryStore');
 const History = require('./HistoryDatabase');
 const Karma = require('./GameServer/Karma');
-const PvpRules = require('./GameServer/PvpRules');
 const InteractionMemoryPolicy = require('./GameServer/Social/InteractionMemoryPolicy');
 const ClanNameCatalog = require('./GameServer/Clan/ClanNameCatalog');
 const BoardRules = require('./GameServer/AfkTrade/BoardRules');
-const BotErrands = require('./GameServer/Bot/Population/BotErrands');
-const NativeWriteCheckpoint = require('./GameServer/Bot/Population/NativeWriteCheckpoint');
 const EconomyCommit = require('./GameServer/Bot/Economy/EconomyCommit');
 const Diagnostics = require('./GameServer/Bot/Economy/EconomyDiagnostics');
 const ColdCombatProfile = require('./GameServer/Bot/Population/ColdCombatProfile');
@@ -245,16 +242,6 @@ function normalizeRow(row) {
     return out;
 }
 
-function copyNormalizedRow(row) {
-    if (!row || typeof row !== 'object') return row;
-    const copy = { ...row };
-    for (const key of Object.keys(copy)) {
-        if (Buffer.isBuffer(copy[key])) copy[key] = Buffer.from(copy[key]);
-        else if (copy[key] instanceof Uint8Array) copy[key] = new Uint8Array(copy[key]);
-    }
-    return copy;
-}
-
 function normalizeRows(rows) {
     return (rows || []).map(normalizeRow);
 }
@@ -334,7 +321,7 @@ function operationName(sql, fallback = 'raw') {
 // unit the bot's reserves keep, money an earlier step spent, the economy step's sequence,
 // owner or intent, a recipe, an improvement's source or the bot row it read, a board
 // record or a bag line). An outcome: counted apart from failures here, a refused decision
-// at the cold command boundary (ColdSimulationCoordinator). Any other throw, a bare code
+// at the cold command boundary (EconomyCoordinator). Any other throw, a bare code
 // included (a missing row or template, a broken invariant), is a failure with its stack.
 const REFUSALS = new Set(['economy_material_protected', 'economy_funding_changed', 'economy_sequence_changed',
     'economy_owner_changed', 'economy_intent_changed', 'economy_plan_need_changed',
@@ -589,31 +576,17 @@ function reportTransactionSqliteFailure(operation, phase, error) {
 // without changing either rejection identity or the existing failure counters.
 function reportBotLifeSaveFailure(phase, error, statement = null) {
     try {
-        const checkpoint = NativeWriteCheckpoint.refusalDiagnostic(error);
         if (!DiagnosticConfig.developerDiagnostics) {
-            if (checkpoint) {
-                console.warn('DB          :: bot life save failure %s', JSON.stringify({
-                    operation: 'bot-life:save', phase, admissionRefusalReason: error.message, ...checkpoint
-                }));
-                return;
-            }
             console.warn('DB          :: bot life save failure %s %s', phase, error?.message || 'unknown');
             return;
         }
-        const { WorkerCommandAdmissionRefusal } = require('./GameServer/Bot/Population/WorkerCommandAdmission');
-        const reasons = ['stale_worker_source', 'coordinator_stopping', 'missing_state',
-            'hot_handoff_fenced', 'stale_command', 'invalid_worker_admission'];
         const frames = String(error?.stack || '').split('\n')
             .filter(line => /^\s+at /.test(line)).slice(0, 8);
         console.warn('DB          :: bot life save failure %s', JSON.stringify({
             operation: 'bot-life:save', phase, errorName: error?.name ?? null, code: error?.code ?? null,
             sqliteCode: error?.errcode ?? null, sqliteReason: error?.errstr ?? null,
-            admissionRefusalReason: error instanceof WorkerCommandAdmissionRefusal
-                && reasons.includes(error.message) ? error.message : null,
             characterId: Array.isArray(statement?.[1]) && Number.isSafeInteger(statement[1][0]) ? statement[1][0] : null,
-            checkpointDrift: error instanceof WorkerCommandAdmissionRefusal && Array.isArray(error.checkpointDrift)
-                ? error.checkpointDrift : null,
-            configuredWriterBusyTimeoutMs: 5000, frames, ...(checkpoint || {})
+            configuredWriterBusyTimeoutMs: 5000, frames
         }));
     } catch (_) { /* Diagnostics must preserve the original save rejection. */ }
 }
@@ -2169,6 +2142,7 @@ function applySchemaMigrations() {
         ['castle-tax-income', () => require('./GameServer/Siege/Repository').installTaxIncome(connection)],
         ['castle-autonomous-finances', () => require('./GameServer/Siege/Repository').migrateAutonomousFinances(connection, generatedBotRow, now())],
         ['bot-alliance-terms', () => require('./GameServer/Clan/BotAllianceRepository').install(connection)],
+        ['clan-resource-agreements', () => require('./GameServer/Clan/ClanResourceRepository').install(connection)],
         ['clan-gear-loans', () => require('./GameServer/Clan/ClanGearRepository').install(connection)],
         ['clan-gear-sets', () => require('./GameServer/Clan/ClanGearRepository').installSets(connection)],
         ['clan-member-performance', () => require('./GameServer/Clan/ClanMemberPerformanceRepository').install(connection)],
@@ -2252,13 +2226,8 @@ function createClanCrestUnsafe(clanId, kind, data, createdAt = now()) {
 
 // Capture before a native flush can await; skill writers capture at their call.
 // Each admitted writer keeps its original SQL queue.
-const coldTrainingGuards = new WeakMap();
-// ARCH-NOTE: Only a native training checkpoint refusal belongs to this domain; same-message SQL/user errors stay distinct.
-class ColdTrainingSourceRetired extends Error {
-    constructor() { super('cold_training_source_retired'); }
-}
-function captureWriteAdmission(options, errorCode, characterId, rowStatement = null) {
-    let beforeWrite, nativeProof, present = false, captureFailed = false, captureError;
+function captureWriteAdmission(options, errorCode) {
+    let beforeWrite, present = false, captureFailed = false, captureError;
     try {
         if (!options || typeof options !== 'object' || Array.isArray(options)) throw new TypeError(errorCode);
         const descriptor = Object.getOwnPropertyDescriptor(options, 'beforeWrite');
@@ -2268,18 +2237,15 @@ function captureWriteAdmission(options, errorCode, characterId, rowStatement = n
                 throw new TypeError(errorCode);
             }
             beforeWrite = descriptor.value;
-            const nativeBeforeWrite = coldTrainingGuards.get(beforeWrite)?.nativeBeforeWrite || beforeWrite;
-            nativeProof = rowStatement ? NativeWriteCheckpoint.captureRow(nativeBeforeWrite, rowStatement)
-                : NativeWriteCheckpoint.capture(nativeBeforeWrite, characterId);
         } else if ('beforeWrite' in options) throw new TypeError(errorCode);
     } catch (error) {
         captureFailed = true;
         captureError = error;
     }
-    return Object.freeze({ beforeWrite, nativeProof, coldTraining: coldTrainingGuards.get(beforeWrite), present, captureFailed, captureError, errorCode });
+    return Object.freeze({ beforeWrite, present, captureFailed, captureError, errorCode });
 }
 
-function checkCapturedWriteAdmission(admission, characterId) {
+function checkCapturedWriteAdmission(admission) {
     if (admission.captureFailed) throw admission.captureError;
     if (admission.present) {
         const beforeWrite = admission.beforeWrite;
@@ -2288,25 +2254,6 @@ function checkCapturedWriteAdmission(admission, characterId) {
             if (verdict instanceof Promise) Promise.prototype.then.call(verdict, undefined, () => {});
             throw new TypeError(admission.errorCode);
         }
-    }
-    let trainingRow;
-    if (admission.coldTraining) {
-        const Protocol = invoke('GameServer/Bot/Population/ColdSimulationProtocol');
-        const row = trainingRow = one(`SELECT ${NativeWriteCheckpoint.columns.join(', ')},
-            COALESCE(json_extract(statsJson, '$.clanInventoryRevision'), 0) <= COALESCE(json_extract(?, '$'), 0)
-            AND COALESCE(json_extract(statsJson, '$.clanLevelSpVersion'), 0) <= COALESCE(json_extract(?, '$'), 0)
-            AND COALESCE(json_extract(statsJson, '$.clanMembershipVersion'), 0) <= COALESCE(json_extract(?, '$'), 0)
-                AS trainingVersionsCurrent
-            FROM bot_life_state WHERE characterId = ?`, [...admission.coldTraining.versions, characterId]);
-        const current = Protocol.commandCheckpoint(row && { ...row, activityStartedAt: row.activityStartedAt || 0,
-            nextResolveAt: row.nextResolveAt || 0, lastResolvedAt: row.lastResolvedAt || 0, lastHotAt: row.lastHotAt || 0 });
-        if (current?.phase !== 'cold' || row.trainingVersionsCurrent !== 1
-            || (!admission.nativeProof && !Protocol.sameCommandCheckpoint(admission.coldTraining, current))) throw new ColdTrainingSourceRetired();
-    }
-    if (admission.nativeProof) {
-        NativeWriteCheckpoint.checkTarget(admission.nativeProof, characterId);
-        NativeWriteCheckpoint.check(admission.nativeProof, trainingRow || one(`SELECT ${NativeWriteCheckpoint.columns.join(', ')}
-            FROM bot_life_state WHERE characterId = ?`, [characterId]));
     }
 }
 
@@ -2319,7 +2266,7 @@ function guardedNativeWrite(sql, params, operation, admission) {
 function guardedNativeStatement(characterId, build, operation, admission) {
     return enqueue(() => {
         if (!connection) throw new Error(`SQLite is not initialized (${operation})`);
-        checkCapturedWriteAdmission(admission, characterId);
+        checkCapturedWriteAdmission(admission);
         const statement = build();
         return statement ? write(...statement) : { affectedRows: 0, insertId: 0 };
     }, { operation, read: false });
@@ -2926,7 +2873,6 @@ function completeEconomyStepUnsafe(characterId, step, result, changedIds, mp = n
             source: step.command[1] === EconomyCommit.KINDS.npcBuy ? 'npc' : step.command[1] === EconomyCommit.KINDS.craft ? 'craft' : 'board',
             recipeId: step.command[1] === EconomyCommit.KINDS.craft ? Number(result.nativeId || 0) : undefined });
     const patch = { ...statsPatch, economyCommit: tuple, ...(learning ? { lastRecipeBookLearning: learning } : {}) };
-    if (step.row.phase === 'cold') return writeColdInventorySnapshotUnsafe(characterId, step.row, changedIds, mp, patch);
     const refillPatch = clearClanShotRefillUnsafe(characterId, step.row, changedIds);
     const { body, mind } = SavedStats.split({ ...patch, ...refillPatch });
     write(`UPDATE bot_life_state SET statsJson=json_patch(COALESCE(statsJson,'{}'),json(?)),
@@ -3136,20 +3082,20 @@ function writeColdInventorySnapshotUnsafe(characterId, row, changedIds, mp = nul
     [summary, summary, adena, mp, JSON.stringify(body), ...mindPatchParams(mind), now(), Number(characterId)]);
     const inventoryPatch = Object.fromEntries(ids
         .map(id => [id, physical[id] || null]));
-    return { ...normalizeRow(coldSimulationRow(characterId)), inventoryPatch };
+    return { ...normalizeRow(lifeRowUnsafe(characterId)), inventoryPatch };
 }
 
 // The funded order belongs to the native party row. Worker patches may
 // advance the hunt and its loot cursor, but cannot mint/replay its escrow.
-function partyAgreementUnsafe(previous, proposed, { allowHot = false } = {}) {
+function partyAgreementUnsafe(previous, proposed) {
     const oldStats = jsonObject(previous?.statsJson), stats = jsonObject(proposed.statsJson);
     const oldAgreement = oldStats.agreement, agreement = stats.agreement;
     const ids = JSON.parse(proposed.memberIdsJson || previous?.memberIdsJson || '[]').map(Number);
     let help = oldAgreement?.help;
     const touched = new Set();
     const ready = id => {
-        const row = coldSimulationRow(id);
-        if (!row || (row.phase !== 'cold' && !(allowHot && row.phase === 'hot'))) {
+        const row = lifeRowUnsafe(id);
+        if (!row || row.phase !== 'hot') {
             throw new Error('party_payment_owner_busy');
         }
         return row;
@@ -3219,57 +3165,6 @@ function syncAdenaSnapshotUnsafe(characterId, amount, event = null) {
     return true;
 }
 
-function updateColdInventorySnapshotUnsafe(characterId, selfId, event = null, expectedRevision = null, allowParty = false) {
-    const id = Number(characterId);
-    const itemId = Number(selfId);
-    const row = one(`SELECT phase, simulationRevision, partyId,
-            inventorySummary, statsJson
-        FROM bot_life_state WHERE characterId = ?`, [id]);
-    if (!row) return { ok: false, code: 'missing_state' };
-    if (String(row.phase || '') !== 'cold'
-        || (!allowParty && String(row.partyId || '') !== '')) {
-        return { ok: false, code: 'stale_snapshot' };
-    }
-    const currentRevision = Number(row.simulationRevision || 0);
-    if (expectedRevision !== null && Number(expectedRevision) !== currentRevision) {
-        return { ok: false, code: 'stale_snapshot', simulationRevision: currentRevision };
-    }
-    const inventory = InventorySummary.read(row.inventorySummary);
-    const physical = Number(one(`SELECT COALESCE(SUM(amount), 0) AS amount
-        FROM items WHERE characterId = ? AND selfId = ? AND amount > 0`, [id, itemId]).amount || 0);
-    const previous = inventory[String(itemId)] || {};
-    inventory[String(itemId)] = {
-        ...previous,
-        selfId: itemId,
-        name: previous.name || (itemId === 57 ? 'Adena' : `Item ${itemId}`),
-        amount: physical
-    };
-    const stats = jsonObject(row.statsJson);
-    if (event) stats.lastClanWarehouseTransfer = { ...event };
-    const nextRevision = currentRevision + 1;
-    if (allowParty) stats.clanInventoryRevision = nextRevision;
-    // The adena column is the wallet the next cold resolve starts from; it
-    // follows the inventory, as syncAdenaSnapshotUnsafe keeps it.
-    const updated = write(`UPDATE bot_life_state
-        SET inventorySummary = ?, adena = COALESCE(?, adena), statsJson = ?, simulationRevision = ?, updatedAt = ?
-        WHERE characterId = ? AND phase = 'cold'
-          AND simulationRevision = ?
-          AND (? = 1 OR partyId IS NULL OR partyId = '')`, [
-        InventorySummary.saved(inventory),
-        itemId === 57 ? physical : null,
-        JSON.stringify(stats),
-        nextRevision,
-        now(),
-        id,
-        currentRevision,
-        allowParty ? 1 : 0
-    ]);
-    if (Number(updated.affectedRows || 0) !== 1) {
-        return { ok: false, code: 'stale_snapshot', simulationRevision: currentRevision };
-    }
-    return { ok: true, simulationRevision: nextRevision, amount: physical };
-}
-
 function applyBufferedCharacterStateUnsafe(characterId, state = {}) {
     const character = state.character || {};
     const fields = Object.entries(character).filter(([, value]) => value !== undefined);
@@ -3319,10 +3214,9 @@ const MOVE_FAR_REVISION = "simulationRevision = simulationRevision + CASE WHEN p
 function bagRevisionSet(incoming) {
     return `inventoryRevision = CASE WHEN inventorySummary IS ${incoming} THEN inventoryRevision ELSE inventoryRevision + 1 END`;
 }
-const SIMPLE_COLD_ACTIVITIES = new Set(['hunting', 'resting', 'traveling', 'dead']);
 const COLD_SIMULATION_PATCH_COLUMNS = new Set([
     'level', 'exp', 'sp', 'adena', 'homeRegion', 'currentRegion', 'spotId',
-    'activity', 'phase', 'activityStartedAt', 'nextResolveAt', 'lastResolvedAt',
+    'activity', 'phase', 'activityStartedAt', 'lastResolvedAt',
     'lastHotAt', 'locX', 'locY', 'locZ', 'hp', 'maxHp', 'mp', 'maxMp',
     'targetLevelBand', 'deathCount', 'partyId', 'inventorySummary', 'statsJson', 'mindJson', 'updatedAt'
 ]);
@@ -3331,10 +3225,10 @@ const COLD_SIMULATION_PATCH_COLUMNS = new Set([
 // changed or not: a WAL page per index per row. The whole-row writers (the
 // BotLifeState save, the cold commit) name every column, so these indexed ones,
 // still on most writes, are set only when the row does not already hold the
-// value (accountName, characterName, phase+partyId, phase+nextResolveAt). The
+// value (accountName, characterName, phase+partyId). The
 // other indexed columns move on almost every write: updatedAt and the revision
 // in the party candidate projection, statsJson behind the party request ones.
-const HELD_ROW_COLUMNS = Object.freeze(['accountName', 'characterName', 'phase', 'partyId', 'nextResolveAt']);
+const HELD_ROW_COLUMNS = Object.freeze(['accountName', 'characterName', 'phase', 'partyId']);
 
 // Which of the held columns named in `values` the row already holds, compared
 // by SQL `IS` (the column's affinity, as the write would store the value) in
@@ -3351,7 +3245,7 @@ function heldRowColumnsUnsafe(characterId, values) {
 // its DO UPDATE list; the save puts back the ones the row does not hold. Their
 // places in the save's native ROW (BotLifeState.save).
 const HELD_ROW_SET = '/* held row columns */';
-const SAVE_ROW_HELD_PARAMS = Object.freeze({ accountName: 1, characterName: 2, phase: 11, nextResolveAt: 13, partyId: 25 });
+const SAVE_ROW_HELD_PARAMS = Object.freeze({ accountName: 1, characterName: 2, phase: 11, partyId: 24 });
 function heldRowSetSql(sql, held = []) {
     return sql.replace(HELD_ROW_SET, HELD_ROW_COLUMNS.filter((column) => !held.includes(column))
         .map((column) => `${column} = excluded.${column},`).join(' '));
@@ -3362,18 +3256,17 @@ function heldRowSetSql(sql, held = []) {
 // base text (only tests alternate one)
 // clears them and they are built again. Built per save they were ~15 KB of
 // new strings each.
-const SAVE_RETURNING_NATIVE = `${NativeWriteCheckpoint.columns.join(', ')}, statsJson, mindJson`;
 const SAVE_RETURNING_PLAIN = 'simulationRevision, statsJson, mindJson';
 let saveSqlBase = null;
 const saveSqlVariants = new Map();
-function heldRowSaveSql(sql, held, nativeProof) {
+function heldRowSaveSql(sql, held) {
     if (sql !== saveSqlBase) { saveSqlBase = sql; saveSqlVariants.clear(); }
-    let key = nativeProof ? 1 << HELD_ROW_COLUMNS.length : 0;
+    let key = 0;
     for (let index = 0; index < HELD_ROW_COLUMNS.length; index++) if (held.includes(HELD_ROW_COLUMNS[index])) key |= 1 << index;
     let variant = saveSqlVariants.get(key);
     if (!variant) {
         const set = heldRowSetSql(sql, held);
-        variant = { set, returning: `${set} RETURNING ${nativeProof ? SAVE_RETURNING_NATIVE : SAVE_RETURNING_PLAIN}` };
+        variant = { set, returning: `${set} RETURNING ${SAVE_RETURNING_PLAIN}` };
         saveSqlVariants.set(key, variant);
     }
     return variant;
@@ -3430,16 +3323,6 @@ function nativeColdCombatSkillsUnsafe(characterId, combat) {
     if (held && combat.version === ColdCombatProfile.PROFILE_VERSION && combat.skillSource === 'database'
         && held.length === learned.length && learned.every((skill, index) => heldSkillCurrent(held[index], skill))) return combat;
     return SavedSkills.packKit({ ...combat, version: ColdCombatProfile.PROFILE_VERSION, skillSource: 'database', skills: learned });
-}
-
-// Whether a cold bot's items rows match its stored bag summary: a cold commit
-// that synced them wrote the marker at the summary's revision, and since then
-// no items row of the bot moved (the bot-items-synced triggers delete it) and
-// no other writer moved the summary (inventoryRevision). Read before the
-// commit's UPDATE moves the revision.
-function itemsMatchSummaryUnsafe(characterId) {
-    return !!one(`SELECT 1 AS synced FROM bot_items_synced s JOIN bot_life_state b
-        ON b.characterId = s.characterId AND b.inventoryRevision = s.inventoryRevision WHERE s.characterId = ?`, [characterId]);
 }
 
 // Makes the items rows of a bot match the stacks of `inventory` (a stack with
@@ -3553,63 +3436,6 @@ function syncInventorySummaryUnsafe(characterId, inventory = {}, selfIds = null)
     return { characterId, entries };
 }
 
-function syncColdDeathExperienceUnsafe(characterId, record, timestamp) {
-    if (record === undefined) return;
-    if (!record) {
-        write(`UPDATE character_death_experience SET pendingRestoration = 0, resolvedAt = ?,
-            resolutionReason = 'cold_recovery' WHERE characterId = ? AND pendingRestoration = 1`,
-        [timestamp, characterId]);
-        return;
-    }
-    const existing = one('SELECT * FROM character_death_experience WHERE characterId = ?', [characterId]);
-    const appliedAt = Number(record.penaltyAppliedAt);
-    if (existing && Number(existing.penaltyAppliedAt) > appliedAt) return;
-    const sameDeath = existing && Number(existing.penaltyAppliedAt) === appliedAt;
-    // A later snapshot of the same corpse cannot reopen consumed restoration.
-    const pending = record.pendingRestoration && (!sameDeath || Number(existing.pendingRestoration) === 1) ? 1 : 0;
-    if (sameDeath && Number(existing.pendingRestoration) === pending) return;
-    write(`INSERT INTO character_death_experience
-        (characterId, deathSequence, expBeforeDeath, expLost, expAfterDeath, deathContext,
-         penaltyAppliedAt, pendingRestoration, resolvedAt, resolutionReason)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(characterId) DO UPDATE SET
-            deathSequence = excluded.deathSequence, expBeforeDeath = excluded.expBeforeDeath,
-            expLost = excluded.expLost, expAfterDeath = excluded.expAfterDeath,
-            deathContext = excluded.deathContext, penaltyAppliedAt = excluded.penaltyAppliedAt,
-            pendingRestoration = excluded.pendingRestoration, resolvedAt = excluded.resolvedAt,
-            resolutionReason = excluded.resolutionReason`,
-    [characterId, Number(existing?.deathSequence || 0) + (sameDeath ? 0 : 1),
-        record.expBeforeDeath, record.expLost, record.expAfterDeath,
-        JSON.stringify(record.deathContext || {}), appliedAt, pending,
-        pending ? null : sameDeath && existing.resolvedAt != null ? existing.resolvedAt : timestamp,
-        pending ? '' : record.resolutionReason || existing?.resolutionReason || 'cold_recovery']);
-}
-
-// The accepted fight proposal carries the actual Drain Soul mark. The
-// native admission transaction still owns the physical source check.
-function applySoulCrystalStepsUnsafe(characterId, steps, guard = () => {}) {
-    if (!Array.isArray(steps) || steps.length > 18) throw Error('invalid_cold_soul_crystals');
-    const Native = invoke('GameServer/Items/SoulCrystalProgression');
-    const quest = one('SELECT state FROM character_quests WHERE characterId = ? AND questId = 350', [characterId]);
-    if (steps.length && quest?.state !== 'started') throw Error('cold_soul_crystal_quest_changed');
-    for (const step of steps) {
-        guard();
-        const item = one('SELECT * FROM items WHERE characterId = ? AND id = ?', [characterId, step.objectId]);
-        const rule = Native.catalog.npcs[step.npcId], crystal = Native.catalog.crystals[step.fromId];
-        const total = one(`SELECT SUM(amount) AS count FROM items WHERE characterId = ? AND selfId IN (${Native.crystalIds.map(() => '?').join(',')})`, [characterId,...Native.crystalIds]);
-        if (!rule || !crystal || !item || item.clanOwnerId || item.amount !== 1 || item.equipped || item.selfId !== step.fromId || total.count !== 1
-            || !Number.isFinite(step.roll) || step.roll < 0 || step.roll >= 1
-            || step.skillId !== 2096 || rule.maxStage <= 10 && (!Number.isFinite(step.maxHp) || !(step.maxHp > 0) || !Number.isFinite(step.absorbedHp) || !(step.absorbedHp > 0) || step.absorbedHp > step.maxHp / 2)) throw Error('cold_soul_crystal_source_changed');
-        const outcome = Native.outcomeFor(rule, crystal.stage, step.npcId, step.roll);
-        const targetId = outcome === 'success' ? crystal.nextId : outcome === 'broken' ? crystal.brokenId : null;
-        if (!targetId || targetId !== step.toId) throw Error('cold_soul_crystal_outcome_changed');
-        const target = ItemTemplateIndex.findStrictRequired(DataCache.items, targetId);
-        if (!target) throw Error('cold_soul_crystal_template_missing');
-        guard();
-        write('UPDATE items SET selfId = ?, name = ? WHERE id = ? AND characterId = ?', [targetId,target.template.name,item.id,characterId]);
-    }
-}
-
 // A bot's progress copied to its `characters` row (level, EXP, SP, vitals,
 // class) as one UPDATE. SQLite rewrites the entry of every index whose column
 // the UPDATE sets, changed or not (characters_clan_level_id holds the level),
@@ -3633,78 +3459,6 @@ function characterProgressStatement(characterId, values, { washKarma = false, be
         [...params, ...(before ? [] : columns.map((column) => values[column])), characterId]];
 }
 
-// bag: the cold commit's summary write, null when its patch names none:
-// inventoryRevision, the one its UPDATE left, and matched, whether the rows
-// matched the stored summary before that UPDATE (itemsMatchSummaryUnsafe).
-function applyColdPhysicalStateUnsafe(characterId, physical = {}, parts = null, deathRecord = null, bag = null) {
-    // The class is not the commit's: main's training (BotClassProgression.reconcile) writes it.
-    const before = one('SELECT level,exp,sp,hp,maxHp,mp,maxMp FROM characters WHERE id = ?', [characterId]);
-    const values = {
-        level: Number(physical.level || 1), exp: Number(physical.exp || 0), sp: Number(physical.sp || 0),
-        hp: Number(physical.hp || 0), maxHp: Number(physical.maxHp || 0),
-        mp: Number(physical.mp || 0), maxMp: Number(physical.maxMp || 0)
-    };
-    // Inside the fenced transaction: an unchanged snapshot cannot wash karma
-    // twice, and a step without an EXP gain washes none.
-    const statement = before ? characterProgressStatement(characterId, values, { washKarma: true, before }) : null;
-    parts && Diagnostics.count('commit_characters', statement ? 'written' : 'same');
-    if (statement) write(...statement);
-    if (physical.soulCrystals?.length) applySoulCrystalStepsUnsafe(characterId, physical.soulCrystals);
-    parts?.lap('physical');
-    if (physical.inventory) {
-        // The rows already match the stored summary, which the step's bag
-        // was (the revision fence): only the stacks it moved can differ. Soul
-        // crystal steps above rewrote rows of this bag: every stack then.
-        const stacks = bag?.matched && Array.isArray(physical.changedItemIds) && !physical.soulCrystals?.length
-            ? new Set(physical.changedItemIds.map(Number)) : null;
-        syncInventorySummaryUnsafe(characterId, physical.inventory, stacks);
-        // The rows match the summary this commit stored until an items write.
-        if (bag) write(`INSERT INTO bot_items_synced(characterId, inventoryRevision) VALUES (?, ?)
-            ON CONFLICT(characterId) DO UPDATE SET inventoryRevision = excluded.inventoryRevision`, [characterId, bag.inventoryRevision]);
-        if (parts) {
-            const entries = Object.values(physical.inventory);
-            const synced = stacks ? entries.filter((item) => stacks.has(Number(item.selfId || 0))).length : entries.length;
-            Diagnostics.count('commit_inventory', stacks ? 'stacks' : 'full');
-            Diagnostics.count('commit_inventory', 'stack', 'synced', synced);
-            Diagnostics.count('commit_inventory', 'stack', 'kept', entries.length - synced);
-        }
-    } else if (parts) Diagnostics.count('commit_inventory', 'absent');
-    parts?.lap('inventory');
-    if (physical.pvpKills?.length) {
-        if (physical.pvpKills.length > 18) throw Error('cold PvP: too many kills');
-        const current = one('SELECT level, pvp, pk, karma FROM characters WHERE id = ?', [characterId]);
-        for (const kill of physical.pvpKills) {
-            if (!Number.isSafeInteger(kill.victimId) || kill.victimId === characterId
-                || !Number.isSafeInteger(kill.victimLevel) || kill.victimLevel < 1 || !PvpRules.KILL_OUTCOMES.includes(kill.outcome)) {
-                throw Error('cold PvP: invalid kill');
-            }
-            Object.assign(current, PvpRules.tallyAfterKill(current, kill.outcome, kill.victimLevel));
-        }
-        write('UPDATE characters SET pvp = ?, pk = ?, karma = ? WHERE id = ?',
-            [current.pvp, current.pk, current.karma, characterId]);
-        write("UPDATE bot_life_state SET statsJson = json_set(statsJson, '$.karma', ?, '$.pk', ?) WHERE characterId = ?",
-            [current.karma, current.pk, characterId]);
-    }
-    // A PvP tally, a PK death drop (tried on the step that ends at 0 HP; it
-    // returns its death sequence only when it wrote) and a death's karma wash
-    // rewrite this bot's life state after the commit's UPDATE.
-    const dropped = Number(before?.hp) > 0 && Number(physical.hp) <= 0 ? dropPkDeathItemsUnsafe(characterId) : null;
-    // A new cold death's EXP loss washes karma (DeathExperience.applyColdDeath
-    // names how much), after the drop read the karma it died with.
-    // The wash is capped by the karma held now, after this commit's own kills.
-    const washed = Number(deathRecord?.karmaLost) > 0 && deathRecord.pendingRestoration
-        && Number(one('SELECT karma FROM characters WHERE id = ?', [characterId])?.karma) > 0
-        && !(Number(one('SELECT penaltyAppliedAt FROM character_death_experience WHERE characterId = ?',
-            [characterId])?.penaltyAppliedAt) >= Number(deathRecord.penaltyAppliedAt));
-    if (washed) {
-        write('UPDATE characters SET karma = MAX(0, karma - ?) WHERE id = ?', [Number(deathRecord.karmaLost), characterId]);
-        write("UPDATE bot_life_state SET statsJson = json_set(statsJson, '$.karma', (SELECT karma FROM characters WHERE id = ?)) WHERE characterId = ?",
-            [characterId, characterId]);
-    }
-    return { drops: dropped?.drops || [],
-        rewrote: dropped?.deathSequence !== undefined || physical.pvpKills?.length > 0 || washed };
-}
-
 // The row is already moved when this runs: by the commit's own UPDATE, or by
 // the resolve's save before its inventory sync; nobody read the number between.
 function dropPkDeathItemsUnsafe(characterId) {
@@ -3721,30 +3475,11 @@ function dropPkDeathItemsUnsafe(characterId) {
     for (const item of drops) write('DELETE FROM items WHERE id=? AND characterId=?', [item.id, characterId]);
     const summary = invoke('GameServer/Bot/Population/BotLifeState').inventorySummaryFromItems(all('SELECT * FROM items WHERE characterId=? ORDER BY id', [characterId]));
     const written = one(`UPDATE bot_life_state SET inventorySummary=?, statsJson=json_set(statsJson,'$.pkDropDeathSequence',?)
-        WHERE characterId=? RETURNING ${NativeWriteCheckpoint.columns.join(', ')}`, [InventorySummary.saved(summary), death, characterId]);
-    return { drops, inventory: summary, deathSequence: death, revision: Number(written.simulationRevision), checkpoint: written };
+        WHERE characterId=? RETURNING simulationRevision`, [InventorySummary.saved(summary), death, characterId]);
+    return { drops, inventory: summary, deathSequence: death, revision: Number(written.simulationRevision) };
 }
 
-// `parsedStats`, when given, are the row's stats as an object (a claim's
-// flags, a commit's proposal stats): no parse here.
-function coldSimulationPartition(row, options = {}, parsedStats) {
-    if (!row) return { ok: false, reason: 'missing_state' };
-    if (row.phase !== 'cold') return { ok: false, reason: 'not_cold' };
-    if (!SIMPLE_COLD_ACTIVITIES.has(String(row.activity || '')) && options.allowLifecycle !== true) {
-        return { ok: false, reason: 'legacy_activity' };
-    }
-    if (row.partyId && options.allowParty !== true) return { ok: false, reason: 'background_party' };
-    const stats = parsedStats !== undefined ? parsedStats : parsedObject(row.statsJson);
-    if (!stats) return { ok: false, reason: 'invalid_stats' };
-    if (options.allowLifecycle === true) {
-        return { ok: true, reason: row.partyId ? 'background_party_cold' : 'trusted_cold_lifecycle' };
-    }
-    const busy = BotErrands.busyWith({ stats }, BotErrands.COLD_CLAIM);
-    if (busy) return { ok: false, reason: BotErrands.CLAIM_REASONS[busy] };
-    return { ok: true, reason: row.partyId ? 'background_party_cold' : 'simple_solo_cold' };
-}
-
-function coldSimulationRow(characterId) {
+function lifeRowUnsafe(characterId) {
     const row = one('SELECT * FROM bot_life_state WHERE characterId = ?', [Number(characterId)]);
     return row ? { ...row, ...require('./GameServer/AfkTrade/TradeMeeting').projectIncoming(acceptedTradeIncomingUnsafe(Number(characterId), row)) } : row;
 }
@@ -3774,58 +3509,8 @@ function acceptedTradeIncomingUnsafe(characterId, row) {
     return incoming;
 }
 
-// Why a guarded far-row write found no row: the revision is the fence.
-function coldSimulationConflict(row, request) {
-    if (!row) return 'missing_state';
-    if (Number(row.simulationRevision || 0) !== Number(request.expectedRevision)) return 'stale_revision';
-    if (row.phase !== 'cold') return 'phase_hot';
-    return 'cas_failed';
-}
-
-// The assignments of a cold patch written whole. The economy leaf stays the
-// row's (EconomyCommit.preserveLeafSql): a proposal never drops or rewinds it.
-function coldPatchAssignments(entries) {
+function lifePatchAssignments(entries) {
     return entries.map(([column]) => `${escapeIdentifier(column)} = ${column === 'statsJson' ? EconomyCommit.preserveLeafSql('?') : '?'}`);
-}
-
-// An atomic group member's guard columns (coldSimulationConflict) and party.
-const COLD_GROUP_MEMBER_SQL = 'SELECT characterId, partyId, phase, simulationRevision FROM bot_life_state WHERE characterId = ?';
-
-// What a cold commit hands back on its write: the row's revisions, its time
-// and the economy leaf it kept (JSON text, NULL when none).
-const COLD_COMMIT_RETURNING = `characterId, simulationRevision, inventoryRevision, skillsRevision, hennaRevision, updatedAt,
-    json_extract(statsJson, '$.economyCommit') AS economyCommit`;
-
-// A cold commit's one write: the UPDATE of the proposal's columns guarded by
-// the far phase and the revision the step started from; only the held columns
-// are read before it (HELD_ROW_COLUMNS). The bag revision moves in this
-// statement: RETURNING does not see what an AFTER trigger writes, and a
-// statement that moved it leaves the trigger nothing to do. Null when the
-// guard refused.
-// A refused commit writes nothing, the mind included: main moved the row, the
-// refusal hands that row back (coldSimulationRow), the worker rebases on it and
-// builds again (one build per refusal, stale_revision 0.3% of acks). Every mind
-// write is on the row's revision: this UPDATE on the step's base,
-// BotLifeState.save on the copy's. A refused write that kept the mind without
-// moving the revision let a main save built on that same revision overwrite it,
-// and dropped a raise main made meanwhile.
-function writeColdCommitUnsafe(fields, patch) {
-    const { characterId, expectedRevision, timestamp } = fields;
-    // The proposal names every column; the held ones the row holds stay out.
-    const held = heldRowColumnsUnsafe(characterId, patch);
-    const entries = Object.entries({ ...patch, updatedAt: patch.updatedAt ?? timestamp })
-        .filter(([column]) => !held.includes(column));
-    const assignments = coldPatchAssignments(entries);
-    const params = entries.map(([, value]) => value);
-    if (patch.inventorySummary !== undefined) {
-        assignments.push(bagRevisionSet('?'));
-        params.push(patch.inventorySummary);
-    }
-    assignments.push('simulationRevision = ?');
-    params.push(expectedRevision + 1);
-    return one(`UPDATE bot_life_state SET ${assignments.join(', ')}
-        WHERE characterId = ? AND phase = 'cold' AND simulationRevision = ?
-        RETURNING ${COLD_COMMIT_RETURNING}`, [...params, characterId, expectedRevision]) || null;
 }
 
 function ensureSocialEntityUnsafe(entity, timestamp) {
@@ -5132,27 +4817,9 @@ function rememberClanContributionUnsafe(clanId, contributor, leaderId, ledgerId,
     commitClanSocialUnsafe([event], at);
 }
 
-function commitColdInteractionMemoryUnsafe(request) {
-    if (request.memoryEvents === undefined) return null;
-    if (!Array.isArray(request.memoryEvents) || request.memoryEvents.length > InteractionMemoryPolicy.MAX_BATCH) {
-        throw new Error('interaction memory: invalid cold batch');
-    }
-    if (!request.memoryEvents.length) return null;
-    const events = request.memoryEvents.map(InteractionMemoryPolicy.event);
-    if (events.some(event => event.sourceId !== Number(request.characterId))) {
-        throw new Error('interaction memory: cold event owner mismatch');
-    }
-    const result = commitInteractionMemoryUnsafe(events, now());
-    // Throw to roll back the physical state too. A caller must refresh/replan,
-    // never retry a rejected outcome as a separate successful social event.
-    if (!result.ok) throw new Error(`interaction memory: ${result.reason}`);
-    return result.snapshots.map(snapshot => ({ ...snapshot,
-        appliedEvents: events.filter((event, index) => event.sourceId === snapshot.ownerId && result.statuses[index] === 'applied') }));
-}
-
 const ClanMembership = require('./GameServer/Clan/ClanMembershipRepository')({ all, write, inTransaction, now });
 const ClanGear = require('./GameServer/Clan/ClanGearRepository').create({
-    all, one, write, enqueue, inTransaction, now, coldSimulationRow, jsonObject, bagRevisionSet, InventorySummary
+    all, one, write, enqueue, inTransaction, now, lifeRowUnsafe, jsonObject, bagRevisionSet, InventorySummary
 });
 function recruitmentRows(where, params) {
     return all(`SELECT c.id AS characterId,c.classId,c.clanId,COALESCE(l.level,c.level) AS level,
@@ -5271,7 +4938,7 @@ function recruitmentProofCurrent(clanId, level, state, proof) {
         && (Number(member.clanId) === clanId || Number(member.clanId) === 0 && recruitmentAvailable(member))));
 }
 function recruitmentAvailable(member) {
-    return Number(member.joinAvailability) === 1 && member.phase === 'cold' && !member.partyId
+    return Number(member.joinAvailability) === 1 && member.phase === 'hot' && !member.partyId
         && !member.recruitmentReserved && !member.stats?.tradeMeeting
         && !require('./GameServer/Clan/ClanSimulationPolicy').isStaticService(member)
         && !one("SELECT characterId FROM clan_operation_members WHERE characterId=? AND status='active' LIMIT 1", [member.characterId]);
@@ -5368,12 +5035,14 @@ const Database = {
             require('./DatabaseRestore').recover(databasePath, historyFile());
             fs.mkdirSync(path.dirname(databasePath), { recursive: true });
             connection = new DatabaseSync(databasePath, { timeout: 5000 });
+            require('./WorldFormat').check(connection);
             // SQLite's built-in auto-checkpoint runs synchronously inside the
             // unlucky gameplay write that crosses its frame threshold. Keep
             // WAL durability, but move checkpoint I/O to a dedicated worker.
             connection.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -65536; PRAGMA wal_autocheckpoint = 0;');
             connection.exec(fs.readFileSync(path.join(process.cwd(), 'database', 'sql', 'sqlite.sql'), 'utf8'));
             applySchemaMigrations();
+            require('./WorldFormat').stamp(connection);
             pendingSettlementOwners.clear();
             connection.prepare('SELECT DISTINCT ownerId FROM board_settlements').all()
                 .forEach((row) => pendingSettlementOwners.add(Number(row.ownerId)));
@@ -5421,65 +5090,40 @@ const Database = {
         return enqueue(() => {
             let phase = 'row_admission';
             try {
-                if (admission.nativeProof) NativeWriteCheckpoint.checkRow(admission.nativeProof, statement);
                 phase = 'write_admission';
-                checkCapturedWriteAdmission(admission, admission.nativeProof ? statement[1][0] : null);
+                checkCapturedWriteAdmission(admission);
                 let params = statement[1] || [];
                 if (characterId !== undefined) {
-                    // BotLifeState.save supplies its native 32-column ROW and
-                    // the revision it was built on (the mind's fence).
                     // Read skills inside this queued job, after admission and
                     // immediately before SQL, so an earlier await cannot age it.
-                    if (!Number.isSafeInteger(characterId) || characterId <= 0 || params.length !== 33 || params[0] !== characterId)
+                    if (!Number.isSafeInteger(characterId) || characterId <= 0 || params.length !== 31 || params[0] !== characterId)
                         throw new TypeError('invalid_bot_life_skill_snapshot');
-                    const stats = parsed && typeof params[27] === 'string' && parsed.statsJson === params[27]
-                        ? { ...parsed.stats } : jsonObject(params[27]);
+                    const stats = parsed && typeof params[26] === 'string' && parsed.statsJson === params[26]
+                        ? { ...parsed.stats } : jsonObject(params[26]);
                     const combat = stats.coldCombat || jsonObject(one('SELECT statsJson FROM bot_life_state WHERE characterId = ?', [characterId])?.statsJson).coldCombat;
                     const rebuilt = combat && nativeColdCombatSkillsUnsafe(characterId, combat);
                     // An unchanged kit keeps the ROW's own JSON.stringify output.
-                    if (combat && (rebuilt !== stats.coldCombat || typeof params[27] !== 'string')) {
+                    if (combat && (rebuilt !== stats.coldCombat || typeof params[26] !== 'string')) {
                         stats.coldCombat = rebuilt;
                         params = [...params];
-                        params[27] = JSON.stringify(stats);
+                        params[26] = JSON.stringify(stats);
                     }
                 }
                 // The held columns the row already holds stay out of the SET
                 // (HELD_ROW_COLUMNS); another caller's statement sets them all.
                 const held = characterId === undefined ? [] : heldRowColumnsUnsafe(characterId, Object.fromEntries(
                     Object.entries(SAVE_ROW_HELD_PARAMS).map(([column, index]) => [column, params[index]])));
-                // The upsert moves a far row's revision (MOVE_FAR_REVISION) and
-                // hands back the row's own, the number the caller's cache takes;
-                // the mind comes back too: over a far row it is the worker's.
-                const saveTexts = heldRowSaveSql(statement[0], held, !!admission.nativeProof);
+                const saveTexts = heldRowSaveSql(statement[0], held);
                 statement = [saveTexts.set, ...statement.slice(1)];
                 phase = 'write';
                 const row = one(saveTexts.returning, params);
                 phase = 'advance';
-                if (row && admission.nativeProof) NativeWriteCheckpoint.advance(admission.nativeProof, row);
                 return { affectedRows: row ? 1 : 0, statsJson: row?.statsJson, mindJson: row?.mindJson, simulationRevision: row?.simulationRevision };
             } catch (error) {
                 reportBotLifeSaveFailure(phase, error, statement);
                 throw error;
             }
         }, { operation: 'bot-life:save', read: false });
-    },
-
-    publishBotResolvedState(characterId, options, publish) {
-        const admission = captureWriteAdmission(options, 'invalid_bot_resolve_publication', characterId);
-        return enqueue(() => {
-            if (!connection) throw new Error('SQLite is not initialized (bot-life:resolve-publication)');
-            checkCapturedWriteAdmission(admission, characterId);
-            if (!admission.nativeProof || typeof publish !== 'function') throw new TypeError('invalid_bot_resolve_publication');
-            const result = publish();
-            if (result instanceof Promise) {
-                Promise.prototype.then.call(result, undefined, () => {});
-                throw new TypeError('invalid_bot_resolve_publication');
-            }
-            if (result && (typeof result === 'object' || typeof result === 'function') && 'then' in result) {
-                throw new TypeError('invalid_bot_resolve_publication');
-            }
-            return result;
-        }, { operation: 'bot-life:resolve-publication', read: true });
     },
 
     transferBuffServiceAdena({ payerId, providerId, amount, expectedSpotId = null } = {}) {
@@ -5517,84 +5161,6 @@ const Database = {
             return { ok: true, payerBalance, providerBalance,
                 payerAdenaId: Number(payerRows[0]?.id || 0), providerAdenaId };
         }, 'buff-service:payment')));
-    },
-
-    purchaseColdBuffs({ payerId, providerId, spotId, payerRevision, providerRevision,
-        price, mpCost, effects, timestamp = now() } = {}) {
-        const payer = Number(payerId), provider = Number(providerId);
-        const fee = Number(price), mana = Number(mpCost);
-        if (!Number.isSafeInteger(payer) || payer <= 0 || !Number.isSafeInteger(provider) || provider <= 0
-            || payer === provider || !spotId || !Number.isSafeInteger(fee) || fee < 0
-            || !Number.isSafeInteger(mana) || mana < 0 || !Array.isArray(effects)
-            || effects.length < 1 || effects.length > 20) return Promise.resolve({ ok: false, reason: 'invalid_request' });
-        return withCharacterFlush(payer, () => withCharacterFlush(provider, () => inTransaction(() => {
-            const rows = [payer, provider].map(id => one('SELECT * FROM bot_life_state WHERE characterId = ?', [id]));
-            const [buyer, seller] = rows;
-            if (!buyer || !seller || [buyer, seller].some(row => row.phase !== 'cold'
-                || row.spotId !== spotId || row.partyId || !['hunting', 'resting'].includes(row.activity))) {
-                return { ok: false, reason: 'spot_or_activity_changed' };
-            }
-            if (Number(buyer.simulationRevision) !== Number(payerRevision)
-                || Number(seller.simulationRevision) !== Number(providerRevision)) return { ok: false, reason: 'stale_snapshot' };
-            if (Number(seller.mp || 0) < mana) return { ok: false, reason: 'not_enough_mp' };
-            const buyerStats = parsedObject(buyer.statsJson), sellerStats = parsedObject(seller.statsJson);
-            if (!buyerStats || !sellerStats) return { ok: false, reason: 'invalid_stats' };
-            const sellerSkills = sellerStats.coldCombat?.skills?.length
-                ? SavedSkills.unpack(sellerStats.coldCombat.skills)
-                : invoke('GameServer/Bot/Population/ColdCombatProfile').skillRecordsFromTree(
-                    Number(sellerStats.classId || sellerStats.classProgressionClassId || 0), Number(seller.level || 1));
-            const known = new Map(sellerSkills.map(skill => [Number(skill.selfId), Number(skill.level)]));
-            if (effects.some(effect => !known.has(Number(effect.id)) || known.get(Number(effect.id)) < Number(effect.level))) {
-                return { ok: false, reason: 'skill_changed' };
-            }
-            const currentEffects = (buyerStats.coldCombat?.effects || []).filter(effect => Number(effect.expiresAt || 0) > timestamp);
-            // A bought buff lands by the store's stack rule: one a stronger buff of its
-            // stack type refuses, or one the buyer holds fresh, is not sold.
-            const EffectStore = invoke('GameServer/Effects/EffectStore');
-            if (effects.some(next => {
-                const displaced = EffectStore.displacedBy(currentEffects, next);
-                return !displaced || displaced.some(effect => effect.key === next.key
-                    && Number(effect.level || 0) >= Number(next.level || 0)
-                    && Number(effect.expiresAt || 0) - timestamp > 120000);
-            })) {
-                return { ok: false, reason: 'already_buffed' };
-            }
-            const payerBalance = afkTradeAdenaRowsUnsafe(payer).reduce((sum, row) => sum + Number(row.amount || 0), 0);
-            if (payerBalance < fee) return { ok: false, reason: 'not_enough_adena' };
-            if (fee > 0) {
-                afkTradeDebitAdenaUnsafe(payer, fee);
-                afkTradeCreditAdenaUnsafe(provider, fee);
-            }
-            const nextEffects = effects.reduce((list, next) => {
-                const displaced = EffectStore.displacedBy(list, next);
-                if (!displaced) return list;
-                return [...list.filter(effect => !displaced.includes(effect) && effect.key !== next.key), next];
-            }, currentEffects);
-            buyerStats.coldCombat = { ...(buyerStats.coldCombat || {}), effects: nextEffects };
-            buyerStats.lastBuffServicePurchase = { providerId: provider, price: fee, count: effects.length, at: timestamp };
-            sellerStats.lastBuffService = { buyerId: payer, price: fee, count: effects.length, at: timestamp };
-            const nextMp = Math.max(0, Number(seller.mp) - mana);
-            const buyerAdena = payerBalance - fee;
-            const sellerAdena = afkTradeAdenaRowsUnsafe(provider).reduce((sum, row) => sum + Number(row.amount || 0), 0);
-            const buyerInventory = InventorySummary.read(buyer.inventorySummary);
-            const sellerInventory = InventorySummary.read(seller.inventorySummary);
-            buyerInventory['57'] = { ...(buyerInventory['57'] || {}), selfId: 57, name: 'Adena', amount: buyerAdena };
-            sellerInventory['57'] = { ...(sellerInventory['57'] || {}), selfId: 57, name: 'Adena', amount: sellerAdena };
-            write(`UPDATE bot_life_state SET statsJson = ?, inventorySummary = ?, adena = ?,
-                simulationRevision = simulationRevision + 1, updatedAt = ? WHERE characterId = ?`,
-            [JSON.stringify(buyerStats), InventorySummary.saved(buyerInventory), buyerAdena, timestamp, payer]);
-            write(`UPDATE bot_life_state SET statsJson = ?, inventorySummary = ?, adena = ?, mp = ?,
-                simulationRevision = simulationRevision + 1, updatedAt = ? WHERE characterId = ?`,
-            [JSON.stringify(sellerStats), InventorySummary.saved(sellerInventory), sellerAdena, nextMp, timestamp, provider]);
-            write('UPDATE characters SET mp = ? WHERE id = ?', [nextMp, provider]);
-            return { ok: true, buyerAdena, sellerAdena, nextMp,
-                buyerRevision: Number(buyer.simulationRevision) + 1,
-                sellerRevision: Number(seller.simulationRevision) + 1,
-                // The cache takes these as the whole stats: the body written
-                // above with each row's mind (SavedStats.MIND_KEYS) over it.
-                buyerStats: SavedStats.merge(buyerStats, buyer.mindJson),
-                sellerStats: SavedStats.merge(sellerStats, seller.mindJson), buyerInventory, sellerInventory };
-        }, 'buff-service:cold')));
     },
 
     recordMarketTrade(trade = {}) {
@@ -6096,9 +5662,9 @@ const Database = {
                 const stats = jsonObject(row.statsJson);
                 const merchant = row.activity === 'merchant';
                 delete stats.marketStore;
-                write(`UPDATE bot_life_state SET statsJson = ?, activity = ?, nextResolveAt = CASE WHEN ? THEN ? ELSE nextResolveAt END,
+                write(`UPDATE bot_life_state SET statsJson = ?, activity = ?,
                     updatedAt = ? WHERE characterId = ?`, [JSON.stringify(stats),
-                    merchant ? (stats.marketReturn ? 'shopping' : 'hunting') : row.activity, merchant ? 1 : 0, at, at, row.characterId]);
+                    merchant ? (stats.marketReturn ? 'shopping' : 'hunting') : row.activity, at, row.characterId]);
             }
             const kept = Number(one("SELECT COUNT(*) AS count FROM afk_trade_shops WHERE status = 'active'").count || 0);
             write("DELETE FROM world_meta WHERE key = 'boardMigrationPending'");
@@ -6571,12 +6137,6 @@ const Database = {
         return inTransaction(() => commitInteractionMemoryUnsafe(batch, now()), 'social-memory:commit');
     },
 
-    // The memory events of a far bot's step main ran as a command (a displaced bot's
-    // grievance), checked and written as a step commit's are; an event its key already
-    // wrote (a retried step) is a duplicate. Returns the owner's snapshots.
-    commitColdInteractionMemory(request) {
-        return inTransaction(() => commitColdInteractionMemoryUnsafe(request) || [], 'social-memory:cold-command');
-    },
 
     loadInteractionMemories(ownerIds) {
         const ids = ownerIds.map(InteractionMemoryPolicy.id);
@@ -6602,20 +6162,20 @@ const Database = {
             const payment = partyAgreementUnsafe(previous, row);
             row = payment.row;
             const result = write(`INSERT INTO bot_background_parties (
-                partyId, leaderId, memberIdsJson, spotId, startedAt, nextResolveAt,
+                partyId, leaderId, memberIdsJson, spotId, startedAt,
                 cohesion, risk, status, roleCoverageJson, statsJson, updatedAt
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(partyId) DO UPDATE SET
                 leaderId = excluded.leaderId, memberIdsJson = excluded.memberIdsJson,
-                spotId = excluded.spotId, nextResolveAt = excluded.nextResolveAt,
+                spotId = excluded.spotId,
                 cohesion = excluded.cohesion, risk = excluded.risk, status = excluded.status,
                 roleCoverageJson = excluded.roleCoverageJson, statsJson = excluded.statsJson, updatedAt = excluded.updatedAt,
                 revision = bot_background_parties.revision + 1`,
-            [row.partyId, row.leaderId, row.memberIdsJson, row.spotId, row.startedAt, row.nextResolveAt,
+            [row.partyId, row.leaderId, row.memberIdsJson, row.spotId, row.startedAt,
                 row.cohesion, row.risk, row.status, row.roleCoverageJson, row.statsJson,
                 Math.max(Number(row.updatedAt), Number(previous?.updatedAt || 0) + 1)]);
             return { ...result, row: one('SELECT * FROM bot_background_parties WHERE partyId = ?', [row.partyId]),
-                lifeRows: [...payment.touched].map(coldSimulationRow) };
+                lifeRows: [...payment.touched].map(lifeRowUnsafe) };
         }, 'bot-party:save-agreement');
     },
 
@@ -6625,7 +6185,7 @@ const Database = {
             || !ids.every(id => Number.isSafeInteger(id) && id > 0) || !ids.includes(leaderId)
             || !Array.isArray(sources) || sources.length !== ids.length
             || new Set(sources.map(source => source.characterId)).size !== ids.length
-            || sources.some(source => !ids.includes(source.characterId) || source.phase !== 'cold'
+            || sources.some(source => !ids.includes(source.characterId) || source.phase !== 'hot'
                 || source.partyId !== partyId || !Number.isSafeInteger(source.updatedAt)
                 || !Number.isSafeInteger(source.revision) || source.revision < 0)
             || !Number.isSafeInteger(expectedPartyRevision) || expectedPartyRevision < 0
@@ -6638,7 +6198,7 @@ const Database = {
                 previousStats.objective.fullRoster, proposedStats.objective?.fullRoster)
                 || JSON.stringify(previousStats.raidAdmission) !== JSON.stringify(proposedStats.raidAdmission)))
                 return { ok: false, reason: 'party_roster_changed' };
-            if (party?.status !== 'active' || Number(party.revision) !== expectedPartyRevision
+            if (party?.status !== 'hot' || Number(party.revision) !== expectedPartyRevision
                 || Number(party.leaderId) !== leaderId || party.memberIdsJson !== JSON.stringify(ids))
                 return { ok: false, reason: 'party_goals_changed' };
             const rows = all(`SELECT characterId, phase, partyId, updatedAt, simulationRevision FROM bot_life_state
@@ -6657,8 +6217,9 @@ const Database = {
     },
 
     commitBackgroundPartyMembership({ party, members = [], event = null, review = false, expectedPartyRevision = null,
-        expectedPhase = 'cold', canCommitHot = null, preserveClanOperations = false } = {}) {
-        const batch = Array.isArray(members) ? members.slice(0, 40) : [];
+        expectedPhase = 'cold', canCommitHot = null, preserveClanOperations = false, finishReason = null, departingId = null } = {}) {
+        const Expedition = require('./GameServer/Clan/ClanRaidExpedition');
+        const batch = Array.isArray(members) && members.length <= Expedition.MAX_MEMBERS ? members : [];
         const characterIds = [...new Set(batch.map((entry) => Number(entry?.row?.characterId)).filter((id) => (
             Number.isSafeInteger(id) && id > 0
         )))];
@@ -6668,7 +6229,18 @@ const Database = {
         if (jsonObject(party.statsJson).raidAdmission) return Promise.resolve({ ok: false, reason: 'raid_roster_not_opened' });
 
         return inTransaction(() => {
-            const warOperation = jsonObject(party.statsJson).warOperation;
+            const { warOperation, objective } = jsonObject(party.statsJson);
+            if (objective?.clanOperation === 'farm' && !review) {
+                const clan = one('SELECT clanId AS id, stateJson FROM clan_simulation_clans WHERE clanId=?', [objective.clanId]);
+                const goal = clan && jsonObject(clan.stateJson).goal;
+                const current = goal && invoke('GameServer/Clan/ClanPartyService').farmIdentity(clan, goal);
+                if (!current || current.clanGoalKey !== objective.clanGoalKey || current.npcId !== objective.npcId
+                    || current.itemId !== objective.itemId || !objective.clanMemberIds?.length
+                    || objective.clanMemberIds.some(id => !characterIds.includes(id) || !goal.assignedMemberIds?.map(Number).includes(id)
+                        || one('SELECT clanId FROM characters WHERE id=?', [id])?.clanId !== objective.clanId)) {
+                    return { ok: false, reason: 'clan_goal_changed' };
+                }
+            }
             if (warOperation && !review) {
                 const from = one('SELECT * FROM clan_war_declarations WHERE fromClanId=? AND toClanId=?', [warOperation.clanId, warOperation.enemyClanId]);
                 const to = one('SELECT * FROM clan_war_declarations WHERE fromClanId=? AND toClanId=?', [warOperation.enemyClanId, warOperation.clanId]);
@@ -6682,7 +6254,18 @@ const Database = {
                 const declared = JSON.parse(party.memberIdsJson || '[]').map(Number);
                 const existing = one('SELECT status, memberIdsJson, revision FROM bot_background_parties WHERE partyId = ?', [party.partyId]);
                 const previousIds = existing ? JSON.parse(existing.memberIdsJson || '[]').map(Number) : [];
-                if (party.status !== 'hot' || declared.length < 2 || declared.length > 9
+                if (declared.length > Expedition.PARTY_MEMBERS) {
+                    // A marked raid is one encounter with several C4 parties. Only
+                    // the owning clan's exact, still-current roster can exceed nine.
+                    const Roster = require('./GameServer/Clan/ClanRaidRoster');
+                    const marker = objective?.fullRoster, owner = clanRaidOwner(marker);
+                    if (existing || warOperation || !owner || owner.mode !== 'autonomous' || owner.raidBlocked
+                        || !Roster.same(owner.marker, marker) || !Roster.exact(marker.memberIds, declared)
+                        || marker.sourceId !== party.spotId || !Expedition.coreIds(marker).includes(Number(party.leaderId))
+                        || owner.members.length !== declared.length || owner.members.some(row => row[2] !== marker.clanId || row[4]))
+                        return { ok: false, reason: 'raid_roster_owner_changed' };
+                }
+                if (party.status !== 'hot' || declared.length < 2
                     || declared.length !== characterIds.length || !declared.includes(Number(party.leaderId))
                     || new Set(declared).size !== declared.length || declared.some(id => !characterIds.includes(id))
                     || batch.some(e => e.row.partyId !== party.partyId || (e.expectedPartyId && e.expectedPartyId !== party.partyId))
@@ -6694,11 +6277,22 @@ const Database = {
             }
             if (review) {
                 const existing = one('SELECT status, memberIdsJson, revision, statsJson FROM bot_background_parties WHERE partyId = ?', [party.partyId]);
-                if (expectedPhase === 'hot' && (typeof canCommitHot !== 'function' || !canCommitHot()
-                    || party.status !== 'dissolved' || JSON.parse(party.memberIdsJson || '[]').length
-                    || !jsonObject(existing?.statsJson).objective?.materialParty
-                    || jsonObject(existing?.statsJson).warOperation || jsonObject(existing?.statsJson).raidAdmission))
-                    return { ok: false, reason: 'hot_party_context_changed' };
+                if (expectedPhase === 'hot') {
+                    if (typeof canCommitHot !== 'function' || !canCommitHot()) return { ok: false, reason: 'hot_party_context_changed' };
+                    const ids = JSON.parse(party.memberIdsJson || '[]').map(Number);
+                    const stats = jsonObject(existing?.statsJson);
+                    if (departingId != null) {
+                        if (!finishReason || party.status !== 'hot' || stats.warOperation || stats.raidAdmission
+                            || !ids.includes(Number(party.leaderId)) || ids.length < 2 || ids.length !== characterIds.length - 1
+                            || !characterIds.includes(departingId) || characterIds.some(id => ids.includes(id) !== (id !== departingId))) {
+                            return { ok: false, reason: 'hot_party_context_changed' };
+                        }
+                    } else if (party.status !== 'dissolved' || ids.length
+                        || (finishReason ? jsonObject(party.statsJson).partyBreakReason !== finishReason
+                            : !stats.objective?.materialParty || stats.warOperation || stats.raidAdmission)) {
+                        return { ok: false, reason: 'hot_party_context_changed' };
+                    }
+                }
                 // Capacity reclamation must also respect a military order
                 // attached after its cached candidate was selected.
                 if (preserveClanOperations && jsonObject(existing?.statsJson).warOperation)
@@ -6761,14 +6355,13 @@ const Database = {
 
             const previousParty = one('SELECT * FROM bot_background_parties WHERE partyId = ?', [party.partyId]);
             write(`INSERT INTO bot_background_parties (
-                partyId, leaderId, memberIdsJson, spotId, startedAt, nextResolveAt,
+                partyId, leaderId, memberIdsJson, spotId, startedAt,
                 cohesion, risk, status, roleCoverageJson, statsJson, updatedAt
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(partyId) DO UPDATE SET
                 leaderId = excluded.leaderId,
                 memberIdsJson = excluded.memberIdsJson,
                 spotId = excluded.spotId,
-                nextResolveAt = excluded.nextResolveAt,
                 cohesion = excluded.cohesion,
                 risk = excluded.risk,
                 status = excluded.status,
@@ -6777,7 +6370,7 @@ const Database = {
                 updatedAt = excluded.updatedAt,
                 revision = bot_background_parties.revision + 1`, [
                 party.partyId, party.leaderId, party.memberIdsJson, party.spotId,
-                party.startedAt, party.nextResolveAt, party.cohesion, party.risk,
+                party.startedAt, party.cohesion, party.risk,
                 party.status, party.roleCoverageJson, party.statsJson, party.updatedAt
             ]);
 
@@ -6787,13 +6380,13 @@ const Database = {
                 const combat = stats.coldCombat || jsonObject(currentById.get(Number(row.characterId))?.statsJson).coldCombat;
                 if (combat) stats.coldCombat = nativeColdCombatSkillsUnsafe(row.characterId, combat);
                 const result = write(`UPDATE bot_life_state
-                    SET activity = ?, activityStartedAt = ?, nextResolveAt = ?,
+                    SET activity = ?, activityStartedAt = ?,
                         partyId = ?, statsJson = ?, updatedAt = ?, spotId = COALESCE(?, spotId), ${MOVE_FAR_REVISION}
                     WHERE characterId = ?
                     AND phase = ?
                     AND COALESCE(partyId, '') = ?
                     AND updatedAt = ?`, [
-                    row.activity, row.activityStartedAt, row.nextResolveAt,
+                    row.activity, row.activityStartedAt,
                     row.partyId, combat ? JSON.stringify(stats) : row.statsJson, row.updatedAt,
                     expectedPhase === 'hot' ? row.spotId : null,
                     row.characterId, expectedPhase,
@@ -6829,7 +6422,7 @@ const Database = {
             write('UPDATE bot_background_parties SET statsJson = ?, revision = revision + 1 WHERE partyId = ?', [payment.row.statsJson, party.partyId]);
             return { ok: true, partyId: party.partyId, characterIds,
                 partyRow: one('SELECT * FROM bot_background_parties WHERE partyId = ?', [party.partyId]),
-                lifeRows: characterIds.map(coldSimulationRow) };
+                lifeRows: characterIds.map(lifeRowUnsafe) };
         }, 'bot-party:commit-membership');
     },
 
@@ -6860,402 +6453,6 @@ const Database = {
     // its bot_life_state row or a state that copied them; 0 = unknown.
     stateRevisions,
 
-    commitAndReleaseColdSimulationLeases(requests = []) {
-        const batch = Array.isArray(requests) ? requests.slice(0, require('./GameServer/Clan/ClanRaidExpedition').MAX_MEMBERS) : [];
-        if (!batch.length) return Promise.resolve([]);
-        if (batch.reduce((count, request) => count + (request.memoryEvents?.length || 0), 0) > InteractionMemoryPolicy.MAX_BATCH) {
-            return Promise.reject(new Error('interaction memory: cold transaction event budget exceeded'));
-        }
-        const atomicGroupFailures = new Map();
-        const atomicGroups = new Map();
-        batch.forEach((request) => {
-            const groupId = request.atomicGroup?.id ? String(request.atomicGroup.id) : null;
-            if (!groupId) return;
-            const group = atomicGroups.get(groupId) || [];
-            group.push(request);
-            atomicGroups.set(groupId, group);
-        });
-        const commitFields = (request) => {
-            const requestedPatch = { ...(request.patch || {}) };
-            return {
-                characterId: Number(request.characterId),
-                expectedRevision: Number(request.expectedRevision),
-                timestamp: Number(request.timestamp || now()),
-                requestedPatch,
-                invalidColumn: Object.keys(requestedPatch).find((column) => !COLD_SIMULATION_PATCH_COLUMNS.has(column))
-            };
-        };
-        // Check the proposed columns and stats without reading the live row.
-        const proposalPartition = (request, fields) => {
-            const physical = request.physical;
-            if (physical?.soulCrystals?.length) {
-                // A receipt moves the original item. Refuse a stale bag before
-                // the generic sync can recreate a previous stage.
-                const steps = physical.soulCrystals, final = steps.at(-1);
-                const matches = inventory => {
-                    const crystal = inventory?.[final.toId];
-                    return crystal?.amount > 0 && crystal.instances?.some(item => item.id === final.objectId)
-                        && steps.every(step => !(inventory[step.fromId]?.amount > 0));
-                };
-                if (!matches(physical.inventory) || !matches(jsonObject(fields.requestedPatch.inventorySummary))) {
-                    return { ok: false, reason: 'cold_soul_crystal_projection_changed' };
-                }
-            }
-            return coldSimulationPartition(fields.requestedPatch, request, request.stats || {});
-        };
-        const validatedRaidKeys = new Set();
-        const validateAtomicGroups = () => atomicGroups.forEach((group, groupId) => {
-            const expectedIds = new Set((group[0]?.atomicGroup?.memberIds || []).map(Number).filter(Boolean));
-            const presentIds = new Set(group.map((request) => Number(request.characterId)).filter(Boolean));
-            let failure = expectedIds.size === 0
-                || expectedIds.size !== presentIds.size
-                || [...expectedIds].some((id) => !presentIds.has(id));
-            let reason = failure ? 'party_group_incomplete' : null;
-            const pvpContext = group[0]?.atomicGroup?.pvpContext;
-            const warContext = group[0]?.atomicGroup?.warContext;
-            const raidCommit = group[0]?.atomicGroup?.raidCommit;
-            if (!failure && raidCommit) {
-                const saved = one('SELECT revision FROM bot_raid_encounters WHERE raidKey = ?', [raidCommit.key]);
-                failure = validatedRaidKeys.has(raidCommit.key) || Number(saved?.revision || 0) !== raidCommit.expectedRevision
-                    || !Number.isSafeInteger(raidCommit.expectedRevision) || raidCommit.expectedRevision < 0
-                    || raidCommit.revision !== raidCommit.expectedRevision + 1
-                    || raidCommit.snapshot?.key !== raidCommit.key
-                    || group[0].atomicGroup.partyChanges?.length !== 1;
-                if (failure) reason = 'raid_revision_changed';
-            }
-            if (!failure && pvpContext) {
-                const members = Array.isArray(pvpContext) ? pvpContext.flat() : [];
-                const rows = members.map(m => one(`SELECT c.id, c.clanId, c.karma, clan.allyId
-                    FROM characters c LEFT JOIN clans clan ON clan.id = c.clanId WHERE c.id = ?`, [m.id]));
-                const allies = new Map(rows.filter(r => r?.allyId > 0).map(r => [r.id, r.allyId]));
-                failure = pvpContext.length !== 2 || members.length > 18 || members.length !== expectedIds.size
-                    || new Set(members.map(m => m.id)).size !== expectedIds.size
-                    || members.some((m, i) => !expectedIds.has(m.id) || !rows[i]
-                        || Number(rows[i].clanId || 0) !== m.clanId || Number(rows[i].karma || 0) !== m.karma)
-                    || pvpContext[0].some(a => pvpContext[1].some(b => (a.clanId > 0 && a.clanId === b.clanId)
-                        || (allies.has(a.id) && allies.get(a.id) === allies.get(b.id))));
-                if (failure) reason = 'pvp_context_changed';
-            }
-            if (!failure && warContext) {
-                const forward = one('SELECT * FROM clan_war_declarations WHERE fromClanId=? AND toClanId=?', [warContext.fromClanId, warContext.toClanId]);
-                const reverse = one('SELECT * FROM clan_war_declarations WHERE fromClanId=? AND toClanId=?', [warContext.toClanId, warContext.fromClanId]);
-                const war = require('./GameServer/Clan/ClanWarRules').relation(forward, reverse);
-                failure = !war.mutual || war.revision !== warContext.revision;
-                if (failure) reason = 'war_context_changed';
-            }
-            const memberRows = new Map();
-            if (!failure) {
-                for (const request of group) {
-                    const fields = commitFields(request);
-                    // Only the guard columns and the party: a member's commit
-                    // writes under the same guard.
-                    const row = one(COLD_GROUP_MEMBER_SQL, [fields.characterId]);
-                    const conflict = coldSimulationConflict(row, fields);
-                    memberRows.set(fields.characterId, row);
-                    if (!Number.isSafeInteger(fields.characterId) || fields.characterId <= 0
-                        || !Number.isSafeInteger(fields.expectedRevision) || fields.expectedRevision < 0
-                        || fields.invalidColumn || conflict !== 'cas_failed' || !proposalPartition(request, fields).ok) {
-                        failure = true;
-                        reason = conflict !== 'cas_failed' ? conflict : 'party_group_invalid';
-                        break;
-                    }
-                }
-            }
-            if (!failure && group[0]?.atomicGroup?.partyChanges !== undefined) {
-                const changes = group[0].atomicGroup.partyChanges;
-                failure = !Array.isArray(changes) || changes.length > 2
-                    || new Set(changes.map(change => change.partyId)).size !== changes.length;
-                if (!failure) for (const change of changes) {
-                    const party = one('SELECT status, memberIdsJson, revision, statsJson FROM bot_background_parties WHERE partyId = ?', [change.partyId]);
-                    const ids = party ? JSON.parse(party.memberIdsJson || '[]').map(Number) : [];
-                    const expected = change.memberIds || [];
-                    // A fresh revision-0 party cannot match a missing revision.
-                    if (party && (!Number.isSafeInteger(change.expectedPartyRevision)
-                        || Number(party.revision) !== change.expectedPartyRevision)) {
-                        failure = true;
-                        reason = 'party_revision_stale';
-                        break;
-                    }
-                    if (party?.status !== 'active'
-                        || ids.length < 2 || ids.length > require('./GameServer/Clan/ClanRaidExpedition').capacity(jsonObject(party?.statsJson).objective?.fullRoster) || ids.length !== expected.length
-                        || new Set(expected).size !== expected.length || ids.some(id => !expected.includes(id) || !presentIds.has(id)
-                            || memberRows.get(id)?.partyId !== change.partyId)
-                        || !Number.isSafeInteger(change.updatedAt)
-                        || (change.nextResolveAt !== null && (!Number.isSafeInteger(change.nextResolveAt) || change.nextResolveAt < 0))
-                        || (change.spotId !== undefined && (typeof change.spotId !== 'string' || !change.spotId.length || change.spotId.length > 256))
-                        || (change.status !== undefined && !['active', 'dissolved'].includes(change.status))
-                        || !change.statsJson || typeof JSON.parse(change.statsJson) !== 'object') {
-                        failure = true;
-                        break;
-                    }
-                }
-                if (failure) reason ||= 'party_context_changed';
-            }
-            if (!failure && raidCommit) {
-                const change = group[0].atomicGroup.partyChanges[0];
-                const party = one('SELECT * FROM bot_background_parties WHERE partyId=?', [change.partyId]);
-                const rosterReason = raidRosterCommitReason(party, jsonObject(change.statsJson), raidCommit);
-                if (rosterReason) { failure = true; reason = rosterReason; }
-            }
-            if (failure) atomicGroupFailures.set(groupId, reason || 'party_group_aborted');
-            else if (raidCommit) validatedRaidKeys.add(raidCommit.key);
-        });
-        const commitBatch = () => batch.map((request) => {
-            const groupId = request.atomicGroup?.id ? String(request.atomicGroup.id) : null;
-            if (groupId && atomicGroupFailures.has(groupId)) {
-                return {
-                    ok: false,
-                    characterId: Number(request.characterId),
-                    reason: 'party_group_aborted',
-                    detail: atomicGroupFailures.get(groupId)
-                };
-            }
-            const fields = commitFields(request);
-            const { characterId, expectedRevision, timestamp, invalidColumn, requestedPatch } = fields;
-            if (!Number.isSafeInteger(characterId) || characterId <= 0) return { ok: false, characterId, reason: 'invalid_character' };
-            if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) return { ok: false, characterId, reason: 'invalid_revision' };
-            if (invalidColumn) return { ok: false, characterId, reason: 'invalid_patch', column: invalidColumn };
-            const parts = Diagnostics.laps('commit_');
-            const partition = proposalPartition(request, fields);
-            if (!partition.ok) return { ok: false, characterId, reason: 'partition_rejected', detail: partition.reason };
-            const physical = request.physical || null;
-            // The bag's rows against its stored summary, before the UPDATE
-            // replaces that summary (applyColdPhysicalStateUnsafe).
-            const bagWrite = physical?.inventory && typeof requestedPatch.inventorySummary === 'string';
-            const matched = bagWrite && Array.isArray(physical.changedItemIds) && itemsMatchSummaryUnsafe(characterId);
-            const written = writeColdCommitUnsafe(fields, requestedPatch);
-            if (!written) {
-                // A refusal hands back the row: the worker rebases on it.
-                const current = coldSimulationRow(characterId);
-                return {
-                    ok: false,
-                    characterId,
-                    reason: coldSimulationConflict(current, fields),
-                    ...(current ? { row: current } : {})
-                };
-            }
-            const revision = expectedRevision + 1;
-            parts?.lap('row_write');
-            EconomyJournal.detail(request.journalReason || 'resolve');
-            const bag = bagWrite ? { matched, inventoryRevision: Number(written.inventoryRevision) } : null;
-            const { drops: pkDrops, rewrote } = physical ? applyColdPhysicalStateUnsafe(characterId, physical, parts, request.stats?.deathExperience, bag) : { drops: [], rewrote: false };
-            parts?.lap('physical');
-            // What deals and closed records left for the bot on the board while
-            // the worker held it reaches its bag with this save.
-            EconomyJournal.detail('board_settlement');
-            const settled = mergeBoardSettlementsUnsafe(characterId);
-            EconomyJournal.detail(null);
-            // Persist the entitlement under the same revision fence and
-            // transaction as EXP. Cold-to-hot resurrection reads this durable record.
-            syncColdDeathExperienceUnsafe(characterId, request.stats?.deathExperience, timestamp);
-            const memorySnapshots = request.memoryEvents !== undefined ? commitColdInteractionMemoryUnsafe(request) || [] : undefined;
-            // The resolve's life events (BotLifeEvents.resolvePayload) leave
-            // with its save: the outbox row commits or rolls back with it.
-            if (request.lifeEvents) historyOutboxUnsafe('life_events', request.lifeEvents);
-            parts?.lap('settle');
-            // After the UPDATE only a settlement and the
-            // physical step's PvP tally or PK death drop write this bot's life
-            // state: then the whole row goes back (its stats hold what SQL
-            // wrote into them). Otherwise the UPDATE's own numbers.
-            const committedRow = settled || rewrote ? coldSimulationRow(characterId) : written;
-            parts?.lap('reread');
-            parts?.done();
-            return {
-                ok: true,
-                characterId,
-                revision,
-                reason: 'committed_released',
-                ...(pkDrops.length ? { pkDrops } : {}),
-                ...(memorySnapshots !== undefined ? { memorySnapshots } : {}),
-                ...(settled ? { settled: true } : {}),
-                row: committedRow
-            };
-        });
-        return inTransaction(() => {
-            // Validate all participants after earlier queued writes have settled.
-            // Preflight outside this transaction could allow half an encounter.
-            const groupClock = atomicGroups.size && DiagnosticConfig.developerDiagnostics ? performance.now() : null;
-            validateAtomicGroups();
-            if (groupClock !== null) Diagnostics.duration('commit_groups', performance.now() - groupClock);
-            const results = commitBatch();
-            const partyClock = groupClock !== null ? performance.now() : null;
-            for (const [groupId, group] of atomicGroups) {
-                if (atomicGroupFailures.has(groupId)) continue;
-                const { partyChanges: changes = [], pvpMemory, memberIds } = group[0].atomicGroup;
-                if (!changes.length && !pvpMemory) continue;
-                if (group.some(request => !results.find(result => result.characterId === Number(request.characterId))?.ok)) {
-                    throw new Error('party conflict: incomplete atomic outcome');
-                }
-                if (pvpMemory && pvpMemory.sides.flat().every(id => memberIds.includes(id))) {
-                    BotPvpMemory.writeOutcome(write, pvpMemory);
-                }
-                for (const change of changes) {
-                    const previous = one('SELECT * FROM bot_background_parties WHERE partyId = ?', [change.partyId]);
-                    const payment = partyAgreementUnsafe(previous, { ...previous, ...change });
-                    change.statsJson = payment.row.statsJson;
-                    const updated = write(`UPDATE bot_background_parties SET nextResolveAt = ?, statsJson = ?, updatedAt = ?, spotId = COALESCE(?, spotId),
-                        status = COALESCE(?, status), cohesion = COALESCE(?, cohesion), risk = COALESCE(?, risk), revision = revision + 1
-                        WHERE partyId = ? AND status = 'active' AND revision = ?`,
-                    [change.nextResolveAt, change.statsJson, change.updatedAt, change.spotId ?? null,
-                        change.status ?? null, change.cohesion ?? null, change.risk ?? null, change.partyId, change.expectedPartyRevision]);
-                    if (updated.affectedRows !== 1) throw new Error('party conflict: party changed during commit');
-                    let partyRow, partyRowRead = false;
-                    for (const request of group) {
-                        const result = results.find(result => result.characterId === Number(request.characterId));
-                        result.row = coldSimulationRow(result.characterId);
-                        result.revision = Number(result.row.simulationRevision);
-                        if (payment.touched.has(result.characterId)) result.partyPayment = true;
-                        // A two-party group: each member gets its own party's row
-                        // (the roster was matched to change.memberIds above).
-                        if (!change.memberIds.includes(result.characterId)) continue;
-                        if (!partyRowRead) {
-                            partyRow = one('SELECT * FROM bot_background_parties WHERE partyId = ?', [change.partyId]);
-                            partyRowRead = true;
-                        }
-                        result.partyRow = copyNormalizedRow(partyRow);
-                    }
-                }
-                const raidCommit = group[0].atomicGroup.raidCommit;
-                if (raidCommit) {
-                    write(`INSERT INTO bot_raid_encounters(raidKey, revision, snapshotJson) VALUES (?, ?, ?)
-                        ON CONFLICT(raidKey) DO UPDATE SET revision=excluded.revision, snapshotJson=excluded.snapshotJson`,
-                    [raidCommit.key, raidCommit.revision, JSON.stringify(raidCommit.snapshot)]);
-                    if (raidCommit.worldDefeat) {
-                        const defeat = raidCommit.worldDefeat;
-                        write(`INSERT INTO raid_boss_state(npcId, respawnTime, hp, mp, updatedAt) VALUES (?, ?, 0, 0, ?)
-                            ON CONFLICT(npcId) DO UPDATE SET respawnTime=excluded.respawnTime, hp=0, mp=0, updatedAt=excluded.updatedAt`,
-                        [defeat.npcId, defeat.respawnTime, now()]);
-                    }
-                    if (raidCommit.dialogueMemory && raidCommit.worldRequired !== false) {
-                        const [change] = changes;
-                        const outcome = jsonObject(change.statsJson).raidEncounter;
-                        const defeated = outcome?.status === 'defeated';
-                        const owner = defeated ? raidCommit.snapshot.winnerPartyId : outcome?.failedPartyId;
-                        if (owner === change.partyId && outcome.raidInstanceId === raidCommit.snapshot.raidInstanceId
-                            && (!defeated || (raidCommit.snapshot.status === 'defeated'
-                                && raidCommit.snapshot.defeatedAt === outcome.defeatedAt))) {
-                            BotRaidMemory.writeOutcome(write, {
-                                bossId: Number(outcome.bossTemplateId), bossName: raidCommit.dialogueMemory.bossName,
-                                instanceId: outcome.raidInstanceId, partyId: change.partyId, status: outcome.status,
-                                at: defeated ? outcome.defeatedAt : outcome.failedAt,
-                                participants: raidCommit.dialogueMemory.participantIds,
-                                bots: raidCommit.dialogueMemory.participantIds,
-                                winningParticipantIds: raidCommit.dialogueMemory.winningParticipantIds
-                            });
-                        }
-                    }
-                    let raidRow, raidPartyRow, raidRowsRead = false;
-                    for (const request of group) {
-                        const result = results.find(result => result.characterId === Number(request.characterId));
-                        if (!raidRowsRead) raidRow = one('SELECT * FROM bot_raid_encounters WHERE raidKey = ?', [raidCommit.key]);
-                        result.raidRow = copyNormalizedRow(raidRow);
-                        result.raidRespawnAt = raidCommit.worldDefeat?.respawnTime || null;
-                        if (!raidRowsRead) {
-                            raidPartyRow = one('SELECT * FROM bot_background_parties WHERE partyId = ?', [changes[0].partyId]);
-                            raidRowsRead = true;
-                        }
-                        result.raidPartyRow = copyNormalizedRow(raidPartyRow);
-                    }
-                }
-            }
-            if (partyClock !== null) Diagnostics.duration('commit_party_raid', performance.now() - partyClock);
-            DiagnosticConfig.developerDiagnostics && Diagnostics.count('commit_batch', 'bots', 'all', batch.length);
-            return results;
-        }, 'bot-life:cold-owner-commit-release-batch');
-    },
-
-    endPvpEncounter(key, ids, outcome = 'pvp_expired', memory = null) {
-        if (typeof key !== 'string' || !Array.isArray(ids) || ids.length > 18) return Promise.resolve({ rows: [], parties: [] });
-        return inTransaction(() => {
-            const rows = [], parties = [], partyIds = new Set(), timestamp = now();
-            for (const id of ids) {
-                const row = coldSimulationRow(Number(id));
-                const stats = row && JSON.parse(row.statsJson || '{}');
-                if (row?.partyId) partyIds.add(row.partyId);
-                if (stats?.pvpEncounter?.key !== key && !(stats?.coldCompetition?.key === key
-                    && stats.coldCompetition.outcome === 'pvp_fighting' && !stats.pvpEncounter)) continue;
-                stats.pvpEncounter = null;
-                if (stats.coldCompetition?.key === key) {
-                    stats.coldCompetition = { ...stats.coldCompetition, wait: null, outcome, endedAt: timestamp };
-                }
-                write('UPDATE bot_life_state SET statsJson = ?, lastResolvedAt = ?, nextResolveAt = ?, simulationRevision = simulationRevision + 1, updatedAt = ? WHERE characterId = ?',
-                    [JSON.stringify(stats), timestamp, row.phase === 'cold' ? timestamp + 1000 : null, timestamp, id]);
-                rows.push(coldSimulationRow(id));
-            }
-            for (const partyId of partyIds) {
-                const party = one('SELECT * FROM bot_background_parties WHERE partyId = ?', [partyId]);
-                const stats = party && JSON.parse(party.statsJson || '{}');
-                if (stats?.coldCompetition?.key !== key) continue;
-                stats.coldCompetition = { ...stats.coldCompetition, wait: null, outcome, endedAt: timestamp };
-                write('UPDATE bot_background_parties SET statsJson = ?, updatedAt = ?, revision = revision + 1 WHERE partyId = ?',
-                    [JSON.stringify(stats), Math.max(timestamp, Number(party.updatedAt) + 1), partyId]);
-                parties.push(one('SELECT * FROM bot_background_parties WHERE partyId = ?', [partyId]));
-            }
-            if (rows.length && memory?.key === key && memory.sides.flat().every(id => ids.includes(id))) {
-                BotPvpMemory.writeOutcome(write, memory);
-            }
-            return { rows, parties };
-        }, 'bot-life:pvp-encounter-end');
-    },
-
-    transitionPvpEncounter(request = {}) {
-        const members = request.members || [], ids = members.map(m => Number(m.characterId));
-        if (!request.key || ids.length < 2 || ids.length > 18 || new Set(ids).size !== ids.length
-            || !['hot', 'cold'].includes(request.phase) || !['hot', 'cold'].includes(request.expectedPhase)) {
-            return Promise.resolve({ ok: false, reason: 'invalid_encounter_transition' });
-        }
-        return inTransaction(() => {
-            if (request.validate && !request.validate()) return { ok: false, reason: 'encounter_live_state_changed' };
-            const rows = ids.map(coldSimulationRow);
-            for (let i = 0; i < rows.length; i++) {
-                const row = rows[i], m = members[i];
-                const encounter = row && JSON.parse(row.statsJson || '{}').pvpEncounter;
-                const declared = encounter?.sides?.flatMap(s => s.memberIds) || [];
-                if (!row || row.phase !== request.expectedPhase || encounter?.key !== request.key
-                    || declared.length !== ids.length || declared.some(id => !ids.includes(id))
-                    || Number(row.simulationRevision) !== m.expectedRevision || Number(row.updatedAt) !== m.expectedUpdatedAt
-                    || Object.keys(m.patch || {}).some(key => !COLD_SIMULATION_PATCH_COLUMNS.has(key))
-                    || (m.patch.partyId || null) !== (row.partyId || null) || m.patch.phase !== request.phase) {
-                    return { ok: false, reason: 'encounter_member_changed' };
-                }
-            }
-            const partyIds = [...new Set(rows.map(r => r.partyId).filter(Boolean))];
-            const parties = partyIds.map(id => one('SELECT * FROM bot_background_parties WHERE partyId = ?', [id]));
-            for (const party of parties) {
-                const attached = party && all('SELECT characterId FROM bot_life_state WHERE partyId = ?', [party.partyId]).map(r => r.characterId);
-                const declared = party && JSON.parse(party.memberIdsJson);
-                if (!party || party.status !== (request.expectedPhase === 'hot' ? 'hot' : 'active')
-                    || declared.length !== attached.length || declared.some(id => !ids.includes(id) || !attached.includes(id))) {
-                    return { ok: false, reason: 'encounter_party_changed' };
-                }
-            }
-            const timestamp = Math.max(now(), ...rows.map(r => Number(r.updatedAt) + 1));
-            for (const m of members) {
-                const patch = { ...m.patch, updatedAt: timestamp };
-                const entries = Object.entries(patch);
-                const changed = write(`UPDATE bot_life_state SET ${coldPatchAssignments(entries).join(', ')},
-                    simulationRevision = simulationRevision + 1
-                    WHERE characterId = ? AND simulationRevision = ?`,
-                [...entries.map(([, v]) => v), m.characterId, m.expectedRevision]);
-                if (changed.affectedRows !== 1) throw Error('encounter lifecycle CAS failed');
-                // Staged actors must read the same physical resources as the life snapshot.
-                const combat = JSON.parse(patch.statsJson || '{}').coldCombat;
-                write('UPDATE characters SET hp = ?, mp = ?, cp = COALESCE(?, cp), locX = ?, locY = ?, locZ = ? WHERE id = ?',
-                    [patch.hp, patch.mp, combat?.cp ?? null, patch.locX, patch.locY, patch.locZ, m.characterId]);
-            }
-            for (const party of parties) {
-                const stats = JSON.parse(party.statsJson || '{}');
-                stats.hotLifecycle = request.phase === 'hot' ? { startedAt: timestamp, reason: request.reason } : null;
-                if (stats.coldCompetition) stats.coldCompetition.wait = null;
-                write('UPDATE bot_background_parties SET status = ?, nextResolveAt = ?, statsJson = ?, updatedAt = ?, revision = revision + 1 WHERE partyId = ?',
-                    [request.phase === 'hot' ? 'hot' : 'active', request.phase === 'hot' ? null : timestamp + 1000,
-                        JSON.stringify(stats), timestamp, party.partyId]);
-            }
-            return { ok: true, rows: ids.map(coldSimulationRow),
-                parties: partyIds.map(id => one('SELECT * FROM bot_background_parties WHERE partyId = ?', [id])) };
-        }, 'bot-life:pvp-encounter-lifecycle');
-    },
-
     // Compact, addressed context for a marked group. The main process owns
     // the native SQLite connection; workers receive only these nine scalars.
     clanRaidOwner,
@@ -7264,7 +6461,7 @@ const Database = {
         const members = request.members || [];
         const ids = members.map(m => Number(m.characterId));
         if (ids.length < 2 || ids.length > require('./GameServer/Clan/ClanRaidExpedition').capacity(jsonObject(request.statsJson).objective?.fullRoster) || new Set(ids).size !== ids.length
-            || !['hot', 'cold'].includes(request.phase) || !['hot', 'cold'].includes(request.expectedPhase)
+            || request.phase !== 'hot' || request.expectedPhase !== 'hot'
             || !Number.isSafeInteger(request.expectedPartyRevision) || request.expectedPartyRevision < 0) {
             return Promise.resolve({ ok: false, reason: 'invalid_party_transition' });
         }
@@ -7279,7 +6476,7 @@ const Database = {
             if (attached.length !== ids.length || attached.some(r => !ids.includes(Number(r.characterId)))) {
                 return { ok: false, reason: 'party_membership_changed' };
             }
-            const rows = members.map(m => coldSimulationRow(Number(m.characterId)));
+            const rows = members.map(m => lifeRowUnsafe(Number(m.characterId)));
             for (let i = 0; i < members.length; i++) {
                 const row = rows[i], m = members[i];
                 if (!row || row.phase !== request.expectedPhase || row.partyId !== request.partyId
@@ -7300,16 +6497,16 @@ const Database = {
             }
             for (const m of members) {
                 const entries = Object.entries({ ...m.patch, updatedAt: timestamp });
-                const changed = write(`UPDATE bot_life_state SET ${coldPatchAssignments(entries).join(', ')},
+                const changed = write(`UPDATE bot_life_state SET ${lifePatchAssignments(entries).join(', ')},
                     simulationRevision = simulationRevision + 1
                     WHERE characterId = ? AND simulationRevision = ?`,
                 [...entries.map(([, value]) => value), m.characterId, m.expectedRevision]);
                 if (changed.affectedRows !== 1) throw Error('party lifecycle CAS failed');
             }
-            write('UPDATE bot_background_parties SET status = ?, nextResolveAt = ?, statsJson = ?, updatedAt = ?, revision = revision + 1 WHERE partyId = ?',
-                [request.phase === 'hot' ? 'hot' : 'active', request.nextResolveAt, request.statsJson, timestamp, request.partyId]);
+            write('UPDATE bot_background_parties SET status = ?, statsJson = ?, updatedAt = ?, revision = revision + 1 WHERE partyId = ?',
+                ['hot', request.statsJson, timestamp, request.partyId]);
             if (request.raidMemory) BotRaidMemory.writeOutcome(write, request.raidMemory);
-            return { ok: true, rows: ids.map(coldSimulationRow),
+            return { ok: true, rows: ids.map(lifeRowUnsafe),
                 party: one('SELECT * FROM bot_background_parties WHERE partyId = ?', [request.partyId]) };
         }, 'bot-life:party-lifecycle');
     },
@@ -7327,63 +6524,27 @@ const Database = {
             const guarded = { expectedPartyId: partyId, expectedPartyRevision: party?.revision ?? null,
                 expectedPartyStatus: party?.status || null, ...request };
             return withCharacterFlushes(ids, () => inTransaction(() => require('./GameServer/Bot/Population/ClanLeaderPartyClaim').claim({
-                one, all, write, row: coldSimulationRow, now,
-                settleAgreement: (previous, proposed) => partyAgreementUnsafe(previous, proposed, { allowHot: true })
+                one, all, write, row: lifeRowUnsafe, now,
+                settleAgreement: (previous, proposed) => partyAgreementUnsafe(previous, proposed)
             }, guarded), 'bot-life:clan-leader-invite'));
         });
     },
 
     pauseConstPartyActivity(request = {}) {
         return inTransaction(() => require('./GameServer/Bot/Population/ConstPartyActivity').native({
-            one, all, write, row: coldSimulationRow, now
+            one, all, write, row: lifeRowUnsafe, now
         }).pause(request), 'bot-life:const-party-pause');
     },
 
     releaseConstPartyActivity(request = {}) {
         return inTransaction(() => require('./GameServer/Bot/Population/ConstPartyActivity').native({
-            one, all, write, row: coldSimulationRow, now
+            one, all, write, row: lifeRowUnsafe, now
         }).release(request), 'bot-life:const-party-resume');
-    },
-
-    // Boot only, before the worker: every row left hot by a restart, rebuilt
-    // by `fromRecord` (BotLifeState) from its character record in one
-    // transaction. Configured static merchants stay hot: BotManager spawns them.
-    recoverStaleHotLifeStates(fromRecord, timestamp) {
-        return inTransaction(() => {
-            const rows = all(`SELECT * FROM bot_life_state WHERE phase = 'hot'
-                AND (activity <> 'merchant' OR statsJson LIKE '%"marketStore"%')`);
-            let withoutRecord = 0;
-            for (const row of rows) {
-                const id = Number(row.characterId);
-                const character = one('SELECT level, exp, sp, hp, maxHp, mp, maxMp FROM characters WHERE id = ?', [id]);
-                if (!character) {
-                    // No record to rebuild from (the cascade should prevent it):
-                    // cool the row as it is rather than fail every bot's boot.
-                    write(`UPDATE bot_life_state SET phase = 'cold', nextResolveAt = COALESCE(nextResolveAt, ?),
-                        updatedAt = ? WHERE characterId = ?`, [timestamp + 30000, timestamp, id]);
-                    withoutRecord += 1;
-                    continue;
-                }
-                const next = fromRecord(row, { character, items: all('SELECT * FROM items WHERE characterId = ? ORDER BY id', [id]),
-                    coldCombat: combat => nativeColdCombatSkillsUnsafe(id, combat) }, timestamp);
-                write(`UPDATE bot_life_state SET level = ?, exp = ?, sp = ?, adena = ?,
-                    activity = ?, phase = 'cold', nextResolveAt = ?, hp = ?, maxHp = ?, mp = ?, maxMp = ?,
-                    targetLevelBand = ?, inventorySummary = ?, statsJson = ?, mindJson = ?,
-                    simulationRevision = simulationRevision + 1, updatedAt = ? WHERE characterId = ?`,
-                [next.level, next.exp, next.sp, next.adena, next.activity, next.nextResolveAt,
-                    next.hp, next.maxHp, next.mp, next.maxMp, next.targetLevelBand,
-                    next.inventorySummary, next.statsJson, next.mindJson, timestamp, id]);
-                // The row's background position stays (its activation policy is
-                // not saved); the record takes it, as markCold writes it back.
-                write('UPDATE characters SET locX = ?, locY = ?, locZ = ? WHERE id = ?', [next.locX, next.locY, next.locZ, id]);
-            }
-            return { recovered: rows.length - withoutRecord, withoutRecord };
-        }, 'bot-life:stale-hot-recovery');
     },
 
     recoverConstPartyActivities() {
         return inTransaction(() => require('./GameServer/Bot/Population/ConstPartyActivity').native({
-            one, all, write, row: coldSimulationRow, now
+            one, all, write, row: lifeRowUnsafe, now
         }).recover(), 'bot-life:const-party-recovery');
     },
 
@@ -7408,7 +6569,7 @@ const Database = {
             if (attached.length !== ids.length || attached.some((id) => !ids.includes(id))) {
                 return { ok: false, reason: 'party_membership_changed' };
             }
-            const rows = members.map((member) => coldSimulationRow(member.characterId));
+            const rows = members.map((member) => lifeRowUnsafe(member.characterId));
             for (let index = 0; index < members.length; index += 1) {
                 const member = members[index];
                 const row = rows[index];
@@ -7443,7 +6604,7 @@ const Database = {
                     at: timestamp
                 };
                 const changed = write(`UPDATE bot_life_state SET
-                    partyId = NULL, activity = 'hunting', activityStartedAt = ?, nextResolveAt = NULL,
+                    partyId = NULL, activity = 'hunting', activityStartedAt = ?,
                     lastResolvedAt = ?, statsJson = ?, updatedAt = ?,
                     simulationRevision = simulationRevision + 1
                     WHERE characterId = ? AND partyId = ? AND phase = 'hot' AND simulationRevision = ?`, [
@@ -7467,14 +6628,14 @@ const Database = {
                 at: timestamp
             };
             const changedParty = write(`UPDATE bot_background_parties
-                SET status = 'player_taken_over', nextResolveAt = NULL, statsJson = ?, updatedAt = ?, revision = revision + 1
+                SET status = 'player_taken_over', statsJson = ?, updatedAt = ?, revision = revision + 1
                 WHERE partyId = ? AND status = 'hot' AND revision = ?`, [
                 JSON.stringify(partyStats), timestamp, request.partyId, request.expectedPartyRevision
             ]);
             if (changedParty.affectedRows !== 1) throw Error('party takeover party CAS failed');
             return {
                 ok: true,
-                rows: ids.map(coldSimulationRow),
+                rows: ids.map(lifeRowUnsafe),
                 party: one('SELECT * FROM bot_background_parties WHERE partyId = ?', [request.partyId])
             };
         }, 'bot-life:party-takeover');
@@ -7489,7 +6650,7 @@ const Database = {
         return inTransaction(() => {
             // Reattachment can happen while the departure waits behind writes.
             if (!request.isDetached?.()) return null;
-            const row = coldSimulationRow(id);
+            const row = lifeRowUnsafe(id);
             const stats = parsedObject(row?.statsJson) || {};
             if (!row || row.partyId || Number(stats.playerPartyTakeover?.playerId) !== playerId
                 || stats.playerPartyTakeover?.partyId !== request.partyId) return null;
@@ -7498,7 +6659,7 @@ const Database = {
             write(`UPDATE bot_life_state SET statsJson = ?, updatedAt = ?,
                 simulationRevision = simulationRevision + 1 WHERE characterId = ?`,
             [JSON.stringify(stats), Math.max(now(), Number(row.updatedAt) + 1), id]);
-            return coldSimulationRow(id);
+            return lifeRowUnsafe(id);
         }, 'bot-life:player-party-release');
     },
 
@@ -7522,7 +6683,7 @@ const Database = {
             const rows = all(`SELECT * FROM bot_life_state WHERE characterId IN (${placeholders})`, declared);
             if (rows.length !== declared.length) return { ok: false, reason: 'party_membership_changed' };
             const phases = new Set(rows.map((row) => row.phase));
-            if (phases.size !== 1 || !['hot', 'cold'].includes(rows[0]?.phase)) {
+            if (phases.size !== 1 || rows[0]?.phase !== 'hot') {
                 return { ok: false, reason: 'member_changed' };
             }
             for (const row of rows) {
@@ -7534,10 +6695,9 @@ const Database = {
             }
 
             const phase = rows[0].phase;
-            const status = phase === 'hot' ? 'hot' : 'active';
+            const status = 'hot';
             const timestamp = Math.max(now(), Number(party.updatedAt) + 1,
                 ...rows.map((row) => Number(row.updatedAt) + 1));
-            const nextResolveAt = phase === 'hot' ? null : timestamp + 1000;
             for (const row of rows) {
                 const stats = parsedObject(row.statsJson) || {};
                 stats.leaderId = Number(party.leaderId);
@@ -7546,13 +6706,12 @@ const Database = {
                 stats.partyBreakReason = 'player_party_released';
                 delete stats.playerPartyTakeover;
                 const changed = write(`UPDATE bot_life_state SET
-                    partyId = ?, activity = 'grouped', activityStartedAt = ?, nextResolveAt = ?,
+                    partyId = ?, activity = 'grouped', activityStartedAt = ?,
                     lastResolvedAt = ?, statsJson = ?, updatedAt = ?,
                     simulationRevision = simulationRevision + 1
                     WHERE characterId = ? AND partyId IS NULL AND simulationRevision = ?`, [
                     partyId,
                     timestamp,
-                    nextResolveAt,
                     timestamp,
                     JSON.stringify(stats),
                     timestamp,
@@ -7572,10 +6731,9 @@ const Database = {
                 ? { startedAt: timestamp, reason: 'player_party_released' }
                 : null;
             const changedParty = write(`UPDATE bot_background_parties
-                SET status = ?, nextResolveAt = ?, statsJson = ?, updatedAt = ?, revision = revision + 1
+                SET status = ?, statsJson = ?, updatedAt = ?, revision = revision + 1
                 WHERE partyId = ? AND status = 'player_taken_over' AND revision = ?`, [
                 status,
-                nextResolveAt,
                 JSON.stringify(partyStats),
                 timestamp,
                 partyId,
@@ -7584,53 +6742,10 @@ const Database = {
             if (changedParty.affectedRows !== 1) throw Error('party restore party CAS failed');
             return {
                 ok: true,
-                rows: declared.map(coldSimulationRow),
+                rows: declared.map(lifeRowUnsafe),
                 party: one('SELECT * FROM bot_background_parties WHERE partyId = ?', [partyId])
             };
         }, 'bot-life:party-restore');
-    },
-
-    handoffColdSimulationToMain(request = {}) {
-        const characterId = Number(request.characterId);
-        const expectedRevision = request.expectedRevision === null || request.expectedRevision === undefined
-            ? null
-            : Number(request.expectedRevision);
-        const patch = { ...(request.patch || {}) };
-        const invalidColumn = Object.keys(patch).find((column) => !COLD_SIMULATION_PATCH_COLUMNS.has(column));
-        if (invalidColumn) return Promise.resolve({ ok: false, reason: 'invalid_patch', column: invalidColumn });
-        return inTransaction(() => {
-            const row = coldSimulationRow(characterId);
-            if (!row) return { ok: false, reason: 'missing_state' };
-            const revision = Number(row.simulationRevision || 0);
-            if (expectedRevision !== null && revision !== expectedRevision) return { ok: false, reason: 'stale_revision' };
-            // A main thread taking a far bot is a main write: it always moves the
-            // revision, so a worker step begun before it is refused stale_revision.
-            const patched = Object.keys(patch).length > 0;
-            if (patched) {
-                const proposed = { ...row, ...patch, phase: patch.phase || row.phase, activity: patch.activity || row.activity };
-                const partition = coldSimulationPartition(proposed, request);
-                if (!partition.ok) return { ok: false, reason: 'partition_rejected', detail: partition.reason };
-            }
-            const nextRevision = revision + 1;
-            // Without a patch only the revision moves: updatedAt stays the cached state's.
-            const entries = patched ? Object.entries({ ...patch, updatedAt: patch.updatedAt ?? request.timestamp ?? now() }) : [];
-            const assignments = entries.map(([column]) => `${escapeIdentifier(column)} = ?`);
-            assignments.push('simulationRevision = ?');
-            const result = write(`UPDATE bot_life_state
-                SET ${assignments.join(', ')}
-                WHERE characterId = ? AND simulationRevision = ?`, [
-                ...entries.map(([, value]) => value),
-                nextRevision, characterId, revision
-            ]);
-            if (result.affectedRows !== 1) return { ok: false, reason: 'cas_failed' };
-            return {
-                ok: true,
-                characterId,
-                revision: nextRevision,
-                reason: patched ? 'main_transition' : 'hot_handoff',
-                row: coldSimulationRow(characterId)
-            };
-        }, 'bot-life:hot-owner-handoff');
     },
 
     clearRaidBossState(npcId) {
@@ -7638,6 +6753,18 @@ const Database = {
     },
 
     isReady() { return !!connection; },
+
+    // A completed DB job can enqueue another one in its promise continuation
+    // (for example an item award following a kill). Let these producers finish
+    // before closing admission, including work yielding through setImmediate.
+    async drain() {
+        for (let pass = 0; pass < 16; pass++) {
+            const tail = queryTail;
+            await tail;
+            await new Promise(resolve => setImmediate(resolve));
+            if (tail === queryTail) return;
+        }
+    },
 
     close() {
         if (closePromise) return closePromise;
@@ -7839,7 +6966,7 @@ const Database = {
         const admission = captureWriteAdmission(options, 'invalid_inventory_before_write', characterId);
         return withCharacterFlush(characterId, () => inTransaction(
             () => {
-                checkCapturedWriteAdmission(admission, characterId);
+                checkCapturedWriteAdmission(admission);
                 const synced = syncInventorySummaryUnsafe(characterId, inventory);
                 // A far bot's lifecycle step (its resolve: the row's save, then
                 // this sync) takes what waits for it on the board, after the
@@ -7854,7 +6981,6 @@ const Database = {
                 // The drop rewrote the row a worker command is writing; the
                 // command's next write (its publish) checks the row against its
                 // proof, so the proof moves with the row, as the save ROW does.
-                if (dropped.checkpoint && admission.nativeProof) NativeWriteCheckpoint.advance(admission.nativeProof, dropped.checkpoint);
                 return dropped;
             },
             reason ? `inventory:sync-summary:${reason}` : 'inventory:sync-summary'
@@ -8130,61 +7256,11 @@ const Database = {
     fetchSkill(characterId, skillSelfId) {
         return selectOne('skills', ['*'], 'characterId = ? AND selfId = ?', [characterId, skillSelfId], 'skill:one');
     },
-    isColdTrainingSourceRetired(error) {
-        return error instanceof ColdTrainingSourceRetired;
-    },
-    createColdTrainingGuard(state, validate, nativeBeforeWrite) {
-        const Protocol = invoke('GameServer/Bot/Population/ColdSimulationProtocol');
-        const expected = Protocol.commandCheckpoint({ characterId: state.characterId, phase: state.phase, activity: state.activity,
-            simulationRevision: state.simulation?.revision,
-            activityStartedAt: state.timing?.activityStartedAt || 0, nextResolveAt: state.timing?.nextResolveAt || 0,
-            lastResolvedAt: state.timing?.lastResolvedAt || 0, lastHotAt: state.timing?.lastHotAt || 0, updatedAt: state.updatedAt });
-        if (!expected || expected.phase !== 'cold'
-            || typeof validate !== 'function' || (nativeBeforeWrite !== undefined && typeof nativeBeforeWrite !== 'function')) {
-            throw Error('invalid_cold_training_source');
-        }
-        // Training alone carries immutable ROW version floors. Its optional
-        // native callback still supplies the original target/checkpoint proof.
-        const beforeWrite = () => { validate(); nativeBeforeWrite?.(); };
-        // ARCH-NOTE: These three short-lived SQL scalars preserve ROW JSON <= semantics without protocol/cache fields.
-        const versions = Object.freeze(['clanInventoryRevision', 'clanLevelSpVersion', 'clanMembershipVersion'].map(key => {
-            const descriptor = Object.getOwnPropertyDescriptor(state.stats || {}, key);
-            if (descriptor?.enumerable && !Object.prototype.hasOwnProperty.call(descriptor, 'value')) {
-                throw new TypeError('invalid_cold_training_version');
-            }
-            const value = descriptor?.enumerable ? descriptor.value : undefined;
-            if (value !== null && value !== undefined && !['number', 'string', 'boolean'].includes(typeof value)) {
-                throw new TypeError('invalid_cold_training_version');
-            }
-            return JSON.stringify(value ?? null);
-        }));
-        coldTrainingGuards.set(beforeWrite, Object.freeze({ ...expected, versions, nativeBeforeWrite }));
-        return beforeWrite;
-    },
-    publishColdTraining(characterId, resolved, options = {}) {
-        const admission = captureWriteAdmission(options, 'invalid_skill_before_write', characterId);
-        return withCharacterFlush(characterId, () => inTransaction(() => {
-            checkCapturedWriteAdmission(admission, characterId);
-            if (!admission.coldTraining) throw Error('missing_cold_training_source');
-            const row = one('SELECT * FROM bot_life_state WHERE characterId = ?', [characterId]);
-            const character = one('SELECT classId,sp FROM characters WHERE id = ?', [characterId]);
-            const inventory = invoke('GameServer/Bot/Population/BotLifeState').inventorySummaryFromItems(all('SELECT * FROM items WHERE characterId = ? ORDER BY id',[characterId]));
-            const stats = jsonObject(row.statsJson);
-            stats.classId = character.classId; stats.classProgressionClassId = character.classId; stats.classProgressionLevel = row.level;
-            stats.classTransitions = [...(stats.classTransitions || []), ...(resolved.transitions || [])];
-            stats.coldCombat = invoke('GameServer/Bot/Population/ColdCombatProfile').legacySnapshot({stats,level:row.level},
-                all('SELECT * FROM skills WHERE characterId = ?', [characterId]), now());
-            checkCapturedWriteAdmission(admission, characterId);
-            write('UPDATE bot_life_state SET sp = ?, inventorySummary = ?, statsJson = ?, simulationRevision = simulationRevision + 1, updatedAt = ? WHERE characterId = ?',
-                [character.sp, InventorySummary.saved(inventory), JSON.stringify(SavedSkills.packStats(stats)), now(), characterId]);
-            return one('SELECT * FROM bot_life_state WHERE characterId = ?', [characterId]);
-        }, 'cold:automatic-skills'));
-    },
     learnBotSkill(characterId, skillSelfId, skillLevel, options = {}) {
         const id = Number(characterId);
         const admission = captureWriteAdmission(options, 'invalid_skill_before_write', id);
         return withCharacterFlush(id, () => inTransaction(() => {
-            checkCapturedWriteAdmission(admission, id);
+            checkCapturedWriteAdmission(admission);
             const character = one('SELECT username, classId, level FROM characters WHERE id = ?', [id]);
             if (!character || !String(character.username).startsWith('bot_')) return { learned: false, reason: 'not_bot' };
             const known = one('SELECT level FROM skills WHERE characterId = ? AND selfId = ?', [id, skillSelfId]);
@@ -8198,7 +7274,7 @@ const Database = {
             }
             // Every bot receives its eligible class ranks automatically.
             // SP and physical books are never part of this write.
-            checkCapturedWriteAdmission(admission, id);
+            checkCapturedWriteAdmission(admission);
             write(`INSERT INTO skills (selfId, name, passive, level, characterId) VALUES (?, ?, ?, ?, ?)
                 ON CONFLICT(characterId, selfId) DO UPDATE SET name = excluded.name, passive = excluded.passive, level = excluded.level`,
             [Number(skillSelfId), definition.template?.name || training.name || '', definition.template?.passive ? 1 : 0, training.level, id]);
@@ -8319,7 +7395,7 @@ const Database = {
                     write(`INSERT INTO warehouse_items (selfId, name, amount, characterId) VALUES (57, 'Adena', ?, ?)`,
                         [Math.min(excess, 0x7fffffff), characterId]);
                 }
-                const row = coldSimulationRow(characterId);
+                const row = lifeRowUnsafe(characterId);
                 if (row) writeColdInventorySnapshotUnsafe(characterId, row, [...changedIds]);
                 adena += payout;
             }
@@ -8483,8 +7559,8 @@ const Database = {
         return enqueue(() => {
             const row = one(`UPDATE bot_life_state SET statsJson=json_set(COALESCE(statsJson,'{}'),
                 '$.lastWarehouseWithdrawal',json(?)${market ? ", '$.marketSellSeen', NULL" : ''}),
-                nextResolveAt=CASE WHEN activity='hunting' THEN ? ELSE nextResolveAt END, ${MOVE_FAR_REVISION} WHERE characterId=?
-                RETURNING characterId,nextResolveAt,simulationRevision,updatedAt`, [raw, record.at, Number(characterId)]);
+                ${MOVE_FAR_REVISION} WHERE characterId=?
+                RETURNING characterId,simulationRevision,updatedAt`, [raw, Number(characterId)]);
             return row ? { ...row, withdrawal: record, market } : null;
         }, { operation: 'warehouse:withdrawal-record' });
     },
@@ -9172,7 +8248,7 @@ const Database = {
             const step = economyStepUnsafe(characterId, economyCommand, EconomyCommit.KINDS.craft);
             if (step?.replay) return step.replay;
             validate?.();
-            const mp = step?.row.phase === 'cold' ? Number(step.row.mp) : liveMp?.() ?? coldState?.vitals?.mp;
+            const mp = liveMp?.() ?? coldState?.vitals?.mp;
             let success = !!product;
             if (step) {
                 const recipe = C4Recipes.resolveByRecipeId(recipeId);
@@ -9414,65 +8490,6 @@ const Database = {
         }, 'crystalize'));
     },
 
-    applyColdSoulCrystalResults(characterId, steps, options = {}) {
-        const admission = captureWriteAdmission(options, 'invalid_soul_crystal_before_write', characterId);
-        return withCharacterFlush(characterId, () => inTransaction(() => {
-            const guard = () => {
-                checkCapturedWriteAdmission(admission, characterId);
-                const row = one('SELECT phase FROM bot_life_state WHERE characterId=?',[characterId]);
-                if (row?.phase !== 'cold') throw Error('soul_crystal_owner_changed');
-            };
-            guard(); applySoulCrystalStepsUnsafe(characterId, steps, guard);
-            return { changed: steps.length };
-        }, 'cold:soul-crystals'));
-    },
-
-    repairColdSoulCrystalBags() {
-        return inTransaction(() => {
-            const Native = invoke('GameServer/Items/SoulCrystalProgression');
-            const Life = invoke('GameServer/Bot/Population/BotLifeState');
-            const ids = [...Native.crystalIds, 4662, 4663, 4664];
-            const rows = all(`SELECT b.characterId, b.inventorySummary FROM bot_life_state b
-                JOIN character_quests q USING (characterId)
-                WHERE b.phase = 'cold' AND json_type(b.statsJson, '$.soulCrystalGoal') = 'array'
-                    AND q.questId = 350 AND q.state = 'started'`);
-            let repaired = 0, removed = 0;
-            for (const row of rows) {
-                const inventory = InventorySummary.read(row.inventorySummary);
-                const projected = ids.filter(id => inventory[id]?.amount > 0);
-                if (projected.length !== 1) continue;
-                const [fromId] = projected;
-                const from = Native.catalog.crystals[fromId], held = inventory[fromId];
-                const instanceId = held.instances?.[0]?.id;
-                if (!from || held.amount !== 1 || !instanceId) continue;
-                const canonical = one('SELECT * FROM items WHERE characterId = ? AND id = ?', [row.characterId, instanceId]);
-                if (!canonical || canonical.equipped || canonical.amount !== 1 || canonical.selfId === fromId) continue;
-                const advanced = Native.catalog.crystals[canonical.selfId];
-                if (canonical.selfId !== from.brokenId && (advanced?.color !== from.color || advanced.stage <= from.stage)) continue;
-                // The damaged projection names the original object under its
-                // old stage. It can also have recreated that old stage under a
-                // fresh id. Leave other combinations of physical items alone.
-                const others = all(`SELECT id, selfId, amount, equipped FROM items
-                    WHERE characterId = ? AND amount > 0 AND id <> ?
-                        AND selfId IN (${ids.map(() => '?').join(',')})`, [row.characterId, instanceId, ...ids]);
-                const duplicate = others[0];
-                if (others.length && (others.length !== 1 || duplicate.selfId !== fromId
-                    || duplicate.id <= instanceId || duplicate.amount !== 1 || duplicate.equipped)) continue;
-                if (duplicate) {
-                    write('DELETE FROM items WHERE id = ? AND characterId = ?', [duplicate.id, row.characterId]);
-                    removed++;
-                }
-                delete inventory[fromId];
-                Object.assign(inventory, Life.inventorySummaryFromItems([canonical]));
-                const summary = InventorySummary.saved(inventory);
-                write(`UPDATE bot_life_state SET inventorySummary = ?, ${bagRevisionSet('?')},
-                    simulationRevision = simulationRevision + 1 WHERE characterId = ?`, [summary, summary, row.characterId]);
-                repaired++;
-            }
-            return { repaired, removed };
-        }, 'bot-life:repair-soul-crystal-bags');
-    },
-
     applyBotImprovement(characterId, proposal, options = {}) {
         const admission = captureWriteAdmission(options, 'invalid_improvement_before_write', characterId);
         const state = options.coldState;
@@ -9480,7 +8497,7 @@ const Database = {
         let publishIncome;
         return withCharacterFlush(characterId, () => inTransaction(() => {
             const guard = () => {
-                checkCapturedWriteAdmission(admission, characterId);
+                checkCapturedWriteAdmission(admission);
                 options.validate?.();
                 if (!state) {
                     const row = one('SELECT phase FROM bot_life_state WHERE characterId = ?', [characterId]);
@@ -9891,8 +8908,8 @@ const Database = {
                         if (!row || Number(row.physicalHp) <= 0) throw new Error('customer unavailable');
                         continue;
                     }
-                    if (!row || (row === customer && step ? row.phase !== step.row.phase : row.phase !== 'cold')
-                        || row.partyId || Number(row.phase === 'hot' ? row.physicalHp : row.hp) <= 0
+                    if (!row || row.phase !== 'hot' || (row === customer && step && row.phase !== step.row.phase)
+                        || row.partyId || typeof validate !== 'function'
                         || ['dead', 'respawning', 'traveling'].includes(row.activity)
                         || Number(row.simulationRevision) !== Number(revision)) throw new Error('workshop ownership changed');
                 }
@@ -9902,8 +8919,7 @@ const Database = {
                 if (!entry || Number(entry.price) !== Number(workshop.entryPrice)
                     || !rules.canCraft({ classId: workshopCrafter.classId, level: workshopCrafter.characterLevel }, recipe)
                     || !one('SELECT recipeId FROM character_recipes WHERE characterId = ? AND recipeId = ?', [crafterId, recipe.recipeId])
-                    || Math.hypot(Number(customer.phase === 'cold' ? customer.locX : customer.physicalX) - Number(workshopCrafter.locX),
-                        Number(customer.phase === 'cold' ? customer.locY : customer.physicalY) - Number(workshopCrafter.locY)) > 1200) {
+                ) {
                     throw new Error('workshop unavailable');
                 }
                 const stateOf = row => ({ characterId: Number(row.characterId), clanId: Number(row.clanId),
@@ -9935,7 +8951,7 @@ const Database = {
                     if (!product || !template || !!product.stackable !== !!template.etc?.stackable
                         || Number(product.slot || 0) !== Number(template.etc?.slot || 0)) throw Error('craft_product_template_changed');
                 }
-                crafterMp = Number(workshopCrafter.mp);
+                if (!Number.isFinite(crafterMp)) throw Error('workshop actor unavailable');
             }
             let manualOrder = null;
             if (clanOrder) {
@@ -10789,7 +9805,7 @@ const Database = {
             const simulated = one("SELECT s.stateJson, c.leaderId FROM clan_simulation_clans s JOIN clans c ON c.id = s.clanId WHERE s.clanId = ? AND s.mode = 'autonomous'", [clan]);
             const member = one(`SELECT c.id, c.username, c.clanId, l.accountName, l.statsJson FROM characters c
                 LEFT JOIN bot_life_state l ON l.characterId = c.id WHERE c.id = ?`, [id]);
-            const life = coldSimulationRow(id);
+            const life = lifeRowUnsafe(id);
             const player = !life && member && !/^bot_/i.test(member.username);
             if (!simulated || simulated.leaderId === id || !member || Number(member.clanId) !== clan || (!player && !generatedBotRow(member))) {
                 return { ok: false, reason: 'discipline_membership_changed' };
@@ -10815,7 +9831,7 @@ const Database = {
                 sourceId: id, targetId: clan, kind: 'clan', type: 'aided_opponent', at }], at);
             if (!memory.ok) throw Error('expulsion memory rejected');
             return { ok: true, clanId: clan, characterId: id, banUntil, snapshot, gearReturns,
-                row: coldSimulationRow(id), memorySnapshots: memory.snapshots };
+                row: lifeRowUnsafe(id), memorySnapshots: memory.snapshots };
         }, 'clan-social:expel')).then(result => publishClanMembership({ ...result, previousClanId: clan }));
     },
     migrateAutonomousClanNames({ dryRun = false } = {}) {
@@ -11291,7 +10307,7 @@ const Database = {
                 JSON.stringify(stats), now(), Number(leader.characterId)
             ]);
             return { ok: true, characterId: Number(leader.characterId), itemId: selfId, status: String(status),
-                row: coldSimulationRow(leader.characterId) };
+                row: lifeRowUnsafe(leader.characterId) };
         }, 'clan-market:signal');
     },
     fetchClanMarketDemands({ clanId = null, itemId = null, status = 'open', limit = 100 } = {}) {
@@ -11304,288 +10320,6 @@ const Database = {
         return run(`SELECT * FROM clan_market_demands${clauses.length ? ` WHERE ${clauses.join(' AND ')}` : ''}
             ORDER BY updatedAt ASC, id ASC LIMIT ${safeLimit}`, params, 'clan-market:demands');
     },
-    fetchActiveAutonomousClanOperation(clanId) {
-        return selectOne('clan_operations', ['*'], "clanId = ? AND status = 'active'", [Number(clanId)], 'clan-party:active-operation')
-            .then((rows) => rows[0] || null);
-    },
-    fetchAutonomousClanOperation(operationId) {
-        return selectOne('clan_operations', ['*'], 'id = ?', [Number(operationId)], 'clan-party:operation')
-            .then((rows) => rows[0] || null);
-    },
-    startAutonomousClanOperation({
-        clanId,
-        operationKey,
-        operationType = 'farm',
-        targetNpcId = 0,
-        leaderId = 0,
-        memberIds = [],
-        guestMemberIds = [],
-        expectedGoalUpdatedAt = null
-    } = {}) {
-        const clan = Number(clanId);
-        const key = String(operationKey || '').trim();
-        const members = [...new Set((memberIds || []).map(Number).filter((id) => Number.isSafeInteger(id) && id > 0))]
-            .sort((left, right) => left - right);
-        const clanMembers = new Set(members);
-        const guests = [...new Set((guestMemberIds || []).map(Number).filter((id) => (
-            Number.isSafeInteger(id) && id > 0 && !clanMembers.has(id)
-        )))].sort((left, right) => left - right);
-        const allMembers = [...members, ...guests].sort((left, right) => left - right);
-        const guestSet = new Set(guests);
-        if (!clan || !key || allMembers.length < 2) return Promise.resolve({ ok: false, code: 'party_not_ready' });
-
-        return inTransaction(() => {
-            const existingByKey = one('SELECT * FROM clan_operations WHERE operationKey = ?', [key]);
-            if (existingByKey) {
-                return {
-                    ok: true,
-                    idempotent: true,
-                    code: existingByKey.status === 'active' ? 'party_operation_active' : 'party_operation_replay',
-                    operationId: Number(existingByKey.id),
-                    status: String(existingByKey.status),
-                    operation: existingByKey
-                };
-            }
-            const simulation = one('SELECT clanId, stateJson FROM clan_simulation_clans WHERE clanId = ?', [clan]);
-            const clanRow = one('SELECT id, level, leaderId FROM clans WHERE id = ?', [clan]);
-            if (!simulation || !clanRow) return { ok: false, code: 'target_not_autonomous' };
-
-            const previousState = jsonObject(simulation.stateJson);
-            const goal = jsonObject(previousState.goal);
-            const currentGoalUpdatedAt = Number(previousState.updatedAt || 0);
-            if (expectedGoalUpdatedAt !== null
-                && currentGoalUpdatedAt !== Number(expectedGoalUpdatedAt)) {
-                return { ok: false, code: 'ownership_conflict', updatedAt: currentGoalUpdatedAt };
-            }
-            if (!goal || String(goal.plan?.kind || '') !== String(operationType)
-                || String(goal.partyId || '') !== '') {
-                return { ok: false, code: 'party_goal_changed' };
-            }
-            const selectedIds = new Set((goal.assignedMemberIds || []).map(Number));
-            if (members.some((id) => !selectedIds.has(id))) return { ok: false, code: 'party_goal_changed' };
-
-            const placeholders = allMembers.map(() => '?').join(', ');
-            const rows = all(`SELECT c.id, c.clanId, c.username, life.accountName, life.statsJson,
-                    life.phase, life.simulationRevision, life.partyId
-                FROM characters c
-                LEFT JOIN bot_life_state life ON life.characterId = c.id
-                WHERE c.id IN (${placeholders})`, allMembers);
-            if (rows.length !== allMembers.length || rows.some((row) => (
-                (!guestSet.has(Number(row.id)) && Number(row.clanId) !== clan)
-                || !generatedBotRow(row)
-                || String(row.phase || '') !== 'cold'
-                || String(row.partyId || '') !== ''
-            ))) return { ok: false, code: 'party_not_ready' };
-
-            const activeMember = one(`SELECT characterId FROM clan_operation_members
-                WHERE characterId IN (${placeholders}) AND status = 'active' LIMIT 1`, allMembers);
-            if (activeMember) {
-                return { ok: false, code: 'party_member_reservation_conflict', characterId: Number(activeMember.characterId) };
-            }
-            const activeClan = one("SELECT id FROM clan_operations WHERE clanId = ? AND status = 'active' LIMIT 1", [clan]);
-            if (activeClan) return { ok: false, code: 'party_operation_active', operationId: Number(activeClan.id) };
-
-            const timestamp = now();
-            const resolvedLeader = Number(leaderId) || Number(goal.plan?.beneficiaryId) || Number(clanRow.leaderId);
-            const nextGoal = {
-                ...goal,
-                partyId: key,
-                status: 'executing',
-                updatedAt: timestamp
-            };
-            const state = simulationState(simulation.stateJson, clan, clanRow.leaderId, previousState.memberIds || [], timestamp);
-            state.goal = nextGoal;
-            state.updatedAt = timestamp;
-            const updated = write(`UPDATE clan_simulation_clans SET updatedAt = ?, stateJson = ?
-                WHERE clanId = ? AND updatedAt = ?`, [timestamp, JSON.stringify(state), clan, currentGoalUpdatedAt]);
-            if (Number(updated.affectedRows || 0) !== 1) return { ok: false, code: 'ownership_conflict' };
-
-            const inserted = write(`INSERT INTO clan_operations
-                (clanId, operationKey, operationType, targetNpcId, leaderId, memberIdsJson, status, createdAt, updatedAt)
-                VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)`, [
-                clan,
-                key,
-                String(operationType),
-                Math.max(0, Number(targetNpcId) || 0),
-                resolvedLeader,
-                JSON.stringify(allMembers),
-                timestamp,
-                timestamp
-            ]);
-            allMembers.forEach((characterId) => write(`INSERT INTO clan_operation_members
-                (operationId, clanId, characterId, status, reservedAt)
-                VALUES (?, ?, ?, 'active', ?)`, [Number(inserted.insertId), clan, characterId, timestamp]));
-            recordClanGoalEventUnsafe({
-                clanId: clan,
-                eventType: 'party_operation_started',
-                goalType: String(goal.type || ''),
-                plan: String(operationType),
-                reasonCode: 'party_operation_started',
-                payloadJson: JSON.stringify({
-                    operationKey: key,
-                    operationId: Number(inserted.insertId),
-                    memberIds: allMembers,
-                    guestMemberIds: guests
-                }),
-                occurredAt: timestamp
-            });
-            return {
-                ok: true,
-                code: 'party_operation_started',
-                operationId: Number(inserted.insertId),
-                operationKey: key,
-                memberIds: allMembers,
-                guestMemberIds: guests,
-                updatedAt: timestamp
-            };
-        }, 'clan-party:start');
-    },
-    completeAutonomousClanOperation({ operationId, success = false, drops = [], reasonCode = '' } = {}) {
-        const id = Number(operationId);
-        if (!id) return Promise.resolve({ ok: false, code: 'operation_missing' });
-        return inTransaction(() => {
-            const operation = one('SELECT * FROM clan_operations WHERE id = ?', [id]);
-            if (!operation) return { ok: false, code: 'operation_missing' };
-            if (String(operation.status) !== 'active') {
-                return {
-                    ok: true,
-                    idempotent: true,
-                    code: 'operation_already_resolved',
-                    operationId: id,
-                    status: String(operation.status),
-                    reward: jsonArray(operation.rewardJson)
-                };
-            }
-            const clan = Number(operation.clanId);
-            const simulation = one('SELECT clanId, stateJson FROM clan_simulation_clans WHERE clanId = ?', [clan]);
-            const clanRow = one('SELECT id, leaderId FROM clans WHERE id = ?', [clan]);
-            if (!simulation || !clanRow) return { ok: false, code: 'target_not_autonomous' };
-            const timestamp = now();
-            const normalizedDrops = (Array.isArray(drops) ? drops : []).reduce((result, drop) => {
-                const selfId = Number(drop?.selfId || 0);
-                const amount = Math.floor(Number(drop?.amount) || 0);
-                if (!selfId || amount <= 0) return result;
-                const enchant = Math.max(0, Number(drop?.enchant) || 0);
-                const key = `${selfId}:${enchant}`;
-                const existing = result.get(key) || {
-                    selfId,
-                    amount: 0,
-                    enchant,
-                    name: String(drop?.name || `Item ${selfId}`),
-                    kind: String(drop?.kind || ''),
-                    stackable: drop?.stackable !== false,
-                    petData: drop?.petData || null
-                };
-                existing.amount += amount;
-                result.set(key, existing);
-                return result;
-            }, new Map());
-            const reward = [...normalizedDrops.values()];
-            let warehouseRevision = Math.max(0, Number(jsonObject(simulation.stateJson).warehouseRevision) || 0);
-            if (success) {
-                reward.forEach((drop) => {
-                    const wearable = /^(Armor|Weapon)\./.test(String(drop.kind || ''));
-                    const stackable = drop.stackable !== false && !wearable;
-                    const warehouse = stackable ? one(`SELECT id, amount FROM clan_warehouse_items
-                        WHERE clanId = ? AND selfId = ? AND enchant = ? LIMIT 1`, [clan, drop.selfId, drop.enchant]) : null;
-                    if (warehouse) {
-                        write(`UPDATE clan_warehouse_items SET amount = amount + ?, updatedAt = ?
-                            WHERE id = ? AND clanId = ?`, [drop.amount, timestamp, warehouse.id, clan]);
-                    } else {
-                        const rows = stackable ? 1 : drop.amount;
-                        const rowAmount = stackable ? drop.amount : 1;
-                        for (let index = 0; index < rows; index += 1) {
-                            write(`INSERT INTO clan_warehouse_items
-                                (clanId, selfId, name, kind, amount, enchant, petData, createdAt, updatedAt)
-                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
-                                clan, drop.selfId, drop.name, drop.kind, rowAmount, drop.enchant,
-                                drop.petData ? JSON.stringify(drop.petData) : null, timestamp, timestamp
-                            ]);
-                        }
-                    }
-                    write(`INSERT INTO clan_warehouse_ledger
-                        (clanId, characterId, selfId, amount, operation, resolveKey, warehouseRevision, createdAt)
-                        VALUES (?, ?, ?, ?, 'party_reward', ?, ?, ?)`, [
-                        clan,
-                        Number(operation.leaderId),
-                        drop.selfId,
-                        drop.amount,
-                        String(operation.operationKey),
-                        warehouseRevision + 1,
-                        timestamp
-                    ]);
-                    warehouseRevision += 1;
-                });
-            }
-
-            const previousState = jsonObject(simulation.stateJson);
-            const state = simulationState(simulation.stateJson, clan, clanRow.leaderId, previousState.memberIds || [], timestamp);
-            const goal = jsonObject(previousState.goal);
-            if (Object.keys(goal).length) {
-                const progress = reward
-                    .filter((drop) => Number(drop.selfId) === Number(goal.target?.itemId))
-                    .reduce((sum, drop) => sum + drop.amount, Number(goal.progress) || 0);
-                state.goal = {
-                    ...goal,
-                    partyId: null,
-                    progress: Math.min(Number(goal.required) || progress, progress),
-                    status: progress >= Number(goal.required || 0) ? 'completed' : 'executing',
-                    reasonCodes: [...new Set([...(goal.reasonCodes || []), success ? 'party_reward_applied' : String(reasonCode || 'party_operation_failed')])].slice(-8),
-                    updatedAt: timestamp
-                };
-            } else {
-                state.goal = null;
-            }
-            if (success && reward.length) state.warehouseRevision = warehouseRevision;
-            state.updatedAt = timestamp;
-            write(`UPDATE clan_simulation_clans SET updatedAt = ?, stateJson = ? WHERE clanId = ?`, [
-                timestamp, JSON.stringify(state), clan
-            ]);
-            write(`UPDATE clan_operation_members SET status = 'released', releasedAt = ?
-                WHERE operationId = ? AND status = 'active'`, [timestamp, id]);
-            const status = success ? 'succeeded' : 'failed';
-            write(`UPDATE clan_operations SET status = ?, wins = ?, deaths = ?, reasonCode = ?, rewardJson = ?,
-                    updatedAt = ?, resolvedAt = ? WHERE id = ? AND status = 'active'`, [
-                status,
-                success ? 1 : 0,
-                success ? 0 : 1,
-                String(reasonCode || (success ? 'party_operation_succeeded' : 'party_operation_failed')),
-                JSON.stringify(reward),
-                timestamp,
-                timestamp,
-                id
-            ]);
-            recordClanGoalEventUnsafe({
-                clanId: clan,
-                eventType: success ? 'party_operation_succeeded' : 'party_operation_failed',
-                goalType: String(goal.type || 'item'),
-                plan: 'farm',
-                reasonCode: String(reasonCode || (success ? 'party_operation_succeeded' : 'party_operation_failed')),
-                payloadJson: JSON.stringify({ operationId: id, operationKey: operation.operationKey, reward }),
-                occurredAt: timestamp
-            });
-            return {
-                ok: true,
-                code: success ? 'party_operation_succeeded' : 'party_operation_failed',
-                operationId: id,
-                status,
-                reward,
-                warehouseRevision,
-                goal: state.goal
-            };
-        }, 'clan-party:complete');
-    },
-    materializeClanSupplies(characterId, expectedRevision, itemIds = []) {
-        return inTransaction(() => {
-            const row = one('SELECT * FROM bot_life_state WHERE characterId = ?', [characterId]);
-            if (!row || row.phase !== 'cold' || Number(row.simulationRevision) !== Number(expectedRevision)) return false;
-            const inventory = InventorySummary.read(row.inventorySummary);
-            const supplies = Object.fromEntries(itemIds.slice(0, 128).filter(id => inventory[id]).map(id => [id, inventory[id]]));
-            syncInventorySummaryUnsafe(characterId, supplies);
-            return true;
-        }, 'clan-supplies:materialize');
-    },
-
     transferInventoryToClanWarehouse({
         clanId,
         characterId,
@@ -11598,7 +10332,7 @@ const Database = {
         goalKey = null,
         rewardUnitPrice = 0,
         supplyGoalKeys = null,
-        expectedPhase = 'cold',
+        expectedPhase = 'hot',
         validateLive = null
     } = {}) {
         const clan = Number(clanId);
@@ -11621,11 +10355,11 @@ const Database = {
                 return { ok: false, code: 'warehouse_transfer_failed' };
             }
             if (Number(clanRow.level) < 1) return { ok: false, code: 'warehouse_level_unavailable' };
-            if (!life || !['cold', 'hot'].includes(expectedPhase) || String(life.phase || '') !== expectedPhase
+            if (!life || expectedPhase !== 'hot' || life.phase !== expectedPhase
                 || (!allowParty && String(life.partyId || '') !== '')) {
                 return { ok: false, code: 'stale_snapshot' };
             }
-            if (expectedPhase === 'hot' && (typeof validateLive !== 'function' || !validateLive()))
+            if (typeof validateLive !== 'function' || !validateLive())
                 return { ok: false, code: 'live_state_changed' };
             if (expectedSimulationRevision !== null
                 && Number(life.simulationRevision || 0) !== Number(expectedSimulationRevision)) {
@@ -11749,11 +10483,8 @@ const Database = {
                 warehouseId,
                 at: timestamp
             };
-            const lifeUpdate = expectedPhase === 'cold' ? updateColdInventorySnapshotUnsafe(character, selfId, event,
-                expectedSimulationRevision === null ? Number(life.simulationRevision || 0) : Number(expectedSimulationRevision), allowParty)
-                : { ok: true, simulationRevision: Number(life.simulationRevision || 0) + 1,
-                    row: writeColdInventorySnapshotUnsafe(character, life, [selfId], null, { lastClanWarehouseTransfer: event }) };
-            if (!lifeUpdate.ok) throw new Error(`clan warehouse deposit rejected: ${lifeUpdate.code}`);
+            const lifeUpdate = writeColdInventorySnapshotUnsafe(character, life, [selfId], null,
+                { lastClanWarehouseTransfer: event });
             if (reward > 0) {
                 let remaining = reward;
                 for (const cash of all('SELECT id, amount, reservedAmount FROM clan_warehouse_items WHERE clanId = ? AND selfId = 57 ORDER BY id', [clan])) {
@@ -11765,7 +10496,7 @@ const Database = {
                 if (remaining) throw new Error('clan reward funding changed');
                 const next = one('SELECT inventorySummary FROM bot_life_state WHERE characterId = ?', [character]);
                 const inventory = InventorySummary.read(next.inventorySummary);
-                const wallet = Number(expectedPhase === 'hot' ? inventory[57]?.amount || 0 : life.adena) + reward;
+                const wallet = Number(inventory[57]?.amount || 0) + reward;
                 inventory[57] = { ...(inventory[57] || {}), selfId: 57, name: 'Adena', amount: wallet };
                 write('UPDATE bot_life_state SET adena = ?, inventorySummary = ? WHERE characterId = ?', [wallet, InventorySummary.saved(inventory), character]);
                 write('DELETE FROM items WHERE characterId = ? AND selfId = 57', [character]);
@@ -11799,6 +10530,7 @@ const Database = {
                 warehouseAmount,
                 warehouseRevision: nextWarehouseRevision,
                 simulationRevision: lifeUpdate.simulationRevision,
+                items: all('SELECT * FROM items WHERE characterId = ? AND selfId IN (?, ?)', [character, selfId, reward ? 57 : selfId]),
                 state: normalizeRow(one('SELECT * FROM bot_life_state WHERE characterId = ?', [character])),
                 ledgerId: Number(ledger.insertId)
             };
@@ -11807,13 +10539,12 @@ const Database = {
             return result;
         });
     },
-    exchangeClanWarehouseEquipment({ clanId, characterId, warehouseId, expectedPhase, validateLive, validateCold,
+    exchangeClanWarehouseEquipment({ clanId, characterId, warehouseId, expectedPhase, validateLive,
         offerId, reason = '', orderKey, setId, warehouseIds, productId } = {}) {
         const clan = Number(clanId), id = Number(characterId);
         return withCharacterFlush(id, () => inTransaction(() => {
-            const Policy = invoke('GameServer/Clan/ClanWarehouseEquipmentPolicy');
             const member = one('SELECT id,clanId,classId,level FROM characters WHERE id=? AND clanId=?', [id, clan]);
-            const life = coldSimulationRow(id);
+            const life = lifeRowUnsafe(id);
             const stock = one('SELECT * FROM clan_warehouse_items WHERE id=? AND clanId=?', [Number(warehouseId), clan]);
             if (!member || !stock) return { ok: false, code: 'stock_or_member_changed' };
             member.isPlayer = !life;
@@ -11821,9 +10552,7 @@ const Database = {
             const offer = !life && expectedPhase === 'player' && offerId && one(`SELECT * FROM clan_gear_offers
                 WHERE id=? AND warehouseId=? AND characterId=? AND clanId=? AND expiresAt>?`, [offerId, stock.id, id, clan, at]);
             if (!life && (!offer || stock.reservedAmount < 1)) return { ok: false, code: 'offer_expired' };
-            if (life && (life.phase !== expectedPhase || !['cold', 'hot'].includes(life.phase)
-                || life.phase === 'cold' && (!['hunting', 'resting', 'grouped'].includes(life.activity)
-                    || validateCold && !validateCold()))) return { ok: false, code: 'member_busy' };
+            if (life && (life.phase !== 'hot' || life.phase !== expectedPhase)) return { ok: false, code: 'member_busy' };
             const order = one(`SELECT id FROM clan_orders WHERE clanId=? AND itemId=?
                 AND status IN ('active','paused','blocked') LIMIT 1`, [clan, stock.selfId]);
             if (order && !orderKey?.startsWith('player-order:' + order.id + ':delivery:')) {
@@ -11833,15 +10562,12 @@ const Database = {
                 return { ok: false, code: 'order_changed' };
             }
             const rows = all('SELECT * FROM items WHERE characterId=? AND amount>0', [id]);
-            if (life?.phase === 'cold' && !Policy.inventoryMatches(rows, InventorySummary.read(life.inventorySummary))) {
-                return { ok: false, code: 'inventory_not_materialized' };
-            }
             const offers = offer ? ClanGear.group(offer) : [];
             const set = offer ? offer.setId : setId;
             const plan = set ? ClanGear.bundle(member, rows, stock, set, offers, warehouseIds)
                 : ClanGear.single(member, rows, stock, offer, productId);
             if (!plan || offer && offer.slot !== plan.slot) return { ok: false, code: 'not_an_upgrade' };
-            if (life?.phase !== 'cold' && (typeof validateLive !== 'function' || !validateLive(member, rows, plan, stock))) {
+            if (typeof validateLive !== 'function' || !validateLive(member, rows, plan, stock)) {
                 return { ok: false, code: 'live_state_changed' };
             }
             for (const part of offers) ClanGear.release(part);
@@ -11872,6 +10598,7 @@ const Database = {
         expectedSimulationRevision = null,
         allowParty = false,
         clanOrder = null,
+        validateLive = null,
         consumable = null
     } = {}) {
         const clan = Number(clanId);
@@ -11897,8 +10624,8 @@ const Database = {
             if ((!simulation && !consumable) || !member || Number(member.clanId) !== clan || !life) {
                 return { ok: false, code: 'warehouse_transfer_failed' };
             }
-            const phase = consumable?.phase || 'cold';
-            if (!['cold', 'hot'].includes(phase) || life.phase !== phase
+            if (life.phase !== 'hot' || (consumable ? consumable.phase !== 'hot'
+                : typeof validateLive !== 'function' || !validateLive())
                 || (!allowParty && String(life.partyId || '') !== '')) {
                 return { ok: false, code: 'stale_snapshot' };
             }
@@ -11981,16 +10708,7 @@ const Database = {
                     else errands.splice(index, 1);
                     errandPatch = { marketErrands: errands, marketErrand: errands[0] || null };
                 }
-                if (requested > 0 && phase === 'cold') {
-                    // An older cold row can still hold a stack awaiting materialization.
-                    const held = InventorySummary.read(life.inventorySummary)[itemId];
-                    const physical = one(`SELECT COALESCE(SUM(amount), 0) AS amount FROM items
-                        WHERE characterId = ? AND selfId = ?`, [beneficiary, itemId]).amount;
-                    if (Number(physical) > Number(held?.amount || 0)) return { ok: false, code: 'stale_snapshot' };
-                    if (held && Number(physical) < Number(held.amount)) {
-                        syncInventorySummaryUnsafe(beneficiary, { [itemId]: held }, new Set([itemId]));
-                    }
-                }
+
             }
             if (!requested || available < requested) {
                 return { ok: false, code: 'warehouse_no_stock', available };
@@ -12048,16 +10766,13 @@ const Database = {
                 at: timestamp,
                 operation: 'withdraw'
             };
-            const snapshot = consumable ? writeColdInventorySnapshotUnsafe(beneficiary, life, [itemId], null, {
+            const snapshot = writeColdInventorySnapshotUnsafe(beneficiary, life, [itemId], null, {
                 ...errandPatch,
                 lastClanWarehouseTransfer: event,
                 clanInventoryRevision: Number(life.simulationRevision) + 1,
-                ...(consumable.shotRefillTarget > 0
+                ...(consumable?.shotRefillTarget > 0
                     ? { clanShotRefill: [clan, itemId, consumable.shotRefillTarget] } : {})
-            }) : null;
-            const lifeUpdate = snapshot ? { ok: true, simulationRevision: snapshot.simulationRevision }
-                : updateColdInventorySnapshotUnsafe(beneficiary, itemId, event, Number(life.simulationRevision), allowParty);
-            if (!lifeUpdate.ok) throw new Error(`clan warehouse handoff rejected: ${lifeUpdate.code}`);
+            });
 
             const nextWarehouseRevision = currentWarehouseRevision + 1;
             if (simulation) {
@@ -12093,10 +10808,10 @@ const Database = {
                 selfId: itemId,
                 amount: requested,
                 warehouseRevision: nextWarehouseRevision,
-                simulationRevision: lifeUpdate.simulationRevision,
+                simulationRevision: snapshot.simulationRevision,
                 reservationId: Number(reservation?.id || reservationResult?.insertId || 0),
-                state: snapshot || normalizeRow(one('SELECT * FROM bot_life_state WHERE characterId = ?', [beneficiary])),
-                ...(phase === 'hot' ? { items: all('SELECT * FROM items WHERE characterId = ? AND selfId = ?', [beneficiary, itemId]) } : {}),
+                state: snapshot,
+                items: all('SELECT * FROM items WHERE characterId = ? AND selfId = ?', [beneficiary, itemId]),
                 ledgerId: Number(ledger.insertId)
             };
         }, 'clan-warehouse:withdraw')).then(result => {
@@ -12585,7 +11300,7 @@ const Database = {
         const id = Number(record.characterId);
         const admission = captureWriteAdmission(options, 'invalid_character_experience_before_write', id);
         return withCharacterFlush(id, () => inTransaction(() => {
-            checkCapturedWriteAdmission(admission, id);
+            checkCapturedWriteAdmission(admission);
             const existing = one('SELECT * FROM character_death_experience WHERE characterId = ?', [id]);
             const character = one('SELECT level, exp, sp FROM characters WHERE id = ?', [id]);
             if (!character) throw new Error(`death experience character missing: ${id}`);
@@ -12622,7 +11337,7 @@ const Database = {
         const percent = Math.max(0, Math.min(100, Number(restorePercent) || 0));
         const admission = captureWriteAdmission(options, 'invalid_character_experience_before_write', characterId);
         return withCharacterFlush(characterId, () => inTransaction(() => {
-            checkCapturedWriteAdmission(admission, characterId);
+            checkCapturedWriteAdmission(admission);
             const death = one('SELECT * FROM character_death_experience WHERE characterId = ?', [characterId]);
             if (!death || Number(death.pendingRestoration) !== 1) return null;
             const character = one('SELECT level, exp, sp FROM characters WHERE id = ?', [characterId]);
@@ -12663,6 +11378,7 @@ const Database = {
 const ClanLevelSp = require('./GameServer/Clan/ClanLevelSpRepository')({ one, write, run, withCharacterFlushes });
 Object.assign(Database, require('./GameServer/Clan/ClanWarRepository').create({ one, all, write, enqueue, inTransaction, withCharacterFlushes, flushJournals, now }));
 Object.assign(Database, require('./GameServer/Clan/BotAllianceRepository').create({ one, all, write, enqueue, inTransaction, generatedBotRow, now }));
+Object.assign(Database, require('./GameServer/Clan/ClanResourceRepository').create({ one, all, write, enqueue, inTransaction, generatedBotRow, now }));
 Object.assign(Database, require('./GameServer/Clan/ClanMemberPerformanceRepository').create({ one, all, write, enqueue, inTransaction, now }));
 Object.assign(Database, require('./GameServer/Siege/Repository').create({
     one, all, write, enqueue, performTransaction, withCharacterFlush, generatedBotRow, saveClanSocialSnapshot
@@ -12675,7 +11391,7 @@ Object.assign(Database, require('./GameServer/Clan/ClanAllianceRepository')({ on
 Object.assign(Database, require('./GameServer/Clan/ClanAmbitionRepository')({ one, all, write, inTransaction, withCharacterFlushes, ClanLevelSp }));
 
 Object.assign(Database, require('./GameServer/ClanHall/Repository')({
-    one, all, write, inTransaction, inPreparedTransaction, inPreparedTransactionBatch, withCharacterFlush, updateColdInventorySnapshotUnsafe,
+    one, all, write, inTransaction, inPreparedTransaction, inPreparedTransactionBatch, withCharacterFlush, writeInventorySnapshot: writeColdInventorySnapshotUnsafe,
     rememberClanContributionUnsafe
 }));
 
@@ -12739,9 +11455,6 @@ const TradeMeetings = require('./GameServer/AfkTrade/TradeMeeting').create({
         for (const actor of [meeting.actorA, meeting.actorB]) {
             write("UPDATE bot_life_state SET activity='shopping',statsJson=json_remove(statsJson,'$.travel') WHERE characterId=? AND json_extract(statsJson,'$.travel.meetingId')=?", [actor, meeting.id]);
             write("UPDATE bot_life_state SET statsJson=json_remove(statsJson,'$.partyMeeting') WHERE characterId=? AND json_extract(statsJson,'$.partyMeeting')=?", [actor, meeting.id]);
-            if (!TradeMeetings.anchor(actor)) write(`UPDATE bot_life_state SET activity='shopping',nextResolveAt=?
-                WHERE characterId=? AND phase='cold' AND hp>0 AND activity NOT IN ('dead','resting','fighting')
-                  AND json_extract(statsJson,'$.travel') IS NULL AND json_extract(statsJson,'$.partyMarketReturn.cleanupReason')='trade_meeting'`, [now(), actor]);
             // The physical receipt survives a retained session or process restart;
             // its old companion workflow must not block future activation forever.
             write("UPDATE bot_life_state SET statsJson=json_remove(statsJson,'$.supplyErrand') WHERE characterId=? AND json_extract(statsJson,'$.supplyErrand.meetingToken')=?", [actor, meeting.token]);
@@ -12799,41 +11512,6 @@ const TradeMeetings = require('./GameServer/AfkTrade/TradeMeeting').create({
         return completeAfkTradeIfFilledUnsafe(ad.id, at, BoardRules.isBotAccount(filled.ownerAccount))
             ? closedRecord(filled) : null;
     },
-    startTrip: (id, meeting, side, receipt) => {
-        const row = one('SELECT * FROM bot_life_state WHERE characterId=?', [id]);
-        if (!row || row.phase !== 'cold' || Number(row.hp) <= 0
-            || ['dead', 'fighting', 'resting'].includes(row.activity)) return false;
-        const stats = jsonObject(row.statsJson), held = stats.travel;
-        if (held?.meetingId === meeting.id) return false;
-        const at = now();
-        const Trip = require('./GameServer/Bot/Population/ColdTrip');
-        const leg = receipt.legId.split(':');
-        const coords = leg.slice(1).map(Number);
-        const target = ['walk', 'gk', 'soe'].includes(leg[0]) && coords.length === 3 && coords.every(Number.isFinite)
-            ? { locX: coords[0], locY: coords[1], locZ: coords[2] }
-            : { locX: meeting.locX, locY: meeting.locY, locZ: meeting.locZ };
-        // Legacy outbound receipts paid the complete route already. Recovery
-        // walks from the committed position; it never buys that route again.
-        const method = leg[0] === 'gk' || leg[0] === 'soe' ? 'soe_gatekeeper' : 'walk';
-        const durationMs = leg[0] === 'gk' ? Trip.HOP_MS : leg[0] === 'soe'
-            ? require('./GameServer/Bot/Travel/TripPayment').SCROLL_CAST_MS
-            : Trip.runMs(row, target);
-        const travel = { from: { locX: row.locX, locY: row.locY, locZ: row.locZ },
-            to: target,
-            townName: meeting.town, regionName: meeting.town, arrivalActivity: 'shopping', arrivalEvent: 'trade_meeting_arrival',
-            method, reason: 'trade_meeting', meetingId: meeting.id, meetingRevision: meeting.revision,
-            startedAt: at, arrivalAt: at + Math.max(1000, durationMs), paid: { fee: receipt.fee, ...(receipt.scroll ? { scroll: 736 } : {}) } };
-        // A previously accepted meeting may have waited for the original
-        // return trip to finish, which clears its old marketReturn on arrival.
-        const marketReturn = !stats.marketReturn && row.activity === 'hunting'
-            ? { loc: travel.from, regionName: row.currentRegion || null, spotId: row.spotId || null } : null;
-        // The leg replaces a trip still on the row (a return the meeting overtook): a merge
-        // would keep that trip's keys, and its clearMarketReturn would drop the outing's
-        // return at the meeting point, leaving the bot in town with nowhere to go back to.
-        write("UPDATE bot_life_state SET activity='traveling',activityStartedAt=?,nextResolveAt=?,statsJson=json_patch(json_remove(COALESCE(statsJson,'{}'),'$.travel'),json(?)) WHERE characterId=?", [at, travel.arrivalAt, JSON.stringify({ travel,
-            ...(marketReturn ? { marketReturn } : {}) }), id]);
-        return true;
-    },
     snapshot: (id, changed, patch) => {
         const row = one('SELECT * FROM bot_life_state WHERE characterId=?', [id]);
         if (!row) return null;
@@ -12843,14 +11521,13 @@ const TradeMeetings = require('./GameServer/AfkTrade/TradeMeeting').create({
         if (patch.tradeMeeting && !stats.tradeMeeting && !stats.marketReturn
             && ['hunting', 'resting', 'fighting'].includes(row.activity)) {
             const meeting = TradeMeetings.meeting(patch.tradeMeeting[0]);
-            const position = row.phase === 'hot' ? tradeMeetingPositionUnsafe(id) || row : row;
+            const position = tradeMeetingPositionUnsafe(id) || row;
             if (meeting && Math.hypot(position.locX - meeting.locX, position.locY - meeting.locY, position.locZ - meeting.locZ) > 200)
                 patch = { ...patch, marketReturn: { loc: { locX: position.locX, locY: position.locY, locZ: position.locZ },
                     regionName: row.currentRegion || null, spotId: row.spotId || null } };
         }
-        if (row.phase === 'cold') return writeColdInventorySnapshotUnsafe(id, row, changed, null, patch);
         write("UPDATE bot_life_state SET statsJson=json_patch(COALESCE(statsJson,'{}'),json(?)),simulationRevision=simulationRevision+1 WHERE characterId=?", [JSON.stringify(patch), id]);
-        return normalizeRow(coldSimulationRow(id));
+        return normalizeRow(lifeRowUnsafe(id));
     }
 });
 function tradeMeetingPositionUnsafe(id) {
@@ -12860,12 +11537,7 @@ function tradeMeetingPositionUnsafe(id) {
         return { characterId: id, locX: actor.fetchLocX(), locY: actor.fetchLocY(), locZ: actor.fetchLocZ(),
             alive: !actor.isDead(), available: !session.pendingActorTeleport && !actor.state?.fetchAttacks?.() && !actor.state?.fetchCasts?.() };
     }
-    const row = one('SELECT * FROM bot_life_state WHERE characterId=?', [id]);
-    // A player's persisted position is never proof of a current session.
-    if (!row || row.phase !== 'cold') return null;
-    return { characterId: id, locX: row.locX, locY: row.locY, locZ: row.locZ,
-        alive: Number(row.hp) > 0 && row.activity !== 'dead',
-        available: !['traveling', 'fighting', 'dead'].includes(row.activity) && !(row.partyId && jsonObject(row.statsJson).partyMeeting) };
+    return null;
 }
 function withTradeMeetingFlush(id, work, label) {
     return inTransaction(() => TradeMeetings.meeting(Number(id)), `${label}:owners`).then(row => {
@@ -12977,16 +11649,16 @@ Object.assign(Database, {
                 stats: SavedStats.merge(member.stats, member.mindJson) }, at, 'trade_meeting');
             const { statsJson, mindJson } = SavedStats.statsColumns({ ...state.stats,
                 leaderId: null, partyMeeting: null, partyMarketReturn: token, marketReturn });
-            write(`UPDATE bot_life_state SET partyId=NULL,activity='hunting',activityStartedAt=?,nextResolveAt=?,
+            write(`UPDATE bot_life_state SET partyId=NULL,activity='hunting',activityStartedAt=?,
                 statsJson=?,mindJson=?,simulationRevision=simulationRevision+1,updatedAt=? WHERE characterId=?`,
-            [at, at, statsJson, mindJson, at, id]);
+            [at, statsJson, mindJson, at, id]);
             const remaining = members.filter(state => state.characterId !== id);
             const coverage = require('./GameServer/Bot/Population/BackgroundPartyComposition').roleCoverage(remaining);
             const stats = { ...party.stats, ...Break.stats(party, { characterId: id, stats: { partyMarketReturn: token } }) };
             write(`UPDATE bot_background_parties SET memberIdsJson=?,roleCoverageJson=?,statsJson=?,
                 revision=revision+1,updatedAt=? WHERE partyId=?`,
             [JSON.stringify(party.memberIds.filter(memberId => memberId !== id)), JSON.stringify(coverage), JSON.stringify(stats), at, party.partyId]);
-            return { meeting, pending: true, coldLifeRows: { [id]: normalizeRow(coldSimulationRow(id)) },
+            return { meeting, pending: true, coldLifeRows: { [id]: normalizeRow(lifeRowUnsafe(id)) },
                 partyRow: one('SELECT * FROM bot_background_parties WHERE partyId=?', [party.partyId]) };
         }, 'board:meeting-party-departure');
     },
@@ -13003,7 +11675,7 @@ Object.assign(Database, {
         }, 'board:meeting-receipt');
     },
     fetchTradeMeetingOwnerState(actorId) {
-        return inTransaction(() => normalizeRow(coldSimulationRow(actorId)), 'board:meeting-owner-state');
+        return inTransaction(() => normalizeRow(lifeRowUnsafe(actorId)), 'board:meeting-owner-state');
     },
     fetchTradeMeeting(id) { return inTransaction(() => TradeMeetings.meeting(Number(id)), 'board:meeting-read'); },
     fetchTradeMeetingsForOwner(id) { return inTransaction(() => TradeMeetings.active(Number(id)), 'board:meeting-owner-group'); },

@@ -11,7 +11,7 @@ const Trace = require('../DecisionTrace');
 const TABLE = 'bot_background_parties';
 const cache = new Map();
 const acceptedStamps = new Map();
-const byStatus = new Map([['active', new Set()], ['hot', new Set()]]);
+const byStatus = new Map([['hot', new Set()]]);
 let cacheGeneration = 0;
 const publicationListeners = new Set();
 // Active-party indexes kept by the one writer (acceptedParty): by leader, by
@@ -52,7 +52,7 @@ function unindex(partyId) {
 
 function index(snapshot) {
     unindex(snapshot.partyId);
-    if (snapshot.status !== 'active') return;
+    if (snapshot.status !== 'hot') return;
     const objective = snapshot.stats?.objective;
     const keys = { leaderId: Number(snapshot.leaderId) || 0, clanId: Number(objective?.clanId) || 0,
         goalKey: String(objective?.clanGoalKey || ''), order: cacheGeneration };
@@ -76,7 +76,7 @@ function indexRaid(snapshot) {
         dropKey(byRaidBoss, previous.bossKey, snapshot.partyId);
         raidIndexed.delete(snapshot.partyId);
     }
-    if (snapshot.status !== 'active' && snapshot.status !== 'hot') return;
+    if (snapshot.status !== 'hot') return;
     const bossKey = raidBossKey(snapshot);
     if (!bossKey) return;
     addKey(byRaidBoss, bossKey, snapshot.partyId);
@@ -99,23 +99,16 @@ function activeIn(index, key, reader) {
 
 function activeOf(ids, reader) {
     Diagnostics.count('party_index', 'hit', reader);
-    Diagnostics.count('party_index', 'scan_avoided', reader, byStatus.get('active').size);
+    Diagnostics.count('party_index', 'scan_avoided', reader, byStatus.get('hot').size);
     const parties = [];
     for (const id of ids) if (indexed.has(id)) parties.push(cache.get(id));
     if (parties.length > 1) parties.sort((a, b) => indexed.get(a.partyId).order - indexed.get(b.partyId).order);
     return parties;
 }
 
-// The 'parties' table (ColdTableChannel, key: party id): an active party's
-// snapshot plus the raid owner of its full roster and the re-plan due mark
-// (PopulationService.partyRequirementRefreshDue), both read when the row is
-// published. A party that is no longer active leaves the table. The worker
-// reads its party and leadership from it (ColdSimulationKernel.partyRow).
-let requirementDue = () => false;
 function tableRow(party) {
     const roster = party.stats?.objective?.fullRoster;
-    return { ...party, raidOwner: roster && Database.isReady() ? Database.clanRaidOwner(roster) : null,
-        requirementRefresh: requirementDue(String(party.partyId)) === true };
+    return { ...party, raidOwner: roster && Database.isReady() ? Database.clanRaidOwner(roster) : null };
 }
 
 // Party row writes that wrote nothing, by reason: counted always (one Map
@@ -135,13 +128,13 @@ function skippedWrite(reason, partyId) {
 
 function publish(partyId) {
     const party = cache.get(String(partyId));
-    TableChannel.changed('parties', party?.status === 'active' ? tableRow(party)
+    TableChannel.changed('parties', party?.status === 'hot' ? tableRow(party)
         : { key: String(partyId), removed: true });
 }
 
 TableChannel.register('parties', {
     key: row => row.partyId,
-    allRows: () => Array.from(byStatus.get('active'), id => tableRow(cache.get(id)))
+    allRows: () => Array.from(byStatus.get('hot'), id => tableRow(cache.get(id)))
 });
 
 function acceptedParty(snapshot) {
@@ -174,7 +167,7 @@ function acceptedParty(snapshot) {
 // event: formed (a new row: revision 0), each member joined, its end (status left active/hot: the reason every
 // ending write names on the row; under the leader it had, an ended row may hold no members) and a raid's outcome
 // (stats.raidEncounter defeated or failed).
-const LIVE = new Set(['active', 'hot']);
+const LIVE = new Set(['hot']);
 function traceChange(current, next) {
     const party = next.partyId, bot = Number(next.leaderId), objective = next.stats?.objective;
     if (!current) {
@@ -238,34 +231,14 @@ function normalize(row) {
         memberIds: membership.memberIds,
         spotId: row.spotId || null,
         startedAt,
-        nextResolveAt: row.nextResolveAt ? Number(row.nextResolveAt) : null,
         cohesion: Number(row.cohesion || 0),
         risk: Number(row.risk || 0),
-        status: row.status || 'active',
+        status: row.status || 'hot',
         roleCoverage: parseJson(row.roleCoverageJson, {}),
         stats,
         updatedAt: Number(row.updatedAt || 0),
         revision: Number(row.revision || 0)
     };
-}
-
-// The bots' downtime (BotLifeState.bootPause) moves the active parties'
-// due times too: the party row is the leader's scheduling authority. Before
-// loadActive, so the cache reads the moved row (its updatedAt moves by the same
-// delta, so the party commit fence still matches the row).
-function shiftDueTimesByDowntime() {
-    return BotLifeState.bootPause().then(({ startedAt, downtimeMs }) => {
-        if (!(downtimeMs > 0)) return 0;
-        return Database.execute([
-            `UPDATE ${TABLE} SET nextResolveAt = nextResolveAt + ?, updatedAt = updatedAt + ?, revision = revision + 1
-            WHERE status = 'active' AND nextResolveAt > 0 AND updatedAt > 0 AND updatedAt < ?`,
-            [downtimeMs, downtimeMs, startedAt]
-        ]).then((result) => {
-            const shifted = Number(result?.affectedRows || 0);
-            utils.infoWarn('BotParty', 'cold hydrate: shifted %d party due times by %d ms', shifted, downtimeMs);
-            return shifted;
-        });
-    });
 }
 
 function rowFromParty(party) {
@@ -283,10 +256,9 @@ function rowFromParty(party) {
         memberIdsJson: safeJson(membership.memberIds),
         spotId: party.spotId || null,
         startedAt: party.startedAt || timestamp,
-        nextResolveAt: party.nextResolveAt || null,
         cohesion: Number(party.cohesion ?? 0.65),
         risk: Number(party.risk ?? 0.25),
-        status: party.status || 'active',
+        status: party.status || 'hot',
         roleCoverageJson: safeJson(party.roleCoverage || {}),
         statsJson: safeJson(party.stats || {}),
         updatedAt: timestamp
@@ -305,9 +277,6 @@ const BackgroundPartyState = {
         initStarted = true;
 
         initPromise = Database.execute(['SELECT 1', []], 'schema:bot-parties')
-            .then(() => Database.execute([`UPDATE ${TABLE} SET status = 'active', nextResolveAt = ?, updatedAt = ?, revision = revision + 1 WHERE status = 'hot'`, [now() + 30000, now()]], 'bot-party:startup-recovery'))
-            .then(() => BotLifeState.wholeClocks(TABLE, ['startedAt', 'nextResolveAt', 'updatedAt']))
-            .then(() => shiftDueTimesByDowntime())
             .then(() => this.loadActive()).then(() => {
             initialized = true;
             utils.infoSuccess('BotParty', 'background party table ready');
@@ -322,7 +291,7 @@ const BackgroundPartyState = {
 
     loadActive() {
         return Database.execute([
-            `SELECT * FROM ${TABLE} WHERE status = 'active'`,
+            `SELECT * FROM ${TABLE} WHERE status = 'hot'`,
             []
         ]).then((rows) => {
             const next = rows.map(normalize);
@@ -330,7 +299,7 @@ const BackgroundPartyState = {
             const changedOrder = keys.length !== next.length || next.some((party, index) => party.partyId !== keys[index]);
             if (changedOrder) {
                 const kept = new Set(next.map(party => String(party.partyId)));
-                for (const id of byStatus.get('active')) if (!kept.has(id)) TableChannel.changed('parties', { key: id, removed: true });
+                for (const id of byStatus.get('hot')) if (!kept.has(id)) TableChannel.changed('parties', { key: id, removed: true });
                 cache.clear();
                 acceptedStamps.clear();
                 for (const ids of byStatus.values()) ids.clear();
@@ -352,7 +321,7 @@ const BackgroundPartyState = {
             `DELETE FROM ${TABLE}
              WHERE partyId IN (
                 SELECT parties.partyId FROM ${TABLE} parties
-                WHERE status NOT IN ('active', 'const_paused')
+                WHERE status NOT IN ('hot', 'const_paused')
                   AND parties.updatedAt <= ?
                   AND NOT EXISTS (
                       SELECT 1 FROM bot_life_state life
@@ -408,10 +377,10 @@ const BackgroundPartyState = {
 
     prepareCommit(party) {
         const membership = normalizeMembership(party);
-        const status = party?.status || 'active';
-        if (!party?.partyId || (status === 'active' && !membership.memberIds.length)) return null;
+        const status = party?.status || 'hot';
+        if (!party?.partyId || (status === 'hot' && !membership.memberIds.length)) return null;
         const normalizedParty = { ...party, ...membership };
-        if (status === 'active' && membership.memberIds.length < Config.partyMinSize) return null;
+        if (status === 'hot' && membership.memberIds.length < Config.partyMinSize) return null;
         const row = rowFromParty(normalizedParty);
         return { row, snapshot: normalize(row) };
     },
@@ -422,12 +391,6 @@ const BackgroundPartyState = {
         return acceptedParty(snapshot);
     },
 
-    // The re-plan due mark's owner (PopulationService) hands its reader; a
-    // change of the mark outside a party write re-publishes the row (publish).
-    useRequirementDue(reader) {
-        requirementDue = typeof reader === 'function' ? reader : () => false;
-    },
-
     publish,
 
     find(partyId) {
@@ -435,11 +398,11 @@ const BackgroundPartyState = {
     },
 
     active() {
-        return Array.from(byStatus.get('active'), id => cache.get(id));
+        return Array.from(byStatus.get('hot'), id => cache.get(id));
     },
 
     admitted() {
-        return [...byStatus.get('active'), ...byStatus.get('hot')].map(id => cache.get(id));
+        return this.active();
     },
 
     // Index reads of active(): same parties, same order, without the scan.
@@ -462,7 +425,7 @@ const BackgroundPartyState = {
     raidCompetitors(bossKey, status, exceptPartyId, reader = 'unknown') {
         Diagnostics.count('party_index', 'hit', reader);
         Diagnostics.count('party_index', 'scan_avoided', reader,
-            byStatus.get('active').size + (status === 'hot' ? byStatus.get('hot').size : 0));
+            byStatus.get('hot').size);
         const parties = [];
         for (const id of byRaidBoss.get(bossKey) || []) {
             const party = cache.get(id);
@@ -494,7 +457,7 @@ const BackgroundPartyState = {
     size() { return cache.size; },
 
     counts() {
-        const active = byStatus.get('active').size;
+        const active = byStatus.get('hot').size;
         return { active, inactive: cache.size - active, total: cache.size };
     }
 };

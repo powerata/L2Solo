@@ -67,28 +67,12 @@ function isolateOrdinaryAI() {
             await Database.setItem(id, { selfId: 57, name: 'Adena', amount: 120000, slot: 0 });
             await Database.setItem(id, { selfId: 1867, name: 'Animal Skin', amount: 20, slot: 0 });
             await Life.upsertState({ characterId: id, accountName: account, name: `Arrival${id}`,
-                phase: 'cold', activity: 'traveling', level: 30, adena: 120000,
+                phase: 'hot', activity: 'traveling', level: 30, adena: 120000,
                 inventory: Life.inventorySummaryFromItems(await Database.fetchItems(id)),
                 loc: { ...point, locX: point.locX + (side ? -1000 : 1000) }, currentRegion: 'Dion',
                 vitals: { hp: 100, maxHp: 100, mp: 100, maxMp: 100 },
                 stats: { travel: { to: point, arrivalActivity: 'shopping' }, money: [100, 0, 1000, 0] }, timing: {} }, 'fixture');
         }
-        const parties = await Promise.all(ids.map(id => Database.prepareTradeParticipant(id)));
-        const request = { token: 'cold-to-hot-arrival', actorA: ids[0], actorB: ids[1],
-            seqA: parties[0].sequence, seqB: parties[1].sequence, town: 'Dion', point,
-            lines: [{ payer: 0, itemId: parties[1].inventory.find(row => row.selfId === 1867).id,
-                selfId: 1867, count: 6, price: 100,
-                certificate: Intent.encode({ itemId: 1867, amount: 6, price: 100,
-                    key: 'resale:1867', recipeId: 0, valueHours: 2, valueRate: 100 }) }],
-            parties: parties.map(p => ({ ...p, route: { fee: 0, scroll: false, method: 'walk', durationMs: 1000 } })) };
-        const accepted = await Database.acceptTradeMeeting(request, { freshPreparation: true, validatePreparation: () => true });
-        Object.values(accepted.coldLifeRows).forEach(row => Life.acceptLifecycleRow(row));
-        await Meetings.init(); await flush();
-        const meetingId = accepted.meeting.id;
-        assert.equal((await Database.fetchTradeMeeting(meetingId)).arrivalMask, 0);
-
-        // Materialize the accepted cold participants as BotManager does:
-        // preserve their snapshots, persist hot ownership, then register actors.
         for (const id of ids) {
             const cold = Life.cachedState(id);
             const [row] = await Database.execute(['SELECT * FROM characters WHERE id=?', [id]]);
@@ -102,9 +86,24 @@ function isolateOrdinaryAI() {
             actor.moveTo = move => moves.set(id, move.to);
             sessions.push(session);
             assert.equal((await Life.markHot(session, 'spawn')).phase, 'hot');
-            assert.equal(session.tradeMeetingPresence, undefined, 'the cold session has no hot presence marker');
+            assert.equal(session.tradeMeetingPresence, undefined, 'there is no meeting yet');
             World.insertUser(session);
         }
+
+        const parties = await Promise.all(ids.map(id => Database.prepareTradeParticipant(id)));
+        const request = { token: 'live-arrival', actorA: ids[0], actorB: ids[1],
+            seqA: parties[0].sequence, seqB: parties[1].sequence, town: 'Dion', point,
+            lines: [{ payer: 0, itemId: parties[1].inventory.find(row => row.selfId === 1867).id,
+                selfId: 1867, count: 6, price: 100,
+                certificate: Intent.encode({ itemId: 1867, amount: 6, price: 100,
+                    key: 'resale:1867', recipeId: 0, valueHours: 2, valueRate: 100 }) }],
+            parties: parties.map(p => ({ ...p, route: { fee: 0, scroll: false, method: 'walk', durationMs: 1000 } })) };
+        const accepted = await Database.acceptTradeMeeting(request, { freshPreparation: true, validatePreparation: () => true });
+        Object.values(accepted.coldLifeRows).forEach(row => Life.acceptLifecycleRow(row));
+        await Meetings.init(); await flush();
+        const meetingId = accepted.meeting.id;
+        assert.equal((await Database.fetchTradeMeeting(meetingId)).arrivalMask, 0);
+
         await eventually(() => moves.size === ids.length, 'hot participants must resume their final walks');
         for (const session of sessions) {
             assert.equal(session.tradeMeetingPresence?.id, meetingId, 'materialization restores the accepted arrival marker');
@@ -145,7 +144,7 @@ function isolateOrdinaryAI() {
         assert.equal(await fixture.amount(ids[1], 57), 120600);
         sessions.forEach((session, side) => assert.equal(session.actor.backpack.fetchTotalAdena(), side ? 120600 : 119400,
             'terminal settlement also refreshes the live inventory'));
-        console.log('PASS cold -> hot meeting: restored presence, native arrivals, single settlement and ordinary AI resumption');
+        console.log('PASS live meeting: restored presence, native arrivals, single settlement and ordinary AI resumption');
     } finally {
         Meetings.reset();
         for (const restore of restores.reverse()) restore();

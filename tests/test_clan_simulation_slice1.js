@@ -29,7 +29,7 @@ function seedDatabase() {
     const insertState = seed.prepare(`INSERT INTO bot_life_state(
         characterId, accountName, characterName, level, activity, phase,
         inventorySummary, statsJson, updatedAt
-    ) VALUES (?, ?, ?, 20, 'hunting', 'cold', '{}', ?, ?)`);
+    ) VALUES (?, ?, ?, 20, 'hunting', 'hot', '{}', ?, ?)`);
     const insertPersona = seed.prepare(`INSERT INTO bot_personas(characterId, version, seed, primaryDrive, archetype, traitsJson,
         textCard, createdAt, updatedAt) VALUES (?, 2, 1, 'progression', 'steady_achiever', ?, '', 0, 0)`);
     // A generated craft shop: a static service, outside the clan share cap's population.
@@ -198,7 +198,7 @@ async function main() {
                 sex, face, hair, hairColor, locX, locY, locZ) VALUES (?, 'bot_pop_slice1', ?, 1, 0, 20, 500, 250, 0, 0, 0, 0, 83400, 148600, -3400)`,
             [id, `SliceOne${id - 4100000}`]]);
             await Database.execute([`INSERT INTO bot_life_state(characterId, accountName, characterName, level, activity, phase,
-                inventorySummary, statsJson, updatedAt) VALUES (?, 'bot_pop_slice1', ?, 20, 'hunting', 'cold', '{}', ?, 1)`,
+                inventorySummary, statsJson, updatedAt) VALUES (?, 'bot_pop_slice1', ?, 20, 'hunting', 'hot', '{}', ?, 1)`,
             [id, `SliceOne${id - 4100000}`, JSON.stringify({ generatedCold: true, playerPartyTakeover: { playerId: 1, partyId: 'p1' } })]]);
         }
         const join = (characterId) => Database.joinAutonomousClan({

@@ -1,6 +1,8 @@
 'use strict';
 
 const { randomUUID, randomInt } = require('node:crypto');
+const DeepSeek = process.resourcesPath && !process.defaultApp
+    ? require(require('node:path').join(process.resourcesPath, 'DeepSeek.js')) : require('../../src/DeepSeek');
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
 const bool = (value, fallback = false) => value === undefined || value === '' ? fallback
     : ['true', '1', 'yes', 'on'].includes(String(value).toLowerCase());
@@ -18,10 +20,15 @@ function testConfig(config, env = process.env) {
     const values = config.AI || config.OpenRouter || {};
     const prefix = legacy ? 'OPENROUTER' : 'L2NODE_AI';
     const clan = config.ClanSimulation || {};
+    const apiUrl = String(env.L2NODE_AI_API_URL || (legacy && env.OPENROUTER_API_URL) || values.apiUrl || (legacy ? OPENROUTER_URL : '')).trim();
     return {
         enabled: bool(values.enabled),
-        apiUrl: String(env.L2NODE_AI_API_URL || (legacy && env.OPENROUTER_API_URL) || values.apiUrl || (legacy ? OPENROUTER_URL : '')).trim(),
-        apiKey: String(env[`${prefix}_API_KEY`] || values.apiKey || ''),
+        apiUrl,
+        apiKey: String((DeepSeek.direct(apiUrl) ? env.DEEPSEEK_API_KEY || env.L2NODE_AI_API_KEY : env[`${prefix}_API_KEY`]) || values.apiKey || ''),
+        monthlyUsd: Number(values.monthlyUsd ?? DeepSeek.defaults.monthlyUsd),
+        diplomacyUsd: Number(values.diplomacyUsd ?? DeepSeek.defaults.diplomacyUsd),
+        chatUsd: Number(values.chatUsd ?? DeepSeek.defaults.chatUsd),
+        strategyThinking: bool(values.strategyThinking),
         model: String(env[`${prefix}_MODEL`] || values.model || ''),
         partyRouterModel: String(env[`${prefix}_PARTY_ROUTER_MODEL`] || values.partyRouterModel || env[`${prefix}_MODEL`] || values.model || '').trim(),
         temperature: values.temperature === undefined || String(values.temperature).trim() === '' ? null : Number(values.temperature),
@@ -45,6 +52,7 @@ function configurationError(config) {
     if (!['http:', 'https:'].includes(url.protocol)) return 'AI endpoint must use HTTP or HTTPS.';
     if (!config.model.trim()) return 'Enter a model identifier.';
     if (isOpenRouter(config) && !config.apiKey.trim()) return 'Enter your OpenRouter API key.';
+    if (DeepSeek.direct(config.apiUrl) && !config.apiKey.trim()) return 'Укажите ключ API DeepSeek.';
     return null;
 }
 
@@ -82,7 +90,7 @@ function requestBody(config, messages, { model = config.model, schema, name, max
     if (schema) body.response_format = { type: 'json_schema', json_schema: {
         name, strict: true, schema: config.strictSchema ? strictSchema(schema) : schema
     } };
-    return body;
+    return DeepSeek.direct(config.apiUrl) ? DeepSeek.prepare(body) : body;
 }
 
 function validate(value, schema, at = 'response') {
@@ -202,12 +210,14 @@ function probes(config) {
             if (result.route !== 'bot' || result.botId !== 101) throw new Error('The router did not select the explicitly addressed party member.');
             return JSON.stringify(result);
         } },
-        { id: 'clanStrategy', label: 'Clan strategic goals', skip: clanSkip || (!config.clanGoals ? 'AI clan goals are disabled.' : !config.clanStrategy ? 'Strategic management is disabled; testing goal selection below.' : null), timeoutMs: 10000, run: async send => {
-            const schema = object({ choice: choice(['treasury', 'recruit']), reason: choice(STRATEGY_REASONS) });
+        { id: 'clanStrategy', label: 'Clan strategic goals', skip: clanSkip || (!config.clanGoals ? 'AI clan goals are disabled.' : !config.clanStrategy ? 'Strategic management is disabled; testing goal selection below.' : null), timeoutMs: config.strategyThinking ? 25000 : 10000, run: async send => {
+            const direct = DeepSeek.direct(config.apiUrl);
+            const schema = object({ choice: choice(['treasury', 'recruit']), reason: choice(STRATEGY_REASONS),
+                ...(direct ? { announcement: { type: 'string', description: 'Russian clan chat, up to 152 characters' } } : {}) }, ['choice', 'reason']);
             return JSON.stringify(await structured(send, schema, 'clan_strategy', {
                 clan: { level: 1, adena: 10000, members: 5 }, current: null,
                 candidates: [{ id: 'treasury', objective: 'treasury', description: 'Save for clan level 2.' }, { id: 'recruit', objective: 'recruit', description: 'Recruit more members.' }]
-            }, { maxTokens: 128, reasoningEffort: 'off' }));
+            }, direct && config.strategyThinking ? { maxTokens: 1024, reasoningEffort: 'low' } : { maxTokens: direct ? 192 : 128, reasoningEffort: 'off' }));
         } },
         { id: 'clanGoals', label: 'Clan goal selection', skip: clanSkip || (!config.clanGoals ? 'AI clan goals are disabled.' : config.clanStrategy ? 'Strategic management replaces per-item goal selection.' : null), timeoutMs: 10000, run: async send => {
             const schema = object({ candidateId: choice(['gear-1', 'gear-2']), route: choice(['spoil', 'farm']), reasonCode: choice(GOAL_REASONS) });
@@ -233,7 +243,7 @@ function probes(config) {
     ];
 }
 
-async function runAiTest(config, { fetcher = fetch, onProgress = () => {}, timeoutMs, signal } = {}) {
+async function runAiTest(config, { root, fetcher = fetch, onProgress = () => {}, timeoutMs, signal } = {}) {
     const checks = probes(config).map(probe => ({ id: probe.id, label: probe.label, model: probe.model ?? config.model,
         required: probe.required !== false, status: probe.skip ? 'skipped' : 'pending', message: probe.skip || '', latencyMs: null }));
     const result = { phase: 'testing', checks, checkedAt: null };
@@ -275,11 +285,15 @@ async function runAiTest(config, { fetcher = fetch, onProgress = () => {}, timeo
             const headers = { 'Content-Type': 'application/json' };
             if (config.apiKey) headers.Authorization = `Bearer ${config.apiKey}`;
             if (isOpenRouter(config)) { headers['HTTP-Referer'] = 'https://l2solo.com'; headers['X-OpenRouter-Title'] = 'L2Solo Launcher'; }
+            const body = requestBody(config, messages, { model: check.model, ...options });
+            const reservation = DeepSeek.direct(config.apiUrl) ? DeepSeek.reserve(config, body, 'diagnostic', root) : null;
+            if (reservation?.error) throw new Error(reservation.error);
             const response = await fetcher(config.apiUrl, { method: 'POST', headers, signal: controller.signal,
-                body: JSON.stringify(requestBody(config, messages, { model: check.model, ...options })) });
+                body: JSON.stringify(body) });
             const raw = await response.text();
             let payload;
             try { payload = JSON.parse(raw); } catch { throw new Error(`HTTP ${response.status}: the endpoint did not return JSON.`); }
+            reservation?.settle(payload.usage);
             if (!response.ok || payload.error) throw new Error(`HTTP ${response.status}: ${clean(payload.error?.message || payload.error || response.statusText)}`);
             const message = payload?.choices?.[0]?.message;
             if (typeof message?.content === 'string') lastReply = clean(message.content);

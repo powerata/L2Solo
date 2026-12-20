@@ -77,7 +77,7 @@ function equipmentPriority(member, plan, options = {}) {
 }
 
 const recipientId = goal => number(goal?.target?.recipientId || goal?.target?.memberId);
-const eligible = member => member?.isPlayer || ['cold', 'hot'].includes(member?.phase);
+const eligible = member => member?.isPlayer || member?.phase === 'hot';
 
 function goalKey(clanId, member, plan) {
     return [

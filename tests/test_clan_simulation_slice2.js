@@ -29,7 +29,7 @@ function seedDatabase() {
     const insertState = seed.prepare(`INSERT INTO bot_life_state(
         characterId, accountName, characterName, level, adena, activity, phase,
         inventorySummary, statsJson, updatedAt
-    ) VALUES (?, 'bot_pop_slice2', ?, 20, ?, 'hunting', 'cold', ?, ?, ?)`);
+    ) VALUES (?, 'bot_pop_slice2', ?, 20, ?, 'hunting', 'hot', ?, ?, ?)`);
     const insertAdena = seed.prepare(`INSERT INTO items(selfId, name, amount, enchant, equipped, slot, characterId)
         VALUES (57, 'Adena', ?, 0, 0, 0, ?)`);
     for (let index = 1; index <= 10; index += 1) {

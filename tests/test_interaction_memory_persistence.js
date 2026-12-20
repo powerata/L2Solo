@@ -44,8 +44,8 @@ async function queuedFutureEpisodes() {
         }));
         let coordinator = null, releaseParty = null;
         if (mode === 'handoff-race') {
-            const { ColdSimulationCoordinator } = require(gameRoot + '/src/GameServer/Bot/Population/ColdSimulationCoordinator');
-            coordinator = new ColdSimulationCoordinator();
+            const { EconomyCoordinator } = require(gameRoot + '/src/GameServer/Bot/Population/EconomyCoordinator');
+            coordinator = new EconomyCoordinator();
             coordinator.worker = {};
             coordinator.ready = true;
             coordinator.workerEpoch = 'fence-race';
@@ -227,9 +227,9 @@ async function run() {
         await runtime.events.flush();
         assert.strictEqual((await Repository.load(1)).revision, 6);
         const { ColdSimulationKernel } = require(gameRoot + '/src/GameServer/Bot/Population/ColdSimulationKernel');
-        const { ColdSimulationCoordinator } = require(gameRoot + '/src/GameServer/Bot/Population/ColdSimulationCoordinator');
+        const { EconomyCoordinator } = require(gameRoot + '/src/GameServer/Bot/Population/EconomyCoordinator');
         const kernel = new ColdSimulationKernel({ resolveSolo: () => ({}) });
-        const coordinator = new ColdSimulationCoordinator();
+        const coordinator = new EconomyCoordinator();
         // The worker's 'memory' table over the real channel: a full copy at
         // attach, then every snapshot main accepts, accepted as the worker does.
         const mirror = new TableMirror();

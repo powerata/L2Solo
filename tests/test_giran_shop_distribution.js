@@ -1,4 +1,5 @@
 'use strict';
+process.env.BOT_GLOBAL_MARKET = 'false'; // Physical stalls are distributed only in local mode.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -147,7 +148,8 @@ async function run() {
         'restored shops and fixed occupants must cover the usable square');
     assert.deepEqual(after.items, before.items, 'no wallet or inventory movement');
     assert.deepEqual(after.life, before.life, 'no bot progression/crafting state movement');
-    assert.deepEqual(after.lines.map(({ pricingJson, ...line }) => line), before.lines.map(({ pricingJson, ...line }) => line),
+    const stock = row => Object.fromEntries(Object.entries(row).filter(([key]) => key !== 'pricingJson'));
+    assert.deepEqual(after.lines.map(stock), before.lines.map(stock),
         'line ids, quantities, prices and custody must survive startup');
     for (const fixed of [player, otherTown, ad]) {
         assert.deepEqual(after.shops.find(row => row.id === fixed.id), before.shops.find(row => row.id === fixed.id),

@@ -103,7 +103,7 @@ function open(session) {
         view.link('Field report', { kind: 'clan', request: { kind: 'report', clanId: clan.id, leaderId: clan.leaderId } });
     }
     view.folder('Market Board', marketPage, 'Compare prices, buy and sell items, manage orders or find a crafter.');
-    view.folder('Party and friends', commands('party'), 'Invite companions, lead a party or send a message.');
+    view.folder('Party and friends', commands('party'), 'Find a hunt, invite companions or send a message.');
     view.folder('Trade and personal shops', commands('trade'), 'Trade directly, request buffs or manage an AFK shop.');
     view.folder('Adventures and services', commands('world'), 'Look up drops, plan a siege or enter the arena.');
     view.send();

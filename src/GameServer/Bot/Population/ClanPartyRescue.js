@@ -11,14 +11,14 @@ function eligible(state, objective) {
     const ownDuty = state?.stats?.clanPartyObjective;
     const planDuty = state?.stats?.equipmentPlan?.clanGoal;
     const party = state?.party?.partyId && Parties.find(state.party.partyId);
-    return state?.phase === 'cold' && !BotErrands.busyWith(state, BUSY_FLAGS) && !Identity.isStaticService(state)
+    return state?.phase === 'hot' && !BotErrands.busyWith(state, BUSY_FLAGS) && !Identity.isStaticService(state)
         && Number(state.vitals?.hp) > 0
         && ['hunting', 'resting', 'party_wait', 'grouped', 'shopping', 'traveling'].includes(state.activity)
         && (!state.stats?.travel || ['hunting', 'grouped'].includes(state.stats.travel.arrivalActivity))
         && !state.stats?.coldCompetition?.wait
         && (!ownDuty?.clanGoalKey || Number(ownDuty.clanId) === Number(objective.clanId))
         && (!planDuty?.goalKey || Number(planDuty.clanId) === Number(objective.clanId))
-        && (!party || party.status === 'active'
+        && (!party || party.status === 'hot'
             && (!party.stats?.objective?.clanGoalKey || party.stats.objective.clanGoalKey === objective.clanGoalKey));
 }
 
@@ -29,7 +29,7 @@ async function rescue({ requester, objective, rows, entry, commit, create, relea
     // The goal-key index holds the active parties on this duty; an objective
     // without a key keeps the scan (the index drops empty keys).
     const sameDuty = objective.clanGoalKey ? Parties.activeByGoalKey(objective.clanGoalKey, 'clan_party_rescue')
-        : Parties.active().filter(party => party?.status === 'active' && party.stats?.objective?.clanGoalKey === objective.clanGoalKey);
+        : Parties.admitted().filter(party => party?.status === 'hot' && party.stats?.objective?.clanGoalKey === objective.clanGoalKey);
     const target = sameDuty.find(party => party.memberIds.includes(requester.characterId)) || sameDuty[0] || null;
     if (target && require('./PartyMarketBreak').pending(target, now).length) return null;
     const retained = target ? await Life.statesForParty(target.partyId) : [requester];
@@ -71,7 +71,7 @@ async function rescue({ requester, objective, rows, entry, commit, create, relea
             roleCoverage: Composition.roleCoverage(moved) }, moved, {
             characterId: target.leaderId, eventType: 'party_recruit', summary: `Clan reinforced the hunt for ${requester.name}`,
             meta: { partyId: target.partyId, reason: 'clan_rescue', memberIds }, weight: 3, createdAt: now
-        });
+        }, { expectedPartyRevision: target.revision });
         if (result?.party && !result.failed?.length) party = result.party;
     } else {
         party = await create(moved, { ...objective, status: 'open', priority: 'required', rescue: true });

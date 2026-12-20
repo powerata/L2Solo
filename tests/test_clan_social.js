@@ -80,7 +80,7 @@ async function run() {
         await DB.execute([`INSERT INTO characters(id,username,name,classId,race,level,maxHp,maxMp,sex,face,hair,hairColor,locX,locY,locZ)
             VALUES (?,'bot_pop_social',?,1,0,20,500,200,0,0,0,0,1,1,1)`, [id, `Social${id}`]]);
         await DB.execute([`INSERT INTO bot_life_state(characterId,accountName,characterName,phase,activity,statsJson,updatedAt)
-            VALUES (?,'bot_pop_social',?,'cold','hunting',?,?)`, [id, `Social${id}`, JSON.stringify({ generatedCold: true, clanId: id <= 2 ? 10 : 20 }), at]]);
+            VALUES (?,'bot_pop_social',?,'hot','hunting',?,?)`, [id, `Social${id}`, JSON.stringify({ generatedCold: true, clanId: id <= 2 ? 10 : 20 }), at]]);
     }
     await DB.execute(["INSERT INTO clans(id,name,leaderId) VALUES (10,'SocialA',1),(20,'SocialB',3)", []]);
     await DB.execute(['UPDATE characters SET clanId = CASE WHEN id <= 2 THEN 10 ELSE 20 END', []]);
@@ -214,8 +214,8 @@ async function run() {
     }
     await Runtime.refresh(true);
     const notified = [], fenced = [];
-    const coordinator = { competitionActions: { canRun: () => true }, stopping: false,
-        fenceBot: async id => { fenced.push(id); return { ok: true }; }, notifyState: state => notified.push(state.characterId) };
+    const coordinator = { stopping: false,
+        fenceBot: async id => { fenced.push(id); return { ok: true }; }, releaseFence: id => notified.push(id) };
     await Runtime.enforceOne(coordinator);
     assert.deepStrictEqual(fenced, [4], 'runtime fences the actual pending member');
     assert(notified.includes(4));
@@ -226,7 +226,7 @@ async function run() {
     Runtime.send({ workerEpoch: 'social-test', post: (type, payload) => { sent.push({ type, payload: JSON.parse(JSON.stringify(payload)) }); return true; } });
     assert(sent.length >= 2);
     const remote = new View();
-    const Protocol = require('../src/GameServer/Bot/Population/ColdSimulationProtocol');
+    const Protocol = require('../src/GameServer/Bot/Population/EconomyProtocol');
     for (const { type, payload } of sent) {
         assert(Protocol.validateEnvelope(Protocol.envelope(type, 'social-test', payload), 'main').ok);
         payload.rows.forEach(s => remote.accept(s));

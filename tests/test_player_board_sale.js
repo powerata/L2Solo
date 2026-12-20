@@ -10,7 +10,7 @@ const Data = invoke('GameServer/DataCache');
 const Board = require('../src/GameServer/AfkTrade/PlayerBoardWindow');
 const Meetings = require('../src/GameServer/AfkTrade/TradeMeetingService');
 const HtmlLink = invoke('GameServer/Network/Request/HtmlLink');
-const Coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
+const Coordinator = invoke('GameServer/Bot/Population/EconomyCoordinator');
 const NativeChoice = require('./helpers/nativeMarketChoice');
 const seller = 730702, buyer = 730703, supplier = 730704;
 const point = { locX: 83396, locY: 147904, locZ: -3404 };

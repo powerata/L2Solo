@@ -5,7 +5,7 @@ const { createWorld, Database } = require('./helpers/c4QuestHarness');
 const Life = invoke('GameServer/Bot/Population/BotLifeState');
 const Afk = invoke('GameServer/AfkTrade/AfkTradeService');
 const Meetings = invoke('GameServer/AfkTrade/TradeMeetingService');
-const Coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
+const Coordinator = invoke('GameServer/Bot/Population/EconomyCoordinator');
 // A refused or missed purchase raises its failure on the row (DecisionEvents.raiseOn).
 const Events = invoke('GameServer/Bot/AI/DecisionEvents');
 const Errands = require('../src/GameServer/Bot/Population/CombinedErrandPolicy');

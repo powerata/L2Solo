@@ -413,7 +413,7 @@ try {
     const shopIds = [...new Set(invoke('GameServer/World/Generics/NpcShopBuyLists').allEntries().map(row => Number(row.selfId)))];
     const mainPrices = shopIds.map(selfId => Pricing.npcPrice({ selfId }));
     assert(shopIds.includes(1785) && Number.isFinite(Pricing.npcPrice({ selfId: 1785 })), 'Soul Ore has an NPC price on main');
-    const coldCatalog = invoke('GameServer/Bot/Population/ColdSimulationCoordinator').npcPlanningCatalogRows();
+    const coldCatalog = invoke('GameServer/Bot/Population/EconomyCoordinator').npcPlanningCatalogRows();
 
     const originalInvoke = global.invoke;
     global.invoke = (name) => {

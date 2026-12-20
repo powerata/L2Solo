@@ -2,6 +2,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const isolated = require('./helpers/isolatedSocialDatabase')('cold-raid-commit');
 require('../src/Global');
+// This fixture verifies the English raid recollection verbatim.
+invoke('GameServer/Bot/Population/PopulationConfig').speechLanguage = 'en';
 isolated.assertConfigured(options.default);
 const Database = invoke('Database');
 const Life = invoke('GameServer/Bot/Population/BotLifeState');

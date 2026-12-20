@@ -31,7 +31,10 @@ module.exports = function nativeFinder(session, parts) {
         const current = () => session.actor === actor && session.nativeFinderInviting === operation;
         // Await cold activation too. The response describes the resulting state,
         // not a stale snapshot taken before inviteBotByName completes.
-        return Promise.resolve().then(() => current() && World.inviteBotByName(session, actor, name, undefined, 'botparty'))
+        const joining = session.nativeFinderParties?.has(name);
+        return Promise.resolve().then(() => current() && (joining
+            ? World.requestJoinBotPartyByName(session, actor, name, 'botparty')
+            : World.inviteBotByName(session, actor, name, undefined, 'botparty', { isCurrent: current })))
             .then((accepted) => {
                 if (current()) Menu.renderNative(session, false, accepted ? 'Invitation processed.' : 'Invitation declined or unavailable.');
             }).catch(() => {

@@ -37,19 +37,19 @@ function setup() {
     const player = member(101, 'Player', id);
     const other = member(102, 'Friend', id);
     const hot = member(201, 'Arina', id, true);
-    const cold = { characterId: 202, name: 'Arinor', phase: 'cold', level: 40, classId: 15,
-        activity: 'hunting', stats: { clanId: 99999, generatedIndex: 2 } };
+    const second = member(202, 'Arinor', id, true);
+    const savedMember = { characterId: 204, name: 'Absent', phase: 'hot', stats: { clanId: id } };
     const outsider = member(301, 'Outsider', id + 100, true);
     const stranger = member(302, 'Stranger', id + 100);
     const service = member(203, 'Service', id, true); service.staticService = true;
     const clan = { id, name: 'TestClan', level: 3, leaderId: 101,
-        members: [player, other, hot, service].map(s => ({ id: s.actor.fetchId(), name: s.actor.fetchName() }))
-            .concat([{ id: 202, name: 'Arinor' }]) };
-    fixture = { id, player, other, hot, cold, outsider, stranger, clan };
+        members: [player, other, hot, second, service].map(s => ({ id: s.actor.fetchId(), name: s.actor.fetchName() }))
+            .concat([{ id: 204, name: 'Absent' }]) };
+    fixture = { id, player, other, hot, second, outsider, stranger, clan };
     Clan.findById = clanId => Number(clanId) === id ? clan : null;
-    Life.cachedState = botId => Number(botId) === 202 ? cold : null;
-    Manager.sessions = [hot, outsider, service];
-    World.user = { sessions: [player, other, hot, outsider, stranger, service] };
+    Life.cachedState = botId => Number(botId) === 204 ? savedMember : null;
+    Manager.sessions = [hot, second, outsider, service];
+    World.user = { sessions: [player, other, hot, second, outsider, stranger, service] };
     requests.length = 0;
     respond = async request => request.response_format.json_schema.name === 'clan_chat_route'
         ? { route: 'bot', botId: 202, intent: 'conversation', confidence: 0.99, reason: 'addressed clanmate' }
@@ -80,7 +80,7 @@ async function main() {
         });
         let f = setup();
         assert.deepStrictEqual(Chat.candidatesFor(f.id, f.player).map(entry => entry.id), [201, 202],
-            'only clan bots, including cold members with stale stats, excluding service bots');
+            'only live clan bots can speak, excluding services and saved profiles');
         f.player.partyDialogueState = { recentTurns: [{ text: 'private-party-secret' }] };
         f.player.botDialogueResponderId = 301;
         const packet = new SendPacket(0x38).writeS('Who feels like talking?').writeD(4).fetchBuffer();
@@ -94,7 +94,7 @@ async function main() {
         assert.strictEqual(f.outsider.inbox.length, 0);
         assert.strictEqual(f.player.botDialogueResponderId, 301, 'clan ownership is separate from party/tells');
         assert(!JSON.stringify(requests).includes('private-party-secret'));
-        assert.strictEqual(f.cold.phase, 'cold', 'chat never activates a background bot');
+        assert.strictEqual(Manager.findSessionById(202), f.second, 'chat keeps the existing session');
         assert.deepStrictEqual(requests[0].response_format.json_schema.schema.properties.route.enum, ['bot', 'clan', 'clarify', 'none']);
 
         requests.length = 0;
@@ -199,6 +199,25 @@ async function main() {
         f = setup();
         const Takeover = invoke('GameServer/Bot/AI/PlayerPartyTakeover');
         const takeoverRequest = Takeover.request;
+        const configured = Gateway.isConfigured;
+        try {
+            Config.speechLanguage = 'ru';
+            Gateway.isConfigured = () => false;
+            let target;
+            Takeover.request = async input => {
+                target = input.target;
+                return { ok: true, reply: 'Го с нами!' };
+            };
+            assert.equal((await send('Arina, не бери меня в пати')).reason, 'unavailable');
+            assert.equal((await send('Arina, возьми меня в пати!')).reply, 'Го с нами!');
+            assert.equal(target, f.hot);
+            assert.equal(requests.length, 0);
+        } finally {
+            Config.speechLanguage = 'en';
+            Gateway.isConfigured = configured;
+            Takeover.request = takeoverRequest;
+        }
+        f = setup();
         let takeoverCalls = 0;
         try {
             Takeover.request = async () => { takeoverCalls++; return { ok: true, reply: 'Welcome aboard.' }; };

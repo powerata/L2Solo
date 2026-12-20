@@ -116,7 +116,7 @@ function ordinaryTick() { session.plan = 'hunting'; AI.tick(session); }
         assert.equal(huntTicks, 1, 'an unseen body 7000 from the player hunts out of combat');
         playerDistance = 12000;
         session.plan = 'hunting'; AI.tick(session);
-        assert.equal(huntTicks, 1, 'a body beyond the keep radius does not hunt');
+        assert.equal(huntTicks, 2, 'distance from a player cannot suppress live hunting');
         console.log('PASS hot meeting AI ownership: walk, arrival wait, completion/cancellation, combat/death priority, actor binding and shopping continuation');
     } finally { for (const restore of restores.reverse()) restore(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

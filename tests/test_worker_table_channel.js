@@ -5,11 +5,11 @@ const { Worker } = require('worker_threads');
 
 require('../src/Global');
 
-const Protocol = require('../src/GameServer/Bot/Population/ColdSimulationProtocol');
+const Protocol = require('../src/GameServer/Bot/Population/EconomyProtocol');
 const { ColdTableChannel } = require('../src/GameServer/Bot/Population/ColdTableChannel');
 const TableMirror = require('../src/GameServer/Bot/Population/TableMirror');
 const { PAGE_BYTES } = require('../src/GameServer/Bot/Population/ColdMessagePages');
-const { ColdSimulationCoordinator } = require('../src/GameServer/Bot/Population/ColdSimulationCoordinator');
+const { EconomyCoordinator } = require('../src/GameServer/Bot/Population/EconomyCoordinator');
 const { ClanPlanningCoordinator } = require('../src/GameServer/Clan/ClanPlanningCoordinator');
 
 // The table channel: the main thread registers a table, reports
@@ -361,7 +361,7 @@ async function unitChecks() {
         const channel = new ColdTableChannel();
         const rows = new Map([[1, { id: 1, price: 10 }]]);
         channel.register('test', source(rows));
-        const coordinator = new ColdSimulationCoordinator({ tableChannel: channel });
+        const coordinator = new EconomyCoordinator({ tableChannel: channel });
         const messages = [];
         coordinator.worker = { postMessage: (message) => messages.push(message) };
         coordinator.workerEpoch = 'table-test';
@@ -383,12 +383,12 @@ async function unitChecks() {
 
 async function coldWorkerRoundTrip() {
     const epoch = 'table-channel-test';
-    const worker = new Worker(path.resolve(__dirname, '../src/GameServer/Bot/Population/ColdSimulationWorker.js'),
+    const worker = new Worker(path.resolve(__dirname, '../src/GameServer/Bot/Population/EconomyWorker.js'),
         { workerData: { workerEpoch: epoch } });
     const channel = new ColdTableChannel();
     const rows = new Map();
     channel.register('test', source(rows));
-    const coordinator = new ColdSimulationCoordinator({ tableChannel: channel });
+    const coordinator = new EconomyCoordinator({ tableChannel: channel });
     coordinator.worker = worker;
     coordinator.workerEpoch = epoch;
     const received = [];

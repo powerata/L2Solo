@@ -45,7 +45,7 @@ assert.strictEqual(mainThread.component.status, 'component_ready', 'fixture: mai
 
 // Load the real worker module graph (its invoke boundary and stubs), then run
 // the planner inside that thread.
-const workerPath = path.resolve(__dirname, '../src/GameServer/Bot/Population/ColdSimulationWorker.js');
+const workerPath = path.resolve(__dirname, '../src/GameServer/Bot/Population/EconomyWorker.js');
 const probeSource = `
 const { parentPort, workerData } = require('worker_threads');
 require(workerData.workerPath);

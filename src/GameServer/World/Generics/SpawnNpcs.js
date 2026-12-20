@@ -1,6 +1,7 @@
 'use strict';
 
 const ItemTemplateIndex = require('../../Item/ItemTemplateIndex');
+const ActorQueries = require('../ActorSpatialQueries');
 const Npc       = invoke('GameServer/Npc/Npc');
 const DataCache = invoke('GameServer/DataCache');
 const ServerResponse = invoke('GameServer/Network/Response');
@@ -15,16 +16,15 @@ const { inClientView } = invoke('GameServer/World/WorldConstants');
 
 function notifyNearby(world, npc, response = ServerResponse) {
     if (!world?.user?.sessions || !npc || npc.siegeType === 'door') return;
-    const packet = response.npcInfo(npc);
-
-    world.user.sessions.forEach((session) => {
+    let packet;
+    ActorQueries.humans(world, null, true).forEach((session) => {
         const actor = session?.actor;
         if (
             actor?.fetchIsOnline?.() === true &&
             typeof session.dataSendToMe === 'function' &&
             inClientView(actor.fetchLocX(), actor.fetchLocY(), npc.fetchLocX(), npc.fetchLocY())
         ) {
-            session.dataSendToMe(packet);
+            session.dataSendToMe(packet ??= response.npcInfo(npc));
         }
     });
 }
@@ -382,7 +382,7 @@ module.exports.respawnDelayMs = function respawnDelayMs(spawn, random = Math.ran
     return Math.round((seconds - bias + (random() * bias * 2)) * 1000);
 };
 module.exports.respawnDelayForDefinitionMs = function respawnDelayForDefinitionMs(definition, random = Math.random) {
-    const epicDelay = require('../../RaidBoss/GrandBossRules').respawnDelayMs(definition?.npc, random);
+    const epicDelay = invoke('GameServer/RaidBoss/GrandBossRules').respawnDelayMs(definition?.npc, random);
     if (epicDelay !== null) return epicDelay;
     return isRaidBossDefinition(definition)
         ? require('../../RaidBoss/RespawnPolicy').RESPAWN_DELAY_MS

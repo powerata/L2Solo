@@ -3,6 +3,8 @@ const assert = require('assert');
 require('../src/Global');
 
 const BotAI = invoke('GameServer/Bot/BotAI');
+const Choices = require('./helpers/attackDecision');
+const AttackFacts = invoke('GameServer/Bot/CombatAI/input/AttackFacts');
 const C4SkillRules = invoke('GameServer/Skills/C4SkillRules');
 const EffectStore = invoke('GameServer/Effects/EffectStore');
 const SummonerTactics = invoke('GameServer/Bot/AI/SummonerTactics');
@@ -166,7 +168,7 @@ try {
     assert.strictEqual(mageGenerics.attacks.length, 0, 'mage without a learned nuke must not melee a healthy target');
     const desperateMage = generics();
     BotAI.executePvPCombat({}, mage, npc(1101), desperateMage);
-    assert.strictEqual(desperateMage.attacks.length, 1, 'a committed PvP mage can fight with its weapon when no spell is available');
+    assert.strictEqual(desperateMage.attacks.length, 0, 'a PvP mage without a spell cannot swing its staff');
 
     const lastManaFighter = bot(0, [skill(3, { mp: 5, power: 100 })], 10);
     const pveReserve = generics();
@@ -186,7 +188,11 @@ try {
     const wallPolicy = { holdPosition: true, inRangeOnly: true };
     BotAI.executePvPCombat({}, archer, bridgeTarget, wallActions, wallPolicy);
     assert.equal(wallActions.skills.length, 0, 'the wall bow cannot use a 700-range skill on a target at 770');
+    assert.equal(wallActions.attacks.length, 0, 'a stationary archer does not order an unreachable weapon swing');
+    archer.backpack.fetchEquippedWeapon = () => ({ fetchKind: () => 'Weapon.Bow', fetchAttackRange: () => 800 });
+    BotAI.executePvPCombat({}, archer, bridgeTarget, wallActions, wallPolicy);
     assert.deepEqual(wallActions.attacks, [{ id: 1102, ctrl: true }], 'the fallback uses the equipped bow range');
+    delete archer.backpack.fetchEquippedWeapon;
     archer.skillset.skills.push(skill(101, { range: 900, mp: 5 }));
     BotAI.executePvPCombat({}, archer, bridgeTarget, wallActions, wallPolicy);
     assert.equal(wallActions.skills[0]?.selfId, 101, 'a longer shot is available from the same post');
@@ -300,41 +306,16 @@ try {
     const lastMpPvpCalls = generics();
     BotAI.executePvPCombat(partyArcherSession, lastMpArcher, npc(20202), lastMpPvpCalls);
     assert.strictEqual(lastMpPvpCalls.skills.length, 1, 'party PvP must allow the last affordable shot without a mana reserve');
-    const archerPolicy = invoke('GameServer/Bot/AI/PartyArcherCombatPolicy');
-    let archerHitting = true;
-    let archerCasting = false;
-    let archerStops = 0;
-    partyArcher.state = {
-        fetchHits: () => archerHitting, setHits: value => { archerHitting = value; },
-        fetchCasts: () => archerCasting, setCasts: value => { archerCasting = value; }
-    };
-    partyArcher.automation = { abortAll: () => { archerStops += 1; } };
     World.fetchNpcsInRadius = () => [partyMob];
-    assert.strictEqual(archerPolicy.reviewAutoAttack(partyArcherSession, partyArcher, partyMob), false,
-        'routine farming must not restart a repeating bow attack');
     tankHp = 49;
-    delete partyArcherSession.partyArcherSkillReviewAt;
-    assert.strictEqual(archerPolicy.reviewAutoAttack(partyArcherSession, partyArcher, partyMob), true,
-        'new party danger must release a repeating autoattack for an available skill');
-    assert.strictEqual(archerHitting, false, 'the following-state busy guard must allow the emergency skill');
-    assert.strictEqual(archerStops, 1);
     const emergencyCalls = generics();
     BotAI.executeCombat(partyArcherSession, partyArcher, partyMob, emergencyCalls);
-    assert.strictEqual(emergencyCalls.skills.length, 1, 'the next combat dispatch must actually select the emergency shot');
-    archerHitting = true;
+    assert.strictEqual(emergencyCalls.skills.length, 1, 'a new turn sees the tank losing HP');
     partyArcher.canUseSkill = () => false;
-    delete partyArcherSession.partyArcherSkillReviewAt;
-    assert.strictEqual(archerPolicy.reviewAutoAttack(partyArcherSession, partyArcher, partyMob), false,
-        'a skill on reuse must not interrupt the existing autoattack');
+    BotAI.executeCombat(partyArcherSession, partyArcher, partyMob, emergencyCalls);
+    assert.strictEqual(emergencyCalls.attacks.length, 1, 'the next turn reads the new reuse state');
     partyArcher.canUseSkill = () => true;
-    archerCasting = true;
-    delete partyArcherSession.partyArcherSkillReviewAt;
-    assert.strictEqual(archerPolicy.reviewAutoAttack(partyArcherSession, partyArcher, partyMob), false,
-        'the danger review must not cancel an active cast');
-    archerCasting = false;
     tankHp = 100;
-    assert.strictEqual(archerPolicy.reviewAutoAttack(partyArcherSession, partyArcher, npc(20202), { pvp: true }), true,
-        'PvP must reconsider repeating autoattacks even when the party is healthy');
     World.user = savedPartyUser;
     World.fetchNpcsInRadius = () => [];
 
@@ -358,18 +339,18 @@ try {
 
     const fatalCounter = skill(314, { name: 'Fatal Counter', mp: 5, range: 900, power: 2908, type: C4SkillRules.FATAL });
     const powerShot = skill(56, { name: 'Power Shot', mp: 5, range: 700, power: 500, semantic: { requires: { weaponsAllowed: 32 } } });
-    const fullHpFatalDecision = invoke('GameServer/Bot/AI/BotCombatUtility').select(
+    const fullHpFatalDecision = Choices.live(
         bot(37, [fatalCounter, powerShot], 100, 'Weapon.Bow', 100, 100),
         npc(11023),
         'archer'
     );
-    assert.strictEqual(fullHpFatalDecision.skill.fetchSelfId(), 56, 'a full-HP archer should not score zero-power Fatal Counter above an ordinary shot');
-    const woundedFatalDecision = invoke('GameServer/Bot/AI/BotCombatUtility').select(
+    assert.strictEqual(fullHpFatalDecision.skillId, 56, 'a full-HP archer should not score zero-power Fatal Counter above an ordinary shot');
+    const woundedFatalDecision = Choices.live(
         bot(37, [fatalCounter, powerShot], 100, 'Weapon.Bow', 10, 100),
         npc(11024),
         'archer'
     );
-    assert.strictEqual(woundedFatalDecision.skill.fetchSelfId(), 314, 'a wounded archer should prefer Fatal Counter after its missing-HP power becomes stronger');
+    assert.strictEqual(woundedFatalDecision.skillId, 314, 'a wounded archer should prefer Fatal Counter after its missing-HP power becomes stronger');
 
     const swordFighter = bot(18, [
         skill(56, { name: 'Power Shot', mp: 5, range: 700, power: 90, semantic: { requires: { weaponsAllowed: 32 } } }),
@@ -509,7 +490,10 @@ try {
     // summoner adds its own damage only while the mob is on the pet.
     const pet = { fetchId: () => 77001, controlMode: 'attack', attackTargetId: 11041, fetchLocX: () => 390, fetchLocY: () => 0,
         fetchMaxHp: () => 500, fetchHp: () => 500, state: {} };
-    const petOwner = bot(14, [], 100);
+    const blaze = new (invoke('GameServer/Model/Skill'))({ selfId: 1220, level: 1, passive: false, spell: true,
+        mp: 12, power: 20, distance: 600, hitTime: 1500 });
+    const petOwner = bot(14, [blaze], 100);
+    petOwner.fetchCollectiveMAtk = () => 100;
     petOwner.fetchId = () => 11040;
     petOwner.summon = pet;
     // hates: the mob's table, by id. The pet's hate over any hit frees the owner.
@@ -520,7 +504,12 @@ try {
     assert.strictEqual(waitSession.lastCombatDecision.action, 'summon_tanks', 'the owner holds a hit that would pass the pet\'s hate');
     const freeSession = {};
     BotAI.executeCombat(freeSession, petOwner, mobOn(pet, { 77001: 1e9 }), generics());
-    assert.notStrictEqual(freeSession.lastCombatDecision?.action, 'summon_tanks', 'the owner strikes under the pet\'s hate');
+    assert.strictEqual(freeSession.lastCombatDecision?.skillId, 1220, 'the owner casts under the pet\'s hate');
+    for (const id of [12, 14]) {
+        const emptyBookActions = generics();
+        BotAI.executeCombat({}, bot(id, [], 100), npc(11041, { hp: 1 }), emptyBookActions);
+        assert.deepEqual(emptyBookActions.attacks, [], 'an empty spellbook cannot enable a mage or summoner weapon hit');
+    }
     const retakenSession = {};
     BotAI.executeCombat(retakenSession, petOwner, mobOn(petOwner, { 11040: 1e9 }), generics());
     assert.notStrictEqual(retakenSession.lastCombatDecision?.action, 'summon_tanks', 'a lead the pet cannot soon retake: the owner under the mob fights');
@@ -714,13 +703,13 @@ try {
         skill(1235, { name: 'Area Nuke', mp: 5, power: 200, spell: true, semantic: { sourceTarget: 'area', radius: 200 } }),
         skill(1236, { name: 'Single Nuke', mp: 5, power: 20, spell: true })
     ], 100);
-    const raidSafeDecision = invoke('GameServer/Bot/AI/BotCombatUtility').select(
+    const raidSafeDecision = Choices.live(
         raidSafeMage,
         npc(11041),
         'mage',
         { avoidAreaDamage: true }
     );
-    assert.strictEqual(raidSafeDecision.skill.fetchSelfId(), 1236,
+    assert.strictEqual(raidSafeDecision.skillId, 1236,
         'raid combat must prefer single-target damage so controlled minions are not woken by AoE');
 
     const lowManaMage = bot(10, [
@@ -745,12 +734,10 @@ try {
     const soloFinisherGenerics = generics();
     const soloFinisherSession = {};
     BotAI.executeCombat(soloFinisherSession, soloFinisherMage, npc(11101, { hp: 140 }), soloFinisherGenerics);
-    assert.strictEqual(soloFinisherGenerics.skills.length, 0,
-        'a solo mage should save MP instead of nuking a target within two staff hits');
-    assert.strictEqual(soloFinisherGenerics.attacks.length, 1,
-        'a solo mage may use melee to finish a target within two ordinary hits');
-    assert.strictEqual(soloFinisherSession.lastCombatDecision.reason, 'mage_melee_finisher');
-    assert.strictEqual(soloFinisherSession.lastCombatDecision.estimatedHits, 2);
+    assert.strictEqual(soloFinisherGenerics.skills[0].selfId, 1177,
+        'a solo mage finishes even a nearly dead target with magic');
+    assert.strictEqual(soloFinisherGenerics.attacks.length, 0);
+    assert.strictEqual(soloFinisherSession.lastCombatDecision.action, 'cast_skill');
 
     const partyFinisherMage = bot(10, [
         skill(1177, { name: 'Wind Strike', mp: 8, power: 12, spell: true })
@@ -765,13 +752,13 @@ try {
     );
     assert.strictEqual(partyFinisherGenerics.skills.length, 0,
         'a party mage ordered not to cast must keep its spell unused');
-    assert.strictEqual(partyFinisherGenerics.attacks.length, 1,
-        'the same two-hit melee finisher rule must apply to a party mage');
+    assert.strictEqual(partyFinisherGenerics.attacks.length, 0,
+        'a basic attack order cannot authorize a staff swing by a party mage');
 
     const justOutsideFinisherGenerics = generics();
     BotAI.executeCombat({}, soloFinisherMage, npc(11103, { hp: 141 }), justOutsideFinisherGenerics);
     assert.strictEqual(justOutsideFinisherGenerics.skills.length, 1,
-        'a mage must cast when the target is just outside the two-hit melee threshold');
+        'a small remaining HP difference does not change the mage attack');
     assert.strictEqual(justOutsideFinisherGenerics.attacks.length, 0);
 
     const sleep = skill(1097, {
@@ -834,13 +821,9 @@ try {
             const options = { basicAttackOnly: party };
             const finishCalls = generics();
             BotAI.executeCombat(session, caster, npc(11122, { hp: 140 }), finishCalls, options);
-            assert.strictEqual(finishCalls.attacks.length, 1, `staff caster class ${classId} may finish in two hits, party=${party}`);
-            assert.strictEqual(finishCalls.skills.length, 0);
-            assert.strictEqual(session.lastCombatDecision.estimatedHits, 2);
-
-            const healthyCalls = generics();
-            BotAI.executeCombat(session, caster, npc(11123, { hp: 141 }), healthyCalls, options);
-            assert.strictEqual(healthyCalls.attacks.length, 0, `staff caster class ${classId} must not exceed the two-hit threshold, party=${party}`);
+            assert.strictEqual(finishCalls.attacks.length, 0, `no support weapon finisher for ${classId}`);
+            assert.strictEqual(finishCalls.skills.length, party ? 0 : 1);
+            assert.notEqual(session.lastCombatDecision.action, 'basic_attack');
         }
     }
 
@@ -870,9 +853,11 @@ try {
         stats: { physicalMute: true },
         durationMs: 10000
     });
-    const physicallyMutedGenerics = generics();
-    assert.strictEqual(BotAI.executeCombat({}, physicallyMutedFighter, npc(1115), physicallyMutedGenerics), false,
+    const physicallyMutedGenerics = generics(), mutedSession = {};
+    BotAI.executeCombat(mutedSession, physicallyMutedFighter, npc(1115), physicallyMutedGenerics);
+    assert.strictEqual(mutedSession.lastCombatDecision.action, 'wait',
         'physical mute must block the basic-attack fallback');
+    assert.strictEqual(mutedSession.lastCombatDecision.reason, 'physical_mute');
     assert.strictEqual(physicallyMutedGenerics.attacks.length, 0,
         'a physically muted hot bot must not bypass canAttack through AttackExec');
 
@@ -928,21 +913,24 @@ try {
     const policy = invoke('GameServer/Bot/AI/BotPvpPolicy');
     for (const id of [15, 16, 17, 29, 30, 42, 43, 97, 98]) assert(policy.supportOnly({ classId: id, level: 76 }));
     for (const id of [21, 34, 51, 52]) assert(!policy.supportOnly({ classId: id, level: 76 }));
-    assert(!policy.supportOnly({ classId: 15, level: 19 }));
+    assert(policy.supportOnly({ classId: 15, level: 19 }), 'the current profession determines permission, even below transfer level');
     for (const [classId, threshold, old, learned] of [
         [11, 20, 1177, 1220], [12, 40, 1220, 1230], [27, 40, 1175, 1235], [40, 40, 1178, 1239],
         [9, 40, 56, 19], [24, 40, 56, 19], [37, 40, 56, 19], [8, 40, 16, 263]
     ]) {
         const trainee = bot(classId, [skill(old)]);
         trainee.level = threshold;
-        const ids = () => policy.kit(trainee).attacks.map(s => s.fetchSelfId());
+        const ids = () => {
+            const facts = AttackFacts.live(trainee, null, 'dps', { pvp: true });
+            return facts.book.damage.map(s => s.selfId).filter(id => !facts.retired.has(id));
+        };
         assert.deepStrictEqual(ids(), [old], 'no replacement learned yet');
         trainee.skillset.skills.push(skill(learned));
         assert.deepStrictEqual(ids(), [learned], 'learning invalidates cached PvP choices');
         trainee.level--;
         assert.deepStrictEqual(new Set(ids()), new Set([old, learned]), 'threshold applies to this profession');
         const profile = { classId, level: threshold, skills: [{ selfId: old }, { selfId: learned }] };
-        assert.deepStrictEqual(policy.coldProfile(profile).skills, [{ selfId: learned }]);
+        assert.deepStrictEqual([...AttackFacts.cold(profile, { pvp: true }).retired].filter(id => id === old), [old]);
         assert.strictEqual(profile.skills.length, 2, 'shared PvE profile is intact');
     }
     const promoted = bot(92, [skill(56, { power: 9999 }), skill(19)], 100, 'Weapon.Bow');

@@ -216,7 +216,7 @@ function restockOf(state) {
     // and the guaranteed batch instead of pinning the retired forced choice.
     const native = await require('./helpers/workerEconomyDecision')(huntingState);
     assert.deepStrictEqual(native.materials, []);
-    const decisions = invoke('GameServer/Bot/Population/ColdSimulationCoordinator').economyDecisions;
+    const decisions = invoke('GameServer/Bot/Population/EconomyCoordinator').economyDecisions;
     decisions.accept(character.id, native.decision);
     const beforeWarehouse = await Database.fetchWarehouseItems(character.id);
     assert.deepStrictEqual(ColdSafeEnchantService.warehouseRequests(huntingState, beforeWarehouse), []);

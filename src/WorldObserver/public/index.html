@@ -58,8 +58,6 @@
                 <div class="filter-strip" id="filterStrip">
                     <button class="filter is-active" data-phase="all">Adventurers <span class="filter-count" data-count-for="all">0</span></button>
                     <button class="filter" data-phase="hot">Active <span class="filter-count" data-count-for="hot">0</span></button>
-                    <button class="filter" data-phase="warm">Background <span class="filter-count" data-count-for="warm">0</span></button>
-                    <button class="filter" data-phase="cold">Elsewhere <span class="filter-count" data-count-for="cold">0</span></button>
                     <button class="filter" data-phase="players">Players <span class="filter-count" data-count-for="players">0</span></button>
                     <button class="filter raid-boss-filter" data-phase="raidbosses"><i class="legend-dot raid-boss"></i>Raid bosses <span class="filter-count" data-count-for="raidbosses">0</span></button>
                 </div>
@@ -145,8 +143,6 @@
                 <div class="map-hint">Select a cluster to zoom in · drag to pan · scroll to zoom</div>
                 <div class="map-legend" aria-label="Map legend">
                     <span><i class="legend-dot hot"></i>active</span>
-                    <span><i class="legend-dot warm"></i>background</span>
-                    <span><i class="legend-dot cold"></i>elsewhere</span>
                     <span><i class="legend-dot player"></i>player</span>
                     <span><i class="legend-dot pk"></i>PK</span>
                     <span><i class="legend-dot raid-boss"></i>raid boss</span>
@@ -325,6 +321,10 @@
             <div class="clan-workspace">
                 <section class="clan-directory" aria-label="Clan directory">
                     <div class="clan-controls">
+                        <details class="clan-ai-budget" id="clanAiBudget" hidden>
+                            <summary></summary>
+                            <div></div>
+                        </details>
                         <div class="ranking-tabs" id="clanSortTabs" role="group" aria-label="Clan sort order">
                             <button class="ranking-tab is-active" type="button" aria-pressed="true" data-clan-sort="level">Level</button>
                             <button class="ranking-tab" type="button" aria-pressed="false" data-clan-sort="members">Members</button>
@@ -366,6 +366,7 @@
     <script src="/observer/spaRouter.js"></script>
     <script src="/observer/uiLanguage.js"></script>
     <script src="/observer/relationships.js"></script>
+    <script src="/observer/clanResources.js"></script>
     <script src="/observer/clanWars.js"></script>
     <script src="/observer/profileData.js"></script>
     <script src="/observer/mapAtlas.js"></script>

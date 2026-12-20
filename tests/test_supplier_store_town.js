@@ -9,6 +9,7 @@ const assert = require('assert');
 const fs = require('fs');
 
 process.env.L2NODE_PROGRESSION_RATE = 'x50';
+process.env.BOT_GLOBAL_MARKET = 'false'; // Local suppliers restock at their assigned town.
 require('./helpers/databaseIsolation');
 const isolated = require('./helpers/isolatedSocialDatabase')('supplier-store-town');
 require('../src/Global');
@@ -124,7 +125,7 @@ const near = (actual, expected, label) => assert(Math.abs((actual || 0) - expect
     crafter = await standing(crafter, 'Dark Elven Village');
     // Before any restock it has no store town: its shop opens where it stands.
     let listed = await Market.listOnBoard(crafter, { decided: Market.saleDecision(crafter, { now }), now });
-    assert.strictEqual(Afk.findOwnerProjection(id)?.shop?.town, 'Dark Elven Village', `a shop in the Dark Elven Village (${listed.reason})`);
+    assert.strictEqual(Afk.findOwnerShop(id)?.town, 'Dark Elven Village', `a shop in the Dark Elven Village (${listed.reason})`);
 
     // Its restock in the Dark Elven Village seats it in Gludin; a sale there sends it to Gludin with its lines.
     crafter = await Cold.crafterStock(await standing(LifeState.cachedState(id), 'Dark Elven Village'));
@@ -132,14 +133,14 @@ const near = (actual, expected, label) => assert(Math.abs((actual || 0) - expect
     crafter = await LifeState.upsertState(crafter, 'store_town_fixture') || crafter;
     listed = await Market.listOnBoard(crafter, { decided: Market.saleDecision(crafter, { now }), now });
     assert.strictEqual(listed.shopTown, 'Gludin', 'it takes its lines to Gludin');
-    assert.strictEqual(Afk.findOwnerProjection(id)?.shop?.town, 'Dark Elven Village', 'its shop stays until it stands in Gludin');
+    assert.strictEqual(Afk.findOwnerShop(id)?.town, 'Dark Elven Village', 'its shop stays until it stands in Gludin');
 
     // In Gludin: its restock stocks Gludin's D soulshots, its shop moves there with them.
     crafter = await Cold.crafterStock(await standing(LifeState.cachedState(id), 'Gludin'));
     crafter = await LifeState.upsertState(crafter, 'store_town_fixture') || crafter;
     listed = await Market.listOnBoard(crafter, { decided: Market.saleDecision(crafter, { now }), now });
     assert.strictEqual(listed.shopTown, null, `it lists where it stands (${listed.reason || ''})`);
-    const shop = Afk.findOwnerProjection(id)?.shop;
+    const shop = Afk.findOwnerShop(id);
     assert(shop && shop.town === 'Gludin', `its shop stands in Gludin (${shop?.town})`);
     assert.strictEqual(Afk.ownerRecords(id).filter(record => record.kind === 'shop').length, 1, 'one shop, the old one closed');
     const shots = shop.lines.filter(line => Number(line.selfId) === D_SS);

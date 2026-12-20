@@ -20,34 +20,39 @@ function replace(object, key, value) { const old = object[key]; saved.push(() =>
 // x < 4000 is inside the party's spot; a bot with `town` stands in a town.
 function actor(id, x = 0, kind = null) {
     return { x, hp: 100, town: false, fetchId: () => id, fetchSelfId: () => id, fetchKind: kind ? () => kind : undefined,
+        fetchClassId: () => kind ? undefined : id === 2 ? 5 : 2,
+        fetchCollectivePAtk: () => 1000, fetchCollectivePDef: () => 1000,
+        backpack: kind ? undefined : { fetchTotalWeaponKind: () => 'Weapon.Bow' },
+        fetchMostHated: kind ? () => null : undefined,
         fetchLocX() { return this.x; }, fetchLocY: () => 0, fetchLocZ: () => 0,
         fetchHp() { return this.hp; }, fetchMaxHp: () => 100, fetchMp: () => 100, fetchMaxMp: () => 100,
         fetchLevel: () => 20, fetchIsOnline: () => true, isDead() { return this.hp <= 0; },
         state: { seated: false, casts: false, fetchSeated() { return this.seated; }, setSeated(v) { this.seated = v; },
+            fetchDead: () => false, fetchAnimated: () => false, fetchHits: () => false,
+            fetchPickinUp: () => false, fetchTowards: () => false,
             fetchCasts() { return this.casts; }, setCasts(v) { this.casts = v; } },
         automation: { replenishVitals() {}, abortAll() {} },
         select({ id }) { this.targetId = id; }, unselect() { this.targetId = undefined; },
-        fetchDestId() { return this.targetId; }, clearDestId() { this.targetId = undefined; },
+        fetchDestId() { return this.targetId; }, setDestId(id) { this.targetId = id; }, clearDestId() { this.targetId = undefined; },
         moveTo(coords) { this.moved = true; this.move = coords; } };
 }
 try {
     replace(Geo, 'canWalkStraight', () => true);
     const group = [1, 2, 3].map(id => ({ accountId: `bot_hot_anchor_${id}`, fetchAccountId() { return this.accountId; },
-        hotBackgroundPartyId: 'anchor', actor: actor(id), dataSendToOthers() {}, dataSendToMeAndOthers() {} }));
+        hotBackgroundPartyId: 'anchor', botSession: true, actor: actor(id), dataSendToOthers() {}, dataSendToMeAndOthers() {} }));
     const [leader, healer, follower] = group;
     const party = { partyId: 'anchor', leaderId: 1, memberIds: [1, 2, 3], status: 'hot', spotId: 'S',
         stats: { objective: { npcId: 20 } } };
     const spot = { id: 'S', arrivalPoints: [] };
     replace(Parties, 'find', () => party);
     replace(World, 'user', { sessions: [], revision: 0 });
-    group.forEach(session => World.insertUser(session));
+    group.forEach(session => { session.actor.session = session; World.insertUser(session); });
     replace(World, 'fetchNpcsInRadius', () => []);
     replace(Awareness, 'npcThreateningActor', s => s.incoming || null);
     replace(Restrictions, 'canUseBasicAction', () => true);
     replace(Restrictions, 'canMove', () => true);
     replace(Raid, 'isProtectedRaidEntity', () => false);
     replace(Tactics, 'stop', () => {});
-    replace(Tactics, 'support', () => false);
     replace(Spots, 'findById', () => spot);
     replace(Spots, 'containsLocation', (_spot, point) => point.locX < 4000);
     replace(TownTransit, 'townAt', a => a.town ? 'Giran' : null);
@@ -56,8 +61,8 @@ try {
     replace(Travel, 'start', (s, a, to, at) => { travel.start.push([s, a, to, at]); return startResult; });
     replace(Travel, 'tick', (s) => { travel.tick.push(s); return true; });
     const attacks = [];
-    const AI = { executeCombat(s, _bot, target) { attacks.push([s, target]); } };
-    const tick = (s, now = 20000) => Party.tick(s, s.actor, Generics, AI, now);
+    replace(Generics, 'attackExec', (s, _bot, order) => attacks.push([s, order.id]));
+    const tick = (s, now = 20000) => Party.tick(s, s.actor, Generics, {}, now);
 
     // A member restarted in town is not waited for: the leader keeps searching.
     follower.actor.x = 50000; follower.actor.town = true;
@@ -175,7 +180,7 @@ try {
     healer.incoming = fieldMob;
     tick(leader, 32000);
     assert.strictEqual(travel.start.length, 0, 'return waits for a nearby companion under attack');
-    assert.strictEqual(attacks.at(-1)?.[1], fieldMob, 'the group defends before returning');
+    assert.strictEqual(attacks.at(-1)?.[1], fieldMob.fetchId(), 'the group defends before returning');
     assert(leader.backgroundPartyReturn, 'combat does not consume the pending return');
     healer.incoming = null;
     fieldMob.hp = 0;
@@ -197,7 +202,8 @@ try {
     replace(World, 'fetchNpcsInRadius', () => [farmMob]);
     leader.nextBackgroundTargetScanAt = 0;
     group.forEach(s => tick(s, 36000));
-    assert(group.every(s => s.backgroundPartyReturn === undefined && s.lastDecision.action === 'party_hunt'),
+    assert(group.every(s => s.backgroundPartyReturn === undefined && s.lastDecision.action === 'basic_attack'
+        && s.lastDecision.targetId === farmMob.fetchId()),
         'the complete restored roster resumes farming after arrival');
 
     // A return marker cannot redirect a different party or an updated route.
@@ -226,8 +232,8 @@ try {
     assert(Revival.partyCombatInProgress(leader), 'the actual combat projection sees the separated leader under attack');
     attacks.length = 0;
     tick(healer, 38000);
-    assert.strictEqual(healer.lastDecision.action, 'party_hunt', 'the healer helps its nearby leader despite the distant arrival');
-    assert.strictEqual(attacks.at(-1)?.[1], attackingLeader);
+    assert.strictEqual(healer.lastDecision.action, 'basic_attack', 'the healer helps its nearby leader despite the distant arrival');
+    assert.strictEqual(attacks.at(-1)?.[1], attackingLeader.fetchId());
     assert(!healer.actor.moved, 'the healer does not abandon the local fight to regroup across the map');
     follower.nextBackgroundTargetScanAt = 0;
     tick(follower, 38000);
@@ -278,7 +284,8 @@ try {
     tick(leader, 41000);
     assert.strictEqual(leader.spotRelocation, undefined, 'party combat cancels SoE before the casting early return');
     assert.strictEqual(leader.actor.state.fetchCasts(), false);
-    assert.strictEqual(leader.lastDecision.action, 'party_hunt', 'the former caster immediately helps its companion');
+    assert.strictEqual(leader.lastDecision.action, 'basic_attack', 'the former caster immediately helps its companion');
+    assert.strictEqual(attacks.at(-1)?.[1], attackingHealer.fetchId());
     interruptedCast.fn();
     assert.strictEqual(leader.actor.x, 50000, 'the cancelled SoE callback cannot teleport out of the fight');
     assert.strictEqual(leader.spotRelocation, undefined);
@@ -313,7 +320,7 @@ try {
     replace(World, 'fetchNpcsInRadius', () => [farmMob]);
     leader.nextBackgroundTargetScanAt = 0;
     group.forEach(s => tick(s, 44000));
-    assert(group.every(s => s.lastDecision.action === 'party_hunt' && !s.backgroundPartyReturn),
+    assert(group.every(s => s.lastDecision.action === 'basic_attack' && s.lastDecision.targetId === farmMob.fetchId() && !s.backgroundPartyReturn),
         'farming resumes after interrupted real channels eventually complete');
     console.log('Hot background party anchor: roster wait, regroup and return from town or player party passed');
 } finally { saved.reverse().forEach(restore => restore()); }

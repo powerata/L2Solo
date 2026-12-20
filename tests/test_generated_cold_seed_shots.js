@@ -8,7 +8,7 @@ fixture.assertConfigured(options.default);
 process.on('exit', () => fs.rmSync(fixture.directory, { recursive: true, force: true }));
 const Database = invoke('Database');
 const Data = invoke('GameServer/DataCache');
-const Seeder = invoke('GameServer/Bot/Population/GeneratedColdSeeder');
+const Seeder = invoke('GameServer/Bot/Population/PopulationSeeder');
 const Planner = invoke('GameServer/Bot/Population/PopulationSeedPlanner');
 const SpotProfiles = invoke('GameServer/Bot/Population/SpotProfiles');
 const Config = invoke('GameServer/Bot/Population/PopulationConfig');

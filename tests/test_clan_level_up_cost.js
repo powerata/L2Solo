@@ -24,7 +24,7 @@ function seedDatabase() {
         seed.prepare(`INSERT INTO characters(id, username, name, classId, race, level, maxHp, maxMp, sex, face, hair, hairColor,
             locX, locY, locZ, clanId, sp) VALUES (?, 'bot_pop_levelcost', ?, 0, 0, 30, 500, 250, 0, 0, 0, 0, 0, 0, 0, ?, ?)`).run(leaderId, `Lead${leaderId}`, clanId, sp);
         seed.prepare(`INSERT INTO bot_life_state(characterId, accountName, characterName, level, adena, activity, phase,
-            inventorySummary, statsJson, updatedAt, sp) VALUES (?, 'bot_pop_levelcost', ?, 30, 0, 'hunting', 'cold', '{}', '{}', 1, ?)`).run(leaderId, `Lead${leaderId}`, sp);
+            inventorySummary, statsJson, updatedAt, sp) VALUES (?, 'bot_pop_levelcost', ?, 30, 0, 'hunting', 'hot', '{}', '{}', 1, ?)`).run(leaderId, `Lead${leaderId}`, sp);
         seed.prepare('INSERT INTO clans(id, name, level, leaderId) VALUES (?, ?, ?, ?)').run(clanId, `Cost${clanId}`, level, leaderId);
         seed.prepare(`INSERT INTO clan_simulation_clans(clanId, mode, stateJson, createdAt, updatedAt)
             VALUES (?, 'autonomous', '{"mode":"autonomous","warehouseRevision":0}', 0, 0)`).run(clanId);

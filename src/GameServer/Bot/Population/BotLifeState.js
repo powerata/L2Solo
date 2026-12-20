@@ -2,17 +2,13 @@ const FailureLog = require('../../../FailureLog');
 const ClanGear = require('../../Items/ClanGear');
 const ClanMembershipPolicy = require('../../Clan/ClanMembershipPolicy');
 const LifeStateCache = require('./LifeStateCache');
-const ColdClock = require('./ColdClock');
 const CharacterLocationRuntime = require('../../World/CharacterLocationRuntime');
 const RefreshPartyMemberships = require('../../World/PartyMembershipPublication');
 const ShopPlaces = require('../Economy/ShopPlaces');
-const { isMainThread } = require('node:worker_threads');
 const Database = invoke('Database');
-const { CLIENT_VISIBILITY_RADIUS } = invoke('GameServer/World/WorldConstants');
 const Metrics  = invoke('GameServer/Bot/Population/PopulationMetrics');
 const DataCache = invoke('GameServer/DataCache');
 const Config = invoke('GameServer/Bot/Population/PopulationConfig');
-const Consumption = require('../Economy/ConsumptionDiagnostics');
 const Diagnostics = require('../Economy/EconomyDiagnostics');
 const Trace = require('../DecisionTrace');
 const DecisionEvents = require('../AI/DecisionEvents');
@@ -22,15 +18,11 @@ const ItemDisposition = invoke('GameServer/Bot/Economy/ItemDisposition');
 const SpotService = invoke('GameServer/Bot/AI/SpotService');
 const BotEnemyMemory = invoke('GameServer/Bot/AI/BotEnemyMemory');
 const MerchantStoreConfigs = invoke('GameServer/Bot/MerchantStoreConfigs');
-const { WorkerCommandAdmissionRefusal, checkWorkerCommandAdmission } = require('./WorkerCommandAdmission');
-const NativeWriteCheckpoint = require('./NativeWriteCheckpoint');
-const Uptime = require('./Uptime');
 const EconomyCommit = require('../Economy/EconomyCommit');
 const SavedStats = require('../SavedStats');
 const ProductionPolicy = require('../Economy/ProductionPolicy');
 
 const TABLE = 'bot_life_state';
-const BotClassProgression = invoke('GameServer/Bot/BotClassProgression');
 const BotRoles = invoke('GameServer/Bot/AI/BotRoles');
 const BotEquipmentCompatibility = invoke('GameServer/Bot/AI/BotEquipmentCompatibility');
 const GearAcquisitionPlanner = invoke('GameServer/Bot/AI/GearAcquisitionPlanner');
@@ -39,7 +31,6 @@ const InventorySummary = invoke('GameServer/Bot/Population/InventorySummary');
 const RoundLoot = invoke('GameServer/Bot/Population/RoundLoot');
 const SpotRiskPolicy = invoke('GameServer/Bot/Population/SpotRiskPolicy');
 const WorldAreaCatalog = invoke('GameServer/World/WorldAreaCatalog');
-const ProgressionCap = invoke('GameServer/Progression/ProgressionCap');
 const workerProjectorRole = CharacterLocationRuntime.workerProjectorRole();
 const cache = new LifeStateCache({ locationIndex: CharacterLocationRuntime.index, workerProjectorRole });
 const marketCounts = new Map();
@@ -47,25 +38,6 @@ const marketCounts = new Map();
 const pendingWrites = new Map();
 const changeListeners = new Set();
 const marketReviewListeners = new Set();
-// Pending ids only: each initial/new cold cache entry is examined once.
-const classMigrationCandidates = new Map();
-const classMigrationListeners = new Set();
-function notifyClassMigrationPending() {
-    for (const listener of classMigrationListeners) listener(classMigrationCandidates.size);
-}
-cache.subscribePublications(({ characterId, state, previousState }) => {
-    if (workerProjectorRole) return;
-    const id = Number(characterId);
-    if (state?.phase !== 'cold') {
-        if (classMigrationCandidates.delete(id)) notifyClassMigrationPending();
-        return;
-    }
-    if (previousState?.phase === 'cold') return;
-    if (classProgressionNeeded(state, Number(state.stats?.classId || 0), Number(state.level || 1))) {
-        classMigrationCandidates.set(id, Number(state.updatedAt || 0));
-        notifyClassMigrationPending();
-    }
-});
 // The lifecycles a bot's own row carries (its party request, its clan errands, a stay trip's return ticket), traced at
 // the commit that changes them: every committed state lands here (a step's commit, a main write, a native reply), a
 // projection never does; the boot's load (no state before) is no event. A stay trip's expiry and a town arrival are
@@ -100,7 +72,7 @@ function isCriticalSnapshotReason(reason = '', state = null) {
     return /death|dead|loot|drop|adena|inventory|market|trade|economy|shop|warehouse|sell|buy|purchase|equip|equipment|handoff|revive|resurrect/i.test(String(reason));
 }
 
-function notifyColdSnapshot(state, reason = 'state_changed', options = {}) {
+function notifySnapshot(state, reason = 'state_changed') {
     invoke('GameServer/Clan/ClanService').syncColdMember(state);
     changeListeners.forEach((listener) => {
         try {
@@ -109,18 +81,9 @@ function notifyColdSnapshot(state, reason = 'state_changed', options = {}) {
             FailureLog.note('botlife.change_listener', error);
         }
     });
-    if (!state?.characterId || state.phase !== 'cold') return;
-    const critical = options.critical === true || isCriticalSnapshotReason(reason, state);
-    const handle = setImmediate(() => {
-        try {
-            const coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
-            coordinator.markDirty?.(state, { reason, critical });
-        } catch (_) {
-            // The coordinator may not be loaded during the first state-table
-            // hydration pass. The next worker bootstrap snapshot is complete.
-        }
-    });
-    handle.unref?.();
+    if (!state?.characterId || state.phase !== 'hot') return;
+    const session = invoke('GameServer/World/World').registeredActorById?.(state.characterId)?.session;
+    if (session?.botSession) notifyNearFacts(session, reason);
 }
 
 // A near body's fight on its row (session.coldLifeState), recorded as a far round's
@@ -156,7 +119,6 @@ function recordNearFight(session, state, { won = false, died = false, pvp = fals
 // (session.nearPost: the turn's reasons), so it reads the body after every change
 // of the turn (a loot of several kinds is one post) and its facts are detected
 // once against the previous post: no situation is lost, the latest bag wins.
-// The far poster's gate above stays for far bots.
 // Does this body post its facts at all (a bot's own body, not an arena copy)? An
 // activating one posts once activated.
 const nearPosts = session => !!session?.accountId?.startsWith?.('bot_') && session.arenaEphemeral !== true;
@@ -216,7 +178,7 @@ function notifyNearFacts(session, reason) {
             DecisionEvents.detectNear(session, row, invoke('GameServer/Bot/Economy/BotAfkMarketService').buyOrderEscrow(row.characterId));
             if (session.nearRaise) row.raise = DecisionEvents.postedBag(session);
             // lazy: cycle the coordinator requires this module at its top.
-            invoke('GameServer/Bot/Population/ColdSimulationCoordinator').markDirty(row,
+            invoke('GameServer/Bot/Population/EconomyCoordinator').markDirty(row,
                 { reason: label, critical: isCriticalSnapshotReason(label, row) || row.raise?.named === true
                     || !!spotReason, near: true });
         } catch (error) {
@@ -229,15 +191,6 @@ function notifyNearFacts(session, reason) {
 
 function now() {
     return Date.now();
-}
-
-function hasStaleRateModelPlan(state) {
-    const plan = state?.stats?.equipmentPlan;
-    return state?.activity === 'hunting'
-        && plan?.status === 'active'
-        && plan?.expectedKills !== null
-        && plan?.expectedKills !== undefined
-        && Number(plan.rateModelVersion || 0) < GearAcquisitionPlanner.RATE_MODEL_VERSION;
 }
 
 function safeJson(value) {
@@ -505,9 +458,6 @@ function equipmentCompletionSignal(state = {}) {
 // load is always a process restart (the launcher loads saves only while the
 // server is stopped), so a key here never outlives its database.
 const ENQUEUED_ADVANCE_LIMIT = 4096;
-// A far bot counts as overdue (coldDue) past this: a step takes 2-5 s from
-// its due time to its commit on main (user 2026-10-20).
-const COLD_OVERDUE_MS = 10000;
 const enqueuedAdvanceKeys = new Set();
 
 function enqueueEquipmentGoalAdvance(signal) {
@@ -536,10 +486,6 @@ function enqueueEquipmentGoalAdvance(signal) {
         FailureLog.note('botlife.clan_advance_enqueue', error);
         return null;
     });
-}
-
-function enqueueEquipmentGoalAdvanceForState(state = {}) {
-    return enqueueEquipmentGoalAdvance(equipmentCompletionSignal(state));
 }
 
 function hasEquippedTwoHandedWeapon(state = {}) {
@@ -599,7 +545,7 @@ function marketPurchaseBlocker(state = {}, offer = {}, qty = 1, { commanded = fa
     const count = Number(qty);
     const template = itemTemplate(selfId);
     if (!template || !Number.isSafeInteger(count) || count <= 0) return null;
-    if (require('../../Inventory/ArrowStock').admitted(state, selfId, count) < count) return 'arrow_stock_limit';
+    if (invoke('GameServer/Inventory/ArrowStock').admitted(state, selfId, count) < count) return 'arrow_stock_limit';
     if (commanded) return null;
     const slot = Number(template.etc?.slot || 0);
     if (slot <= 0) return null;
@@ -730,7 +676,7 @@ function normalize(row) {
         exp: Number(row.exp || 0),
         sp: Number(row.sp || 0),
         adena: Number(row.adena || 0),
-        phase: row.phase || 'cold',
+        phase: row.phase || 'hot',
         activity: row.activity || 'hunting',
         homeRegion: row.homeRegion || null,
         currentRegion: row.currentRegion || null,
@@ -749,7 +695,6 @@ function normalize(row) {
         levelBand: row.targetLevelBand || null,
         timing: {
             activityStartedAt: row.activityStartedAt ? Number(row.activityStartedAt) : null,
-            nextResolveAt: row.nextResolveAt ? Number(row.nextResolveAt) : null,
             lastResolvedAt: row.lastResolvedAt ? Number(row.lastResolvedAt) : null,
             lastHotAt: row.lastHotAt ? Number(row.lastHotAt) : null
         },
@@ -777,30 +722,6 @@ function movedSimulation(current, written) {
     const revision = Number(written?.simulationRevision);
     if (!Number.isSafeInteger(revision) || Number(current.simulation?.revision || 0) >= revision) return current.simulation;
     return { ...current.simulation, revision };
-}
-
-// A market purchase that failed after its save writes the bot's state from
-// before it back (applyMarketPurchase's own compensation; NPC and configured
-// merchant purchases only, board deals are one transaction).
-function rewriteMarketState(state, reason) {
-    if (!state?.characterId || !state.inventory) return Promise.resolve(null);
-    const nextState = {
-        ...state,
-        stats: { ...(state.stats || {}), lastReason: reason },
-        updatedAt: now()
-    };
-    const row = rowFromState(nextState);
-    return save(row)
-        .then(() => syncInventorySummary(row.characterId, nextState.inventory, 'market_restore'))
-        .then(() => {
-            const snapshot = normalize(row);
-            cache.set(snapshot.characterId, snapshot);
-            notifyColdSnapshot(snapshot, 'market_sale', { critical: true });
-            return snapshot;
-        }).catch((error) => {
-            FailureLog.note('botlife.market_rollback', error);
-            return null;
-        });
 }
 
 function recordFromSession(session, phase, reason = '') {
@@ -832,9 +753,7 @@ function recordFromSession(session, phase, reason = '') {
         clanInventoryRevision: Number(cache.get(characterId)?.stats?.clanInventoryRevision || 0),
         clanMembershipVersion: Number(cache.get(characterId)?.stats?.clanMembershipVersion || 0),
         classId: actor.fetchClassId ? Number(actor.fetchClassId()) : null,
-        // A freshly spawned bot may cool before it has gone through a cold
-        // resolve. Persist the completed profile here so it is never picked
-        // up by the one-off legacy migration on a later restart.
+        ...(session.partyHistory ? { partyHistory: session.partyHistory } : {}),
         classProgressionLevel: actor.fetchLevel(),
         classProgressionClassId: actor.fetchClassId ? Number(actor.fetchClassId()) : null,
         clanId: cache.get(characterId)?.stats?.clanMembershipVersion
@@ -860,7 +779,7 @@ function recordFromSession(session, phase, reason = '') {
                     && session.companionShopping.meetingToken.length <= 80 ? session.companionShopping.meetingToken : null,
                 itemSelfId: Number(session.companionShopping.itemId || 0) || null,
                 amount: Number(session.companionShopping.amount || 0) || null,
-                phase: session.supplyErrandPhase || 'cold',
+                phase: session.supplyErrandPhase || 'shopping',
                 startedAt: Number(session.companionShopping.startedAt || 0) || null,
                 expiresAt: Number(session.companionShopping.expiresAt || 0) || null
             }
@@ -884,7 +803,6 @@ function recordFromSession(session, phase, reason = '') {
         activity: session.plan || 'hunting',
         phase,
         activityStartedAt: timestamp,
-        nextResolveAt: null,
         lastResolvedAt: null,
         lastHotAt: phase === 'hot' ? timestamp : null,
         locX: loc.locX,
@@ -928,9 +846,8 @@ function rowFromState(state) {
         currentRegion: persistedState.currentRegion || null,
         spotId: persistedState.spotId || null,
         activity: persistedState.activity || 'hunting',
-        phase: persistedState.phase || 'cold',
+        phase: persistedState.phase || 'hot',
         activityStartedAt: Math.ceil(persistedState.timing?.activityStartedAt || 0) || null,
-        nextResolveAt: Math.ceil(persistedState.timing?.nextResolveAt || 0) || null,
         lastResolvedAt: Math.ceil(persistedState.timing?.lastResolvedAt || 0) || null,
         lastHotAt: Math.ceil(persistedState.timing?.lastHotAt || 0) || null,
         locX: persistedState.loc?.locX || 0,
@@ -965,17 +882,19 @@ function rowFromState(state) {
     return row;
 }
 
-// The session's own snapshots carry the authority of its row just saved
-// (phase, revision, hot time): after markHot what the actor writes from them (a
-// hot merchant's sale, its haggling) keeps the row hot and passes the economy
-// admission, though markHot's save moved the far row's revision and stamped its
-// hot time; a cold job's older snapshot is still rejected by save(); after the
-// hand-back a late write that copies the phase from them stays cold.
+// The database retains the latest completed trade even if the actor saved
+// an older decision. Advance its receipt and revision together. Keep the
+// session's current intentions and the in-flight shopping errand intact.
 function setSessionSnapshotsAuthority(session, saved) {
     const { phase, simulation } = saved, lastHotAt = saved.timing?.lastHotAt ?? null;
     for (const key of ['coldLifeState', 'coldMarketState', 'coldCraftState']) {
-        if (session?.[key]) session[key] = { ...session[key], phase, simulation,
-            timing: { ...session[key].timing, lastHotAt } };
+        const previous = session?.[key];
+        if (!previous) continue;
+        const stats = { ...previous.stats };
+        if (saved.stats?.economyCommit) stats.economyCommit = saved.stats.economyCommit;
+        else delete stats.economyCommit;
+        session[key] = { ...previous, phase, simulation, stats,
+            timing: { ...previous.timing, lastHotAt } };
     }
     RefreshPartyMemberships([session], invoke);
 }
@@ -1042,11 +961,11 @@ function save(row, options = {}) {
     const statement = [
         saveSql ||= `INSERT INTO ${TABLE} (
             characterId, accountName, characterName, level, exp, sp, adena, homeRegion, currentRegion,
-            spotId, activity, phase, activityStartedAt, nextResolveAt,
+            spotId, activity, phase, activityStartedAt,
             lastResolvedAt, lastHotAt, locX, locY, locZ, hp, maxHp, mp, maxMp,
             targetLevelBand, deathCount, partyId, inventorySummary, statsJson, updatedAt,
             nameGeneratorVersion, appearanceVersion, mindJson
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(characterId) DO UPDATE SET
             -- The indexed columns the row does not already hold (Database.saveBotLifeState).
             ${Database.HELD_ROW_SET}
@@ -1088,23 +1007,10 @@ function save(row, options = {}) {
                     (SELECT symbolId FROM character_hennas WHERE characterId = excluded.characterId AND slot = 1),
                     (SELECT symbolId FROM character_hennas WHERE characterId = excluded.characterId AND slot = 2),
                     (SELECT symbolId FROM character_hennas WHERE characterId = excluded.characterId AND slot = 3))`)},
-            -- The mind rides under the same guard as the body: a near bot's
-            -- mind on main is the worker's copy, the next save carries the
-            -- same copy, and a refused save is a stale actor snapshot, so a
-            -- second unguarded statement would buy nothing. Over a far row
-            -- (old phase cold) the revision fences it: a save built on the
-            -- row's revision writes its mind (a worker packet main applies
-            -- for a lifecycle step, a purchase's money); one built on an
-            -- older copy (the row moved past it since) keeps the row's. The
-            -- hot->cold hand-off (old phase hot) carries main's. RETURNING
-            -- hands the written mind back, so the cache and the snapshot the
-            -- worker receives carry the row's.
-            mindJson = CASE WHEN ${TABLE}.phase = 'cold' AND ${TABLE}.simulationRevision > ?
-                THEN ${TABLE}.mindJson ELSE excluded.mindJson END,
+            mindJson = excluded.mindJson,
             updatedAt = excluded.updatedAt,
-            -- A main write to a far row moves its revision: a worker step
-            -- begun before it is refused stale_revision and rebases.
-            ${Database.MOVE_FAR_REVISION}
+            -- A full save invalidates decisions that still see the previous cached snapshot.
+            simulationRevision = simulationRevision + 1
         WHERE COALESCE(json_extract(${TABLE}.statsJson, '$.clanInventoryRevision'), 0)
               <= COALESCE(json_extract(excluded.statsJson, '$.clanInventoryRevision'), 0)
           AND COALESCE(json_extract(${TABLE}.statsJson, '$.clanLevelSpVersion'), 0)
@@ -1125,7 +1031,6 @@ function save(row, options = {}) {
             row.activity,
             row.phase,
             row.activityStartedAt,
-            row.nextResolveAt,
             row.lastResolvedAt,
             row.lastHotAt,
             row.locX,
@@ -1143,12 +1048,9 @@ function save(row, options = {}) {
             row.updatedAt,
             Number(row.nameGeneratorVersion || 0),
             Number(row.appearanceVersion || 0),
-            row.mindJson,
-            // The revision the save was built on (the mind's fence above).
-            Math.max(0, Number(row.simulationRevision || 0))
+            row.mindJson
         ]
     ];
-    NativeWriteCheckpoint.bindRow(beforeWrite?.value, statement, row.characterId);
     // The write reads the kit from the stats it binds, normalize(row) the stats
     // it returns: both take this parse while their text is the one parsed.
     const parsed = boundParse ? { statsJson: row.statsJson, stats: proposedStats } : null;
@@ -1212,134 +1114,17 @@ function writeHeldOnRevision(member, { stats = {}, columns = {} }, reason) {
         now(), id, Number(member.simulation?.revision || 0)
     ];
     return module.exports.serializeClanLevelUp(id, () => Database.execute([`UPDATE ${TABLE} SET ${assignments.join(', ')}
-        WHERE characterId = ? AND phase = 'cold' AND simulationRevision = ?
+        WHERE characterId = ? AND phase = 'hot' AND simulationRevision = ?
         RETURNING *`, params, { read: true }]))
         .then(([row] = []) => {
             if (!row) return false;
             const snapshot = module.exports.acceptNewerLifecycleRow(row);
-            if (snapshot) notifyColdSnapshot(snapshot, reason, { critical: true });
+            if (snapshot) notifySnapshot(snapshot, reason, { critical: true });
             return snapshot;
         }).catch((error) => {
             FailureLog.note('botlife.held_write', error);
             return null;
         });
-}
-
-// Main's raise on a far bot (Situations' one SQL writer of its bits): the
-// situations' bits, as Situations.raise computes them where main last saw the
-// bot, ORed into the row's mind with no read of the rest, and the revision moved,
-// so a worker step begun before it is refused stale_revision and rebases onto the
-// raised row; a whole-row save never carries a raise (its mind is fenced). names:
-// [[situation, payload|null], ...]. Resolves the accepted row's state (the cached
-// one, nothing written, when the bits add nothing), null when the row is not far
-// (the caller raises where the bot is now) or the write failed (counted). Cost:
-// one UPDATE per raise that adds a bit; main raises a few per far bot per hour.
-// The facts a raise carries (Situations.raisedFacts: a command's held answer, the
-// spot marks) are written whole, worked out over the cached row's: a worker
-// commit between that read and this write that moved them is overwritten (rare: a
-// body's raises ride its bag while it is hot; these land here only on its edge).
-// raises: [{ name, payload }] (DecisionEvents.raiseFar's). A decision a fact took
-// (player_command) is decided as its caller once the row raise landed (Situations.took).
-// A member's stay is woken only on a row in a party: the SQL reads the row's own party
-// field (the cached copy may be a leave or a join behind).
-function raiseOnRow(characterId, raises, reason = 'situation') {
-    const id = Number(characterId), cached = cache.get(id), where = Situations.place(cached || { phase: 'cold' });
-    const bits = { woken: 0, waiting: 0, leaf: false, cleared: 0, waitCleared: 0 }, each = [];
-    const facts = { earning: cached?.stats?.earning, spotMarks: cached?.stats?.spotMarks, gearMarks: cached?.stats?.gearMarks,
-        backgroundPartyId: true, classId: cached?.stats?.classId }, written = {};
-    // The woken bits as each raise meets them (the cached row's, then this batch's), for the decisions taken.
-    let seen = Number(cached?.stats?.woken ?? Situations.FIRST);
-    for (const { name, payload = null } of raises) {
-        const one = Situations.delta(name, payload, where, facts);
-        const before = facts.earning?.spotId ?? null;
-        seen |= one.woken;
-        // In order: a decision a fact took clears what came before it (woken and on
-        // both waiting planes), a later raise wakes it again.
-        const taken = Situations.planes(one.taken);
-        bits.woken = (bits.woken | one.woken) & ~one.taken; bits.cleared = (bits.cleared | one.taken) & ~one.woken;
-        bits.waiting = (bits.waiting | one.waiting) & ~taken; bits.waitCleared = (bits.waitCleared | taken) & ~one.waiting;
-        bits.leaf ||= one.leaf;
-        for (const key of ['earning', 'spotMarks', 'gearMarks']) {
-            if (one.facts[key] !== undefined) facts[key] = written[key] = one.facts[key];
-        }
-        each.push({ name, payload, one, seen, before });
-        if (one.taken) seen &= ~one.taken;
-    }
-    const factKeys = Object.keys(written);
-    // Nothing to OR: no write, no revision move, no stale step for the worker.
-    if (!bits.woken && !bits.cleared && !bits.waiting && !bits.waitCleared && !bits.leaf && !factKeys.length) {
-        return Promise.resolve(cached?.phase === 'cold' ? cached : null);
-    }
-    const mind = "COALESCE(NULLIF(mindJson, ''), '{}')", at = path => `json_extract(${mind}, '$.${path}')`;
-    const solo = mask => `CASE WHEN json_extract(statsJson, '$.backgroundPartyId') IS NULL THEN ${mask} ELSE -1 END`;
-    const stay = Situations.BITS.party_stay;
-    // A raise whose only effect is a member's stay writes nothing on a solo row (the
-    // masked result ORs nothing): no revision move, no notify, nothing counted.
-    const stayOnly = !bits.cleared && !bits.waitCleared && !(bits.woken & ~stay) && !(bits.waiting & ~Situations.planes(stay));
-    return module.exports.serializeClanLevelUp(id, () => Database.execute([`UPDATE ${TABLE} SET
-        mindJson = json_set(${mind},
-            '$.woken', (COALESCE(${at('woken')}, ?) & ~?) | (? & ${solo(~stay)}),
-            '$.waiting', (COALESCE(${at('waiting')}, 0) & ~?) | (? & ${solo(~Situations.planes(stay))}),
-            '$.situationSeq', COALESCE(${at('situationSeq')}, 0) + 1
-            ${bits.leaf ? ", '$.activityLeaf', 0" : ''}${factKeys.map(key => `, '$.${key}', json(?)`).join('')}),
-        simulationRevision = simulationRevision + 1, updatedAt = ?
-        WHERE characterId = ? AND phase = 'cold'${stayOnly ? " AND json_extract(statsJson, '$.backgroundPartyId') IS NOT NULL" : ''}
-        RETURNING *`, [Situations.FIRST, bits.cleared, bits.woken, bits.waitCleared, bits.waiting,
-        ...factKeys.map(key => JSON.stringify(written[key])), now(), id], { read: true }]))
-        .then(([row] = []) => {
-            if (!row) return stayOnly && cache.get(id)?.phase === 'cold' ? cache.get(id) : null;
-            for (const { name, payload, one, seen: bitsThen, before } of each) {
-                Situations.counted(name, where, 0, one.woken, id, one.waiting, payload);
-                if (one.taken) Situations.took({ woken: bitsThen }, one, name, id, before);
-            }
-            const snapshot = module.exports.acceptNewerLifecycleRow(row);
-            if (snapshot) notifyColdSnapshot(snapshot, reason, { critical: true });
-            return snapshot;
-        }).catch((error) => {
-            FailureLog.note('botlife.raise_on_row', error);
-            return null;
-        });
-}
-
-// The world was paused while the server was down: every persisted due
-// time moves by the downtime, so a restart does not make all bots due at once,
-// and so does lastResolvedAt: the step's length is now - lastResolvedAt
-// (ColdSimulationKernel), so an unmoved stamp would credit the downtime as
-// hunting time (fights, mob share, regen) the bot never lived.
-// Downtime = the moment the shift runs - the last row write before this
-// process start, measured once per boot: the pause ends at the shift, so the
-// boot time before it is neither credited as lived time nor makes bots due.
-// BackgroundPartyState moves its party due times by the same value.
-let bootPause = null;
-function measureBootPause() {
-    const startedAt = Math.floor(Uptime.SERVER_STARTED_AT);
-    return bootPause ||= Database.execute([
-        `SELECT MAX(updatedAt) AS lastWriteAt FROM ${TABLE} WHERE updatedAt < ?`, [startedAt]
-    ]).then(([row] = []) => {
-        const lastWriteAt = Number(row?.lastWriteAt);
-        return { startedAt, downtimeMs: lastWriteAt > 0 ? now() - lastWriteAt : 0 };
-    });
-}
-
-// Runs first in init, before the boot repairs, so a row they rewrite (a stale
-// hot row keeps its old due) is moved too; a row written after this process
-// start keeps its timers. The row moves with the cache: the worker's first command checkpoint
-// (nextResolveAt included) is fenced against the row (NativeWriteCheckpoint).
-// updatedAt moves by the same delta, so the next boot measures from this shift
-// even if no bot commits before it (a crash loop would compound otherwise).
-function shiftDueTimesByDowntime() {
-    return measureBootPause().then(({ startedAt, downtimeMs }) => {
-        if (!(downtimeMs > 0)) return 0;
-        return Database.execute([
-            `UPDATE ${TABLE} SET nextResolveAt = nextResolveAt + ?, lastResolvedAt = lastResolvedAt + ?, updatedAt = updatedAt + ?
-            WHERE (nextResolveAt > 0 OR lastResolvedAt > 0) AND updatedAt > 0 AND updatedAt < ?`,
-        [downtimeMs, downtimeMs, downtimeMs, startedAt]
-        ]).then((result) => {
-            const shifted = Number(result?.affectedRows || 0);
-            utils.infoWarn('BotLife', 'cold hydrate: shifted %d due times by %d ms', shifted, downtimeMs);
-            return shifted;
-        });
-    });
 }
 
 // The progression rate the world runs at (the rates profile, recorded in world_meta) is part
@@ -1390,50 +1175,19 @@ function hydrateCache() {
     return Database.execute([
         `SELECT states.*, (SELECT json_group_array(json_object('slot', slot, 'symbolId', symbolId))
             FROM character_hennas WHERE characterId = states.characterId) AS nativeHennas,
-            EXISTS(SELECT 1 FROM character_quests WHERE characterId = states.characterId AND questId = 350 AND state = 'started') AS nativeCrystalQuest,
-            CASE WHEN COALESCE(json_extract(states.statsJson, '$.coldCombat.skillSource'), '') NOT IN ('hot', 'database')
-                OR (json_extract(states.statsJson, '$.coldCombat.skillSource') = 'database'
-                    AND COALESCE(json_extract(states.statsJson, '$.coldCombat.version'), 0) < ${ColdCombatProfile.PROFILE_VERSION})
-                THEN (SELECT json_group_array(json_object('selfId', selfId, 'level', level))
-                    FROM skills WHERE characterId = states.characterId) END AS nativeLearnedSkills
+            EXISTS(SELECT 1 FROM character_quests WHERE characterId = states.characterId AND questId = 350 AND state = 'started') AS nativeCrystalQuest
             FROM ${TABLE} states`,
         []
     ]).then(async (rows) => {
         for (const row of rows) {
             if (ProductionPolicy.inactiveStation(row.accountName)) continue;
-            let state = normalize(row);
-            const storedHennas = state.stats.hennas;
+            const state = normalize(row);
             state.stats.hennas = [null,null,null];
             for (const symbol of parseJson(row.nativeHennas, [])) state.stats.hennas[symbol.slot - 1] = symbol.symbolId;
-            const hennaRepair = JSON.stringify(storedHennas) !== JSON.stringify(state.stats.hennas);
-            if (row.nativeLearnedSkills != null) {
-                state.stats.coldCombat = ColdCombatProfile.legacySnapshot(state, parseJson(row.nativeLearnedSkills, []), now());
-            }
-            // Once per bot at load: an old seed's base counts hennas a cold draw may have changed since.
-            const seedRepair = ColdCombatProfile.oldSeedRepair(state.stats.coldCombat);
-            if (seedRepair) state.stats.coldCombat = seedRepair;
-            // Recovery/potion durations once leaked fractional milliseconds
-            // into saved checkpoints. Repair SQL and cache together before
-            // publishing: rounding only the snapshot would fail native CAS.
-            const timingRepair = ['activityStartedAt', 'nextResolveAt', 'lastResolvedAt', 'lastHotAt', 'updatedAt']
-                .some(key => row[key] != null && Number.isFinite(Number(row[key])) && !Number.isInteger(Number(row[key])));
-            if (row.nativeLearnedSkills != null || hennaRepair || seedRepair || timingRepair) {
-                // Startup repair precedes cache publication and worker reads.
-                // Use the existing guarded save; do not learn/spend here.
-                if (state.phase === 'cold') {
-                    const repaired = rowFromState(state);
-                    await save(repaired);
-                    state = normalize(repaired);
-                }
-            }
-            delete row.nativeLearnedSkills;
             state.stats.soulCrystalQuest = !!row.nativeCrystalQuest;
             cache.set(state.characterId, state);
             invoke('GameServer/Bot/Economy/CraftWorkshopService').register(state);
         }
-        const ordered = [...classMigrationCandidates].sort((a, b) => a[1] - b[1]);
-        classMigrationCandidates.clear();
-        for (const [id, at] of ordered) classMigrationCandidates.set(id, at);
         return cache.size;
     });
 }
@@ -1447,136 +1201,6 @@ function preserveStarterLootProvenance(previousInventory = {}, observedInventory
         inventory[key] = protectedAmount > 0 ? { ...item, starterMobLootAmount: protectedAmount } : item;
         return inventory;
     }, {});
-}
-
-// Training is due when the level or class stands past what main last trained
-// (the stamp), when the class has a profession due at this level (a stamp
-// written over a class the record never took still heals), or a rank is unlearned.
-function classProgressionNeeded(state, classId, level) {
-    const knownLevel = Number(state.stats?.classProgressionLevel || 0);
-    const knownClassId = Number(state.stats?.classProgressionClassId ?? state.stats?.classId);
-    return knownLevel < Number(level || 1) || knownClassId !== Number(classId)
-        || BotClassProgression.nextClass(classId, level, state.characterId) !== null
-        || invoke('GameServer/Skills/SkillBookCatalog').needsTraining(state);
-}
-
-// Main's training of a far bot: it advances the class its character row holds,
-// the one reconcile writes, never a state's stats.classId (a cold projection the
-// record has not taken yet). No row: nothing to train (null).
-function trainRecordedClass(characterId, level, options) {
-    return Database.execute(['SELECT classId FROM characters WHERE id = ? LIMIT 1', [Number(characterId)]], 'bot-life:class-record')
-        .then(rows => rows.length ? BotClassProgression.reconcile({ characterId, classId: Number(rows[0].classId), level,
-            seed: characterId }, options) : null);
-}
-
-// The far bots main trains after a commit: cold, alive.
-function mainTrainsFar(state) {
-    return !!state && state.phase === 'cold' && state.activity !== 'dead';
-}
-
-function refreshColdCombatProfile(state) {
-    return Database.fetchSkills(state.characterId).then((skills) => ({
-        ...state,
-        stats: {
-            ...(state.stats || {}),
-            // Class progression writes skills directly to the character
-            // table. Keep the cold model in lockstep so its next fight uses
-            // the same ranks and newly learned abilities as a hot bot.
-            coldCombat: ColdCombatProfile.legacySnapshot(state, skills, now())
-        }
-    }));
-}
-
-function projectColdCombatProfile(state, timestamp = now()) {
-    return Promise.resolve({
-        ...state,
-        stats: {
-            ...(state.stats || {}),
-            coldCombat: ColdCombatProfile.treeSnapshot(state, timestamp)
-        }
-    });
-}
-
-function applyClassProgression(state, profile = {}) {
-    const level = Number(profile.level || state.level || 1);
-    const currentClassId = Number(profile.classId ?? state.stats?.classId ?? 0);
-    if (!classProgressionNeeded(state, currentClassId, level)) return Promise.resolve(state);
-
-    return BotClassProgression.reconcile({
-        characterId: state.characterId,
-        classId: currentClassId,
-        level,
-        seed: state.characterId
-    }).then((resolved) => {
-        const classId = Number(resolved.classId || currentClassId);
-        const role = BotRoles.inferRole({ classId, characterId: state.characterId });
-        const progressedState = {
-            ...state,
-            level,
-            exp: profile.exp ?? state.exp,
-            sp: profile.sp ?? state.sp,
-            party: { ...(state.party || {}), role },
-            stats: {
-                ...(state.stats || {}),
-                classId,
-                role,
-                classProgressionLevel: level,
-                classProgressionClassId: classId,
-                classTransitions: resolved.transitions?.length
-                    ? [...(state.stats?.classTransitions || []), ...resolved.transitions]
-                    : state.stats?.classTransitions || []
-            }
-        };
-        if (resolved.transitions?.length) delete progressedState.stats.equipmentPlan;
-        return refreshColdCombatProfile(reconcileEquipmentInventory(
-            invoke('GameServer/Skills/SkillBookCatalog').applyTraining(progressedState, resolved)));
-    });
-}
-
-// Hot plans with no cold continuation: a recovered bot resumes hunting.
-const STALE_HOT_ACTIVITIES = new Set(['following', 'shopping', 'getting_buffed', 'fleeing', 'pk_fleeing']);
-
-// A row left hot by a restart (shutdown does not cool hot bots) is the copy
-// taken at activation: the hot session wrote its EXP, loot, spent potions and
-// shots and vitals only to the record (characters + items, skills).
-// The record wins: the row is rebuilt from it before the worker reads
-// it, or the worker's first commit writes the stale copy back over the record.
-// The plan and the mind stay, and so does the row's position: the policy of
-// the activation is not saved, and a 'return' activation (forced near the
-// player) is a temporary placement, so the bot goes back to its background
-// place as markCold would (the record takes that position too); a bot that
-// walked away hot resumes from where it was activated.
-// `record` = { character, items, coldCombat(kit) -> kit from the learned skills }.
-function staleHotRowFromRecord(row, record, timestamp) {
-    const state = normalize(row);
-    const { character } = record;
-    const level = Number(character.level || state.level || 1);
-    const held = inventoryStateFromItems(state, record.items);
-    return rowFromState({
-        ...held,
-        level,
-        exp: Number(character.exp || 0),
-        sp: Number(character.sp || 0),
-        levelBand: levelBand(level),
-        phase: 'cold',
-        activity: STALE_HOT_ACTIVITIES.has(state.activity) ? 'hunting' : state.activity,
-        vitals: { hp: Number(character.hp), maxHp: Number(character.maxHp), mp: Number(character.mp), maxMp: Number(character.maxMp) },
-        timing: { ...state.timing, nextResolveAt: state.timing.nextResolveAt ?? timestamp + 30000 },
-        stats: held.stats.coldCombat
-            ? { ...held.stats, coldCombat: record.coldCombat(held.stats.coldCombat) } : held.stats
-    });
-}
-
-function recoverStaleHotStates() {
-    return Database.recoverStaleHotLifeStates(staleHotRowFromRecord, now()).then(({ recovered, withoutRecord }) => {
-        if (recovered > 0) {
-            utils.infoWarn('BotLife', 'recovered %d stale hot states as cold from the character record on startup', recovered);
-        }
-        if (withoutRecord > 0) {
-            utils.infoWarn('BotLife', 'cooled %d stale hot states with no character record as they were', withoutRecord);
-        }
-        return recovered + withoutRecord;
-    });
 }
 
 function removeRetiredStaticMerchantStates() {
@@ -1610,7 +1234,6 @@ function recoverDissolvedPartyMembers() {
         SET partyId = NULL,
             activity = CASE WHEN activity = 'grouped' THEN 'hunting' ELSE activity END,
             activityStartedAt = ?,
-            nextResolveAt = ?,
             statsJson = json_set(
                 COALESCE(statsJson, '{}'),
                 '$.backgroundPartyId', NULL,
@@ -1621,7 +1244,7 @@ function recoverDissolvedPartyMembers() {
         WHERE partyId IN (
             SELECT partyId FROM bot_background_parties WHERE status NOT IN ('active', 'hot')
         )`,
-        [timestamp, timestamp, timestamp]
+        [timestamp, timestamp]
     ]).then((result) => {
         const recovered = Number(result?.affectedRows || 0);
         if (recovered > 0) {
@@ -1639,6 +1262,10 @@ function mergeSessionIntoLifeState(session, state, phase, reason = '', options =
     const physicalLoc = options.physicalLocation
         ? { locX: observed.locX, locY: observed.locY, locZ: observed.locZ } : null;
     const physicalSpot = physicalLoc ? SpotService.findCurrentSpot(physicalLoc) : null;
+    // The trade uses the NPC catalogue's town name. World area labels can
+    // also name a district or the surrounding field at this same position.
+    const town = physicalLoc && (reason === 'npc_purchase_review' || observed.activity === 'shopping')
+        && invoke('GameServer/Bot/AI/TownTransitPolicy').townAt(physicalLoc);
     const physicalActivity = physicalLoc && ['hunting', 'resting', 'shopping', 'pk_hunting'].includes(observed.activity)
         ? observed.activity : null;
     const merged = {
@@ -1654,14 +1281,13 @@ function mergeSessionIntoLifeState(session, state, phase, reason = '', options =
         loc: physicalLoc || options.loc || state.loc || { locX: observed.locX, locY: observed.locY, locZ: observed.locZ },
         spotId: physicalLoc ? physicalSpot?.id || null : state.spotId,
         currentRegion: physicalLoc
-            ? WorldAreaCatalog.resolve(physicalLoc)?.name || physicalSpot?.name || state.currentRegion
+            ? town || WorldAreaCatalog.resolve(physicalLoc)?.name || physicalSpot?.name || state.currentRegion
             : state.currentRegion,
         vitals: { hp: observed.hp, maxHp: observed.maxHp, mp: observed.mp, maxMp: observed.maxMp },
         levelBand: observed.targetLevelBand || state.levelBand,
         timing: {
             ...(state.timing || {}),
             activityStartedAt: timestamp,
-            nextResolveAt: options.nextResolveAt ?? state.timing?.nextResolveAt ?? null,
             lastResolvedAt: options.lastResolvedAt ?? state.timing?.lastResolvedAt ?? null,
             lastHotAt: phase === 'hot' ? timestamp : state.timing?.lastHotAt || null
         },
@@ -1674,43 +1300,7 @@ function mergeSessionIntoLifeState(session, state, phase, reason = '', options =
         },
         inventory: preserveStarterLootProvenance(state.inventory, observedInventory)
     };
-    // The cold row of every cooling writer (writeColdRow, partySessionSnapshot
-    // for the party and PvP cooldowns) takes the near raise still unanswered.
-    // Its detect baseline ends with the body.
-    if (phase === 'cold') {
-        DecisionEvents.applyPendingRaise(session, merged.stats, Situations.place(merged), merged.characterId);
-        session.nearFacts = null;
-    }
     return merged;
-}
-
-// A body cooled on its way (a cooldown, a failed spawn's rollback) goes on cold as it was
-// going; null when it was on no way. On its walk or trip to a spot before the arrival: a
-// walker shown on its road (HotActivation) walks the rest of its run from where it stands,
-// any other trip (a town gatekeeper, a scroll, a hot walk) is a cold trip there from where
-// it stands, its arrival raised cold as its trip said. In the town of its town trip
-// (BotTownTravel: plan shopping, preShopLocation where it set out): that town's visit with
-// its way back, which the cold visit carries out and ends. Without these a body cooled in
-// town stands on no spot there and its trip or visit is lost. Only a body whose place is
-// where it stands (`physical`) has a way from there, a walker's run excepted.
-function bodyTrip(session, preserved, merged, physical, timestamp) {
-    const relocation = session.spotRelocation;
-    if (relocation?.coldTrip?.run && !relocation.arrivalPending) return invoke('GameServer/Bot/Population/ColdTrip')
-        .resumeRun({ ...merged, spotId: relocation.spotId }, relocation.coldTrip, timestamp);
-    if (!physical) return null;
-    // A preserved spot's trip goes to a waypoint (a quest NPC), no hunting ground.
-    if (relocation?.spotId && relocation.destination && !relocation.arrivalPending && relocation.preserveSpot !== true) {
-        const spotId = relocation.spotId;
-        return require('./HuntingTravel').beginHuntingTrip({ ...merged, spotId }, { needed: true, mode: 'solo', spotId,
-            regionName: SpotService.findById(spotId)?.name, to: relocation.destination }, timestamp);
-    }
-    if (session.plan !== 'shopping' || !session.preShopLocation) return null;
-    const { locX, locY, locZ } = merged.loc;
-    const town = invoke('GameServer/World/TownRespawn').getClosestTown(locX, locY, locZ);
-    // It keeps the spot it left while in town, as a far bot's visit does (beginMarketTravel).
-    const spotId = session.currentSpot?.id || preserved.spotId || null;
-    return invoke('GameServer/Bot/Goals/GoalExecutor').visitHere({ ...merged, spotId }, town.name, { loc: { ...session.preShopLocation },
-        regionName: SpotService.findById(spotId)?.name || preserved.currentRegion || null, spotId }, timestamp);
 }
 
 // A stale cold snapshot can retain the previous hunting region while its
@@ -1738,7 +1328,7 @@ function recoverOrphanedGiranState(state = {}) {
         ...state,
         currentRegion: state.homeRegion || state.currentRegion,
         loc: SpotService.randomPointNear(spot, 400),
-        timing: { ...(state.timing || {}), nextResolveAt: now() + 30000 }
+        timing: state.timing
     };
 }
 
@@ -1810,104 +1400,19 @@ function canonicalizeAreaState(state = {}) {
         stats.travel = { ...stats.travel, from: migratedLoc };
     }
 
-    const promptSoloReplan = (regionChanged || currentAtCenter)
-        && !state.party?.partyId
-        && ['hunting', 'resting'].includes(state.activity);
-    const timestamp = now();
     return {
         ...state,
         currentRegion: area?.name || previousRegion,
         loc: migratedLoc,
         stats,
-        timing: promptSoloReplan ? {
-            ...(state.timing || {}),
-            nextResolveAt: Math.min(
-                Number(state.timing?.nextResolveAt || timestamp + 120000),
-                timestamp + 5000 + (Number(state.characterId || 0) % 115000)
-            )
-        } : state.timing
+
     };
 }
 
-function recoverStaleCraftWaits() {
-    const timestamp = now();
-    return Database.execute([
-        `UPDATE ${TABLE}
-        SET activity = 'hunting',
-            activityStartedAt = ?,
-            nextResolveAt = ?,
-            statsJson = json_set(COALESCE(statsJson, '{}'), '$.lastReason', 'startup_craft_wait_recovery'),
-            updatedAt = ?
-        WHERE phase = 'cold'
-        AND activity = 'crafting'
-        AND statsJson LIKE '%"lastReason":"cold_craft_wait"%'`,
-        [timestamp, timestamp, timestamp]
-    ]).then((result) => {
-        const recovered = Number(result?.affectedRows || 0);
-        if (recovered > 0) {
-            utils.infoWarn('BotLife', 'recovered %d stale craft waits as hunting on startup', recovered);
-        }
-        return recovered;
-    });
-}
-
-function migrateAcquisitionPartyWaits() {
-    const timestamp = now();
-    const replanAt = timestamp + 30000;
-    return Database.execute([
-        `UPDATE ${TABLE}
-        SET activity = 'hunting',
-            activityStartedAt = ?,
-            nextResolveAt = ?,
-            statsJson = json_set(
-                COALESCE(statsJson, '{}'),
-                '$.partyWaitUntil', NULL,
-                '$.restUntil', NULL,
-                '$.lastReason', 'party_request_recovery'
-            ),
-            updatedAt = ?
-        WHERE phase = 'cold'
-        AND activity IN ('resting', 'party_wait')
-        AND (partyId IS NULL OR partyId = '')
-        AND json_extract(statsJson, '$.lastReason') = 'acquisition_party_wait'
-        AND COALESCE(CAST(json_extract(statsJson, '$.restUntil') AS INTEGER), 0) = 0`,
-        [timestamp, replanAt, timestamp]
-    ]).then((result) => {
-        const migrated = Number(result?.affectedRows || 0);
-        if (migrated > 0) {
-            utils.infoWarn('BotLife', 'migrated %d acquisition party waits to event scheduling', migrated);
-        }
-        return migrated;
-    });
-}
-
-function clearPassivePartyRequests() {
-    const timestamp = now();
-    return Database.execute([
-        `UPDATE ${TABLE}
-        SET statsJson = json_remove(COALESCE(statsJson, '{}'), '$.partyRequest'),
-            updatedAt = ?
-        WHERE phase = 'cold'
-        AND (partyId IS NULL OR partyId = '')
-        AND activity IN ('traveling', 'shopping', 'merchant', 'crafting', 'dead', 'clan_hall')
-        AND partyRequestStatus = 'open'`,
-        [timestamp]
-    ]).then((result) => {
-        const cleared = Number(result?.affectedRows || 0);
-        if (cleared > 0) {
-            utils.infoWarn('BotLife', 'cleared %d passive party requests on startup', cleared);
-        }
-        return cleared;
-    });
-}
-
-// RETURNING couples publication to the rows actually changed, including native
-// revisions. A claim already in transit must fail its old revision even before
-// the critical snapshot reaches the worker.
 function publishDeferredPartyRequests(rows) {
     for (const row of rows) {
         const snapshot = module.exports.acceptNewerLifecycleRow(row);
-        if (snapshot) notifyColdSnapshot(snapshot, 'party_request_deferred', { critical: true });
+        if (snapshot) notifySnapshot(snapshot, 'party_request_deferred', { critical: true });
     }
 }
 
@@ -1924,7 +1429,7 @@ function deferUnformablePartyRequests(characterIds = [], reason = 'no_compatible
     const timestamp = now();
     const placeholders = ids.map(() => '?').join(', ');
     const selection = `characterId IN (${placeholders})
-        AND phase = 'cold'
+        AND phase = 'hot'
         AND (partyId IS NULL OR partyId = '')
         AND activity IN ('hunting', 'resting', 'party_wait')
         AND partyRequestStatus = 'open'
@@ -2071,13 +1576,7 @@ function reconcilePersistedLoadouts() {
 const BotLifeState = {
     notifyNearFacts,
     recordNearFight,
-    raiseOnRow,
     nearPosts,
-
-    // Boot only: { startedAt, downtimeMs } of this restart, measured once.
-    bootPause() {
-        return measureBootPause();
-    },
 
     passiveWorkerStateSources(role) {
         if (!workerProjectorRole || role !== workerProjectorRole || initialized || initStarted) {
@@ -2095,8 +1594,7 @@ const BotLifeState = {
         initStarted = true;
 
         initPromise = Database.execute(['SELECT 1', []], 'schema:bot-life')
-            .then(() => wholeClocks(TABLE, ['activityStartedAt', 'nextResolveAt', 'lastResolvedAt', 'lastHotAt', 'updatedAt']))
-            .then(() => shiftDueTimesByDowntime())
+            .then(() => wholeClocks(TABLE, ['activityStartedAt', 'lastResolvedAt', 'lastHotAt', 'updatedAt']))
             .then(() => raiseOnRateChange())
             .then(() => Database.fetchBotMarketCounts()).then((rows) => {
                 marketCounts.clear();
@@ -2117,11 +1615,9 @@ const BotLifeState = {
                     (SELECT karma FROM characters WHERE id = characterId))
                 WHERE COALESCE(json_extract(statsJson, '$.karma'), 0)
                     <> (SELECT karma FROM characters WHERE id = characterId)`, []]))
-            .then(() => Database.reconcileBotClanGoals?.()).then(() => removeRetiredStaticMerchantStates()).then(() => Database.recoverConstPartyActivities()).then(() => recoverStaleHotStates())
-            .then(() => Database.repairColdSoulCrystalBags()).then(({ repaired, removed }) => {
-                if (repaired) utils.infoSuccess('BotLife', 'repaired %d Soul Crystal bags, removed %d duplicate items', repaired, removed);
-            })
-            .then(() => recoverDissolvedPartyMembers()).then(() => recoverStaleCraftWaits()).then(() => migrateAcquisitionPartyWaits()).then(() => clearPassivePartyRequests()).then(() => discardInvalidEquipmentPlans()).then(() => discardFulfilledEquipmentPlans()).then(() => hydrateCache()).then((count) => {
+            .then(() => Database.reconcileBotClanGoals?.()).then(() => removeRetiredStaticMerchantStates()).then(() => Database.recoverConstPartyActivities())
+            .then(() => recoverDissolvedPartyMembers())
+            .then(() => discardInvalidEquipmentPlans()).then(() => discardFulfilledEquipmentPlans()).then(() => hydrateCache()).then((count) => {
             const repairs = [...cache.values()]
                 .map(canonicalizeAreaState)
                 .map(recoverOrphanedGiranState)
@@ -2200,11 +1696,12 @@ const BotLifeState = {
     acceptNewerLifecycleRow(row) {
         if (!row) return null;
         const current = cache.get(Number(row.characterId));
-        if (current && (current.phase !== 'cold' || Number(current.simulation?.revision || 0) > Number(row.simulationRevision))) return null;
+        if (row.phase !== 'hot' || Number(current?.simulation?.revision || 0) > Number(row.simulationRevision)) return null;
+        if (row.inventoryPatch) return this.acceptInventoryProjection(row);
         return this.acceptLifecycleRow(row);
     },
 
-    // A command refused because the row moved past the cache (NativeWriteCheckpoint
+    // A command refused because the row moved past the cache (the native save
     // drift): the row is the owner of the checkpoint; read it back so the next
     // command carries it instead of retrying the same stale copy forever.
     // A handoff in flight is published by its owner, not here.
@@ -2212,7 +1709,7 @@ const BotLifeState = {
         const id = Number(characterId);
         if (drift.includes('phase')) return Promise.resolve(null);
         return Database.execute(['SELECT * FROM bot_life_state WHERE characterId = ? LIMIT 1', [id]], 'bot-life:reload').then(([row]) => {
-            if (!row || row.phase !== 'cold') return null;
+            if (!row || row.phase !== 'hot') return null;
             if (Diagnostics.active()) Diagnostics.count('command', 'checkpoint_reload', drift.join(','));
             return this.acceptNewerLifecycleRow(row);
         });
@@ -2231,7 +1728,7 @@ const BotLifeState = {
         cache.set(snapshot.characterId, snapshot);
         notifyMarketReviewState(snapshot, current);
         if (snapshot.incomingPending !== current?.incomingPending || JSON.stringify(snapshot.acceptedIncoming) !== JSON.stringify(current?.acceptedIncoming || {}))
-            notifyColdSnapshot(snapshot, 'trade_incoming', { critical: true });
+            notifySnapshot(snapshot, 'trade_incoming', { critical: true });
         invoke('GameServer/Clan/ClanService').syncColdMember(snapshot);
         return snapshot;
     },
@@ -2275,13 +1772,11 @@ const BotLifeState = {
         const current = cache.get(Number(row?.characterId));
         if (!current) return null;
         if (Number(current.stats?.lastWarehouseWithdrawal?.at || 0) > Number(row.withdrawal.at)) return current;
-        const newerTiming = Number(current.simulation?.revision || 0) > Number(row.simulationRevision)
-            || Number(current.updatedAt || 0) > Number(row.updatedAt);
         const snapshot = { ...current, simulation: movedSimulation(current, row),
             stats: { ...current.stats, lastWarehouseWithdrawal: row.withdrawal, ...(row.market ? { marketSellSeen: null } : {}) },
-            timing: newerTiming ? current.timing : { ...current.timing, nextResolveAt: row.nextResolveAt ? Number(row.nextResolveAt) : null } };
+        };
         cache.set(snapshot.characterId, snapshot);
-        notifyColdSnapshot(snapshot, 'cold_warehouse_withdrawal');
+        notifySnapshot(snapshot, 'cold_warehouse_withdrawal');
         return snapshot;
     },
 
@@ -2299,6 +1794,12 @@ const BotLifeState = {
         return snapshot;
     },
 
+    marketSnapshot(session, state) {
+        const snapshot = mergeSessionIntoLifeState(session, state, 'hot', 'live_orders', { physicalLocation: true });
+        snapshot.timing.lastHotAt = state.timing?.lastHotAt;
+        return snapshot;
+    },
+
     partySessionSnapshot(session, state, phase, reason) {
         const snapshot = mergeSessionIntoLifeState(session, state, phase, reason, { physicalLocation: true });
         snapshot.activity = 'grouped';
@@ -2311,12 +1812,12 @@ const BotLifeState = {
     markHot(session, reason = 'hot') {
         if (!session || !session.actor) return Promise.resolve(null);
 
-        const preservedState = session.coldLifeState;
+        const preservedState = reason === 'shutdown'
+            ? cache.get(Number(session.actor.fetchId())) || session.coldLifeState
+            : session.coldLifeState;
         const row = preservedState
             ? rowFromState(mergeSessionIntoLifeState(session, preservedState, 'hot', reason, {
-                // The activation position can be deliberately near a player.
-                // It is not the bot's durable background location.
-                loc: preservedState.loc
+                physicalLocation: true
             }))
             : recordFromSession(session, 'hot', reason);
         const craftState = refreshCraftShop(session.coldCraftState);
@@ -2344,7 +1845,7 @@ const BotLifeState = {
             // The kernel's fence removed the far record: this post gives the
             // near bot its slot back at the next snapshot page ('activated'
             // is not critical, so it waits for the page, not a flush).
-            notifyNearFacts(session, 'activated');
+            if (reason !== 'shutdown') notifyNearFacts(session, 'activated');
             return snapshot;
         }).catch((err) => {
             FailureLog.note('population.mark_hot', err);
@@ -2360,120 +1861,11 @@ const BotLifeState = {
         return next;
     },
 
-    async markCold(session, reason = 'cooldown') {
-        const actor = session?.actor;
-        if (!actor) return null;
-        await this.settleWrites([actor.fetchId()]);
-        if (session.actor !== actor) return null;
-        const saved = await this.writeColdRow(session, reason);
-        if (saved) setSessionSnapshotsAuthority(session, saved);
-        return saved;
-    },
-
-    // markCold's write: the next cold row built from the actor or its craft state.
-    writeColdRow(session, reason = 'cooldown') {
-        if (!session || !session.actor) return Promise.resolve(null);
-
-        const membership = cache.get(Number(session.actor.fetchId()))?.stats;
-        const membershipStats = membership?.clanMembershipVersion ? {
-            clanId: membership.clanId,
-            clanMembershipVersion: membership.clanMembershipVersion,
-            clanDiscipline: membership.clanDiscipline
-        } : {};
-        const craftState = refreshCraftShop(session.coldCraftState);
-        if (craftState?.stats?.craftShop) {
-            const row = recordFromSession(session, 'cold', reason);
-            const craftShop = craftState.stats.craftShop;
-            const nextState = {
-                ...craftState,
-                level: row.level,
-                exp: row.exp,
-                sp: row.sp,
-                adena: row.adena,
-                phase: 'cold',
-                activity: 'crafting',
-                currentRegion: craftState.currentRegion || craftShop.town || 'Giran',
-                loc: { ...(craftShop.loc || craftState.loc || {}) },
-                vitals: { hp: row.hp, maxHp: row.maxHp, mp: row.mp, maxMp: row.maxMp },
-                timing: {
-                    ...(craftState.timing || {}),
-                    activityStartedAt: now(),
-                    nextResolveAt: null,
-                    // The hot time is lived: the first cold step starts now, or at
-                    // the end of a cold round that ran past the hand-over.
-                    lastResolvedAt: ColdClock.handedAt(craftState, now())
-                },
-                stats: { ...(craftState.stats || {}), ...membershipStats, pvpEnemies: BotEnemyMemory.snapshot(session), lastReason: reason },
-                inventory: InventorySummary.read(row.inventorySummary)
-            };
-            // Built without mergeSessionIntoLifeState: the near raise joins here.
-            DecisionEvents.applyPendingRaise(session, nextState.stats, Situations.place(nextState), nextState.characterId);
-            session.nearFacts = null;
-            return this.upsertState(nextState, reason, { releaseHot: true });
-        }
-
-        if (session.coldLifeState) {
-            const physicalLocation = session.populationLocationPolicy === 'physical';
-            const preserved = physicalLocation ? session.coldLifeState : recoverOrphanedGiranState(session.coldLifeState);
-            const merged = mergeSessionIntoLifeState(session, preserved, 'cold', reason, {
-                physicalLocation,
-                loc: preserved.loc,
-                nextResolveAt: now() + 30000 + Math.round(Math.random() * 90000),
-                // The hot time is lived: the first cold step's length starts now,
-                // or at the end of a cold round that ran past the hand-over.
-                lastResolvedAt: ColdClock.handedAt(preserved, now())
-            });
-            const nextState = bodyTrip(session, preserved, merged, physicalLocation, now()) || merged;
-            session.coldLifeState = nextState;
-            RefreshPartyMemberships([session], invoke);
-            return this.upsertState(nextState, reason, { releaseHot: true });
-        }
-
-        const row = {
-            ...recordFromSession(session, 'cold', reason),
-            nextResolveAt: now() + 30000 + Math.round(Math.random() * 90000),
-            lastResolvedAt: now()
-        };
-        const characterId = row.characterId;
-        const previous = pendingWrites.get(characterId) || Promise.resolve();
-        const ready = initialized ? Promise.resolve(true) : this.init();
-        const next = previous.then(() => ready).then((isReady) => {
-            if (!isReady) {
-                throw new Error('state table unavailable');
-            }
-            return save(row, { releaseHot: true });
-        }).then(() => Database.updateCharacterLocation(row.characterId, {
-            locX: row.locX,
-            locY: row.locY,
-            locZ: row.locZ
-        })).then(() => Database.updateCharacterProgress(row.characterId, row))
-            .then(() => {
-                const snapshot = normalize(row);
-                const current = cache.get(characterId);
-                cache.set(characterId, snapshot);
-                notifyMarketReviewState(snapshot, current);
-                return snapshot;
-            }).catch((err) => {
-                utils.infoWarn('BotLife', 'failed to mark %s cold: %s', row.characterName, err.message);
-                return null;
-            });
-
-        const tracked = next.finally(() => {
-            if (pendingWrites.get(characterId) === tracked) {
-                pendingWrites.delete(characterId);
-            }
-        });
-        pendingWrites.set(characterId, tracked);
-        return next;
-    },
-
     snapshot(characterId) {
         return cache.get(Number(characterId)) || null;
     },
 
     // The row of a bot that is in the world as an actor, else null. A hot row
-    // belongs to the actor: the AFK sync and the cold market jobs never write
-    // a cold state over it (markCold writes the next cold state).
     hotRow(characterId) {
         const current = cache.get(Number(characterId));
         return current?.phase === 'hot' ? current : null;
@@ -2517,71 +1909,12 @@ const BotLifeState = {
         }).catch(() => null);
     },
 
-    coldNear(loc, radius, limit = 10) {
-        if (!initialized || !loc) return Promise.resolve([]);
-        const safeRadius = Math.max(1, Number(radius) || CLIENT_VISIBILITY_RADIUS);
-        const safeLimit = Math.max(1, Math.min(100, Number(limit) || 10));
-        return Promise.resolve(cache.near(loc, safeRadius, safeLimit));
-    },
-
-    // Cold walkers near a point (ColdTrip): LifeStateCache.walkersNear.
-    walkersNear(loc, radius, at = now()) {
-        if (!initialized || !loc) return [];
-        return cache.walkersNear(loc, Math.max(1, Number(radius) || CLIENT_VISIBILITY_RADIUS), at);
-    },
-
-    walkerCount() {
-        return cache.walkers.size;
-    },
-
-    pendingClassProgressionMigration() { return classMigrationCandidates.size; },
-
-    subscribeClassProgressionMigration(listener) {
-        classMigrationListeners.add(listener);
-        return () => classMigrationListeners.delete(listener);
-    },
-
-    migrateLegacyClassProgression(limit = 5) {
-        if (!initialized) return Promise.resolve([]);
-        const safeLimit = Math.max(1, Math.min(20, Number(limit) || 5));
-        const ids = [];
-        for (const id of classMigrationCandidates.keys()) { ids.push(id); if (ids.length >= safeLimit) break; }
-        // A pending native write is not an attempted migration. Keep that
-        // candidate for the next bounded pass after its write settles.
-        for (const id of ids) if (!pendingWrites.has(id)) classMigrationCandidates.delete(id);
-        notifyClassMigrationPending();
-        const candidates = ids.map(id => cache.get(id))
-            .filter(state => state?.phase === 'cold' && !pendingWrites.has(state.characterId));
-
-        return candidates.reduce((chain, state) => chain.then((migrated) => (
-            Database.execute([
-                'SELECT id, classId, level, exp, sp FROM characters WHERE id = ? LIMIT 1',
-                [state.characterId]
-            ]).then((rows) => {
-                const character = rows[0];
-                if (!character) return migrated;
-                return applyClassProgression(state, character).then((progressedState) => {
-                    if (progressedState === state) return migrated;
-                    const row = rowFromState(progressedState);
-                    return save(row).then(() => {
-                        const snapshot = normalize(row);
-                        cache.set(snapshot.characterId, snapshot);
-                        return [...migrated, snapshot];
-                    });
-                });
-            }).catch((err) => {
-                utils.infoWarn('BotLife', 'legacy class progression failed for %s: %s', state.name, err.message);
-                return migrated;
-            })
-        )), Promise.resolve([]));
-    },
-
     statesForParty(partyId) {
         if (!initialized || !partyId) return Promise.resolve([]);
 
         return Database.execute([
             `SELECT * FROM ${TABLE}
-            WHERE phase = 'cold'
+            WHERE phase = 'hot'
             AND partyId = ?
             ORDER BY level DESC, characterId ASC`,
             [partyId]
@@ -2595,160 +1928,12 @@ const BotLifeState = {
         });
     },
 
-    coldPartyCandidates(limit = 80, partyRequiredOnly = false) {
-        if (!initialized) return Promise.resolve([]);
-        const safeLimit = Math.max(1, Math.min(500, Number(limit) || 80));
-        const activityClause = partyRequiredOnly
-            ? `activity IN ('hunting', 'resting', 'party_wait')
-                AND partyRequestStatus = 'open'
-                AND partyRequestPriority = 'required'`
-            : "activity IN ('hunting', 'resting', 'party_wait')";
-
-        return Database.execute([
-            `WITH eligible AS MATERIALIZED (
-                SELECT characterId, partyObjectiveSpot AS candidateSpot,
-                    partyRequestStatus, partyRequestPriority, updatedAt, level
-                FROM ${TABLE}
-                WHERE phase = 'cold'
-                AND (partyId IS NULL OR partyId = '')
-                AND spotId IS NOT NULL
-                AND ${activityClause}
-            ), party_spots AS MATERIALIZED (
-                SELECT candidateSpot, COUNT(*) AS candidateCount, MIN(updatedAt) AS oldestAt
-                FROM eligible
-                GROUP BY candidateSpot
-            ), ranked AS MATERIALIZED (
-                SELECT eligible.characterId,
-                    CASE
-                        WHEN eligible.partyRequestStatus = 'open'
-                            AND eligible.partyRequestPriority = 'required' THEN 0
-                        WHEN eligible.partyRequestStatus = 'open' THEN 1
-                        ELSE 2
-                    END AS requestRank,
-                    party_spots.candidateCount, party_spots.oldestAt,
-                    eligible.level, eligible.updatedAt
-                FROM eligible
-                INNER JOIN party_spots ON party_spots.candidateSpot = eligible.candidateSpot
-                ORDER BY requestRank ASC,
-                    party_spots.candidateCount DESC, party_spots.oldestAt ASC,
-                    eligible.level ASC, eligible.updatedAt ASC
-                LIMIT ${safeLimit}
-            )
-            SELECT states.* FROM ranked
-            INNER JOIN ${TABLE} states ON states.characterId = ranked.characterId
-            ORDER BY ranked.requestRank ASC,
-                ranked.candidateCount DESC, ranked.oldestAt ASC,
-                ranked.level ASC, ranked.updatedAt ASC`,
-            [],
-            { read: true }
-        ]).then((rows) => rows.map((row) => {
-            const state = normalize(row);
-            cache.set(state.characterId, state);
-            return state;
-        })).catch((err) => {
-            utils.infoWarn('BotLife', 'failed to fetch party candidates: %s', err.message);
-            return [];
-        });
-    },
-
     cachedStatesForParties(parties = []) {
         // The write-behind cache owns the newest member state. No publication or database read occurs here.
         return new Map(parties.map(party => [String(party.partyId), (party.memberIds || [])
             .map(id => cache.get(Number(id)))
-            .filter(state => state?.phase === 'cold' && String(state.party?.partyId || '') === String(party.partyId))
+            .filter(state => state?.phase === 'hot' && String(state.party?.partyId || '') === String(party.partyId))
             .sort((a, b) => Number(b.level) - Number(a.level) || Number(a.characterId) - Number(b.characterId))]));
-    },
-
-    coldPartyCandidateCount(partyRequiredOnly = false) {
-        if (!initialized) return Promise.resolve(0);
-        const activityClause = partyRequiredOnly
-            ? `activity IN ('hunting', 'resting', 'party_wait')
-                AND partyRequestStatus = 'open'
-                AND partyRequestPriority = 'required'`
-            : "activity IN ('hunting', 'resting', 'party_wait')";
-
-        return Database.execute([
-            `SELECT COUNT(*) AS candidateCount FROM ${TABLE}
-            WHERE phase = 'cold'
-            AND (partyId IS NULL OR partyId = '')
-            AND spotId IS NOT NULL
-            AND ${activityClause}`,
-            []
-        ]).then((rows) => Number(rows[0]?.candidateCount || 0)).catch((err) => {
-            utils.infoWarn('BotLife', 'failed to count party candidates: %s', err.message);
-            return 0;
-        });
-    },
-
-    coldPartyCandidatesForSpots(spotIds = [], limitPerSpot = 40, partyRequiredOnly = false) {
-        if (!initialized) return Promise.resolve([]);
-        const uniqueSpots = Array.from(new Set((spotIds || []).map((spotId) => String(spotId || '')).filter(Boolean)));
-        if (!uniqueSpots.length) return Promise.resolve([]);
-        const safeLimit = Math.max(1, Math.min(100, Number(limitPerSpot) || 40));
-        const placeholders = uniqueSpots.map(() => '?').join(', ');
-        const activityClause = partyRequiredOnly
-            ? `activity IN ('hunting', 'resting', 'party_wait')
-                AND partyRequestStatus = 'open'
-                AND partyRequestPriority = 'required'`
-            : "activity IN ('hunting', 'resting', 'party_wait')";
-
-        return Database.execute([
-            `WITH ranked AS MATERIALIZED (
-                SELECT characterId, partyObjectiveSpot,
-                    ROW_NUMBER() OVER (
-                        PARTITION BY partyObjectiveSpot
-                        ORDER BY updatedAt ASC, level ASC, characterId ASC
-                    ) AS candidateRank
-                FROM ${TABLE}
-                WHERE phase = 'cold'
-                AND (partyId IS NULL OR partyId = '')
-                AND partyObjectiveSpot IN (${placeholders})
-                AND ${activityClause}
-            ), selected AS MATERIALIZED (
-                SELECT characterId, partyObjectiveSpot, candidateRank
-                FROM ranked
-                WHERE candidateRank <= ${safeLimit}
-            )
-            SELECT states.* FROM selected
-            INNER JOIN ${TABLE} states ON states.characterId = selected.characterId
-            ORDER BY selected.partyObjectiveSpot ASC, selected.candidateRank ASC`,
-            uniqueSpots,
-            { read: true }
-        ]).then((rows) => rows.map((row) => {
-            const state = normalize(row);
-            cache.set(state.characterId, state);
-            return state;
-        })).catch((err) => {
-            utils.infoWarn('BotLife', 'failed to fetch party candidates by spot: %s', err.message);
-            return [];
-        });
-    },
-
-    partyRequirementCounts(partyIds = []) {
-        if (!initialized) return Promise.resolve([]);
-        const ids = Array.from(new Set((partyIds || []).map((partyId) => String(partyId || '')).filter(Boolean)));
-        if (!ids.length) return Promise.resolve([]);
-        const placeholders = ids.map(() => '?').join(', ');
-
-        return Database.execute([
-            `SELECT partyId,
-                COUNT(*) AS memberCount,
-                SUM(CASE WHEN json_extract(statsJson, '$.equipmentPlan.requiresParty') = 1 THEN 1 ELSE 0 END) AS requiredMembers,
-                MIN(updatedAt) AS oldestAt
-            FROM ${TABLE}
-            WHERE phase = 'cold'
-            AND partyId IN (${placeholders})
-            GROUP BY partyId`,
-            ids
-        ]).then((rows) => rows.map((row) => ({
-            partyId: String(row.partyId || ''),
-            memberCount: Number(row.memberCount || 0),
-            requiredMembers: Number(row.requiredMembers || 0),
-            oldestAt: Number(row.oldestAt || 0)
-        }))).catch((err) => {
-            utils.infoWarn('BotLife', 'failed to count party requirements: %s', err.message);
-            return [];
-        });
     },
 
     preparePartyReview(state, nextState) {
@@ -2758,14 +1943,13 @@ const BotLifeState = {
             expectedPartyId: state.party.partyId };
     },
 
-    preparePartyAssignment(state, partyId, role = 'dps', leaderId = 0, partyNextResolveAt = null) {
+    preparePartyAssignment(state, partyId, role = 'dps', leaderId = 0) {
         if (!state || !partyId) return null;
         const hasPartyRequest = state.stats?.partyRequest?.status === 'open';
         const wasWaitingForParty = state.activity === 'party_wait'
             || state.stats?.lastReason === 'acquisition_party_wait'
             || (hasPartyRequest && state.activity !== 'resting');
         const timestamp = now();
-        const scheduledPartyAt = Number(partyNextResolveAt || 0);
         const nextState = {
             ...state,
             activity: wasWaitingForParty ? 'grouped' : state.activity,
@@ -2788,9 +1972,6 @@ const BotLifeState = {
             timing: {
                 ...(state.timing || {}),
                 activityStartedAt: wasWaitingForParty ? timestamp : state.timing?.activityStartedAt,
-                nextResolveAt: wasWaitingForParty
-                    ? (scheduledPartyAt > 0 ? scheduledPartyAt : timestamp + 1000)
-                    : state.timing?.nextResolveAt
             },
             updatedAt: timestamp
         };
@@ -2813,38 +1994,8 @@ const BotLifeState = {
             // the committed state immediately instead of waiting for the old
             // solo due token to discover the assignment through a rejected
             // claim.
-            notifyColdSnapshot(snapshot, 'party_assigned', { critical: true });
+            notifySnapshot(snapshot, 'party_assigned', { critical: true });
             return snapshot;
-        });
-    },
-
-    assignParty(state, partyId, role = 'dps', leaderId = 0, partyNextResolveAt = null) {
-        const prepared = this.preparePartyAssignment(state, partyId, role, leaderId, partyNextResolveAt);
-        if (!prepared) return Promise.resolve(null);
-
-        return save(prepared.row).then(() => {
-            prepared.snapshot = normalize(prepared.row);
-            this.acceptPartyAssignments([prepared]);
-            return prepared.snapshot;
-        }).catch((err) => {
-            if (err?.code !== 'BOT_LIFE_STATE_OWNERSHIP_CONFLICT') {
-                utils.infoWarn('BotLife', 'failed to assign %s to party %s: %s', state.name, partyId, err.message);
-            }
-            return null;
-        });
-    },
-
-    clearParty(partyId, reason = 'party_dissolved') {
-        if (!initialized || !partyId) return Promise.resolve(0);
-
-        return this.statesForParty(partyId).then((members) => (
-            members.reduce((chain, member) => (
-                chain.then((cleared) => this.leaveParty(member, reason)
-                    .then((updated) => cleared + (updated ? 1 : 0)))
-            ), Promise.resolve(0))
-        )).catch((err) => {
-            utils.infoWarn('BotLife', 'failed to clear party %s: %s', partyId, err.message);
-            return 0;
         });
     },
 
@@ -2852,7 +2003,7 @@ const BotLifeState = {
         if (!initialized || !partyId) return Promise.resolve(0);
 
         // A runtime party reconciliation can discover members after the
-        // party row has already been dissolved. Release every cold member
+        // party row has already been dissolved. Release each remaining member
         // here with the normal party departure transition.
         return this.statesForParty(partyId).then((members) => (
             members.reduce((chain, member) => (
@@ -2862,582 +2013,6 @@ const BotLifeState = {
         )).catch((err) => {
             utils.infoWarn('BotLife', 'failed to release dissolved party %s: %s', partyId, err.message);
             return 0;
-        });
-    },
-
-    async prepareResolve(state, result, options = {}) {
-        if (!state || !result) return Promise.resolve(null);
-        if (workerProjectorRole && (options.persist !== false || options.projectClassProgression !== true)) {
-            return Promise.reject(new TypeError('worker_projector_projection_required'));
-        }
-        const workerOptions = Object.prototype.hasOwnProperty.call(options, 'workerAdmission')
-            ? { workerAdmission: options.workerAdmission } : null;
-
-        const timestamp = Math.ceil(Number(options.timestamp || now()));
-        // The row's write stamp (updatedAt), a write-order key main compares:
-        // the real now. A far step resolved as of its due, ahead of now
-        // (ColdSimulationKernel stepLeadMs), names the real now here.
-        const writtenAt = Math.ceil(Number(options.writtenAt || timestamp));
-        const experienceAward = ProgressionCap.applyAward(state.exp, result.materialize?.exp);
-        const progressionLevel = ProgressionCap.levelForExperience(experienceAward.totalExp, Number(state.level || 1));
-        let progressionState = { ...state, exp: experienceAward.totalExp, level: progressionLevel };
-        const nextDeathsForPenalty = Number(result.patch?.deathCount ?? state.stats?.deaths ?? 0);
-        const newDeath = (result.patch?.activity === 'dead' || result.debug?.died === true)
-            && nextDeathsForPenalty > Number(state.stats?.deaths || 0);
-        if (newDeath) {
-            if (Trace.on()) {
-                const death = result.events?.find(event => event?.type === 'death')?.meta;
-                Trace.record({ kind: 'death', bot: state.characterId, spot: String(death?.spotId ?? result.patch?.spotId ?? state.spotId ?? ''),
-                    killer: death?.killer > 0 ? `npc:${death.killer}` : death?.partyId ? 'party_fight' : 'unknown', level: Number(state.level) });
-            }
-            progressionState = invoke('GameServer/Progression/DeathExperience').applyColdDeath(progressionState, {
-                timestamp,
-                cold: true
-            }).state;
-        } else if (result.patch?.restoreExpPercent !== undefined) {
-            progressionState = invoke('GameServer/Progression/DeathExperience').restoreCold(progressionState, {
-                restoreExpPercent: result.patch.restoreExpPercent,
-                timestamp
-            }).state;
-        } else if (result.patch?.clearDeathExperience) {
-            progressionState = invoke('GameServer/Progression/DeathExperience')
-                .clearCold(progressionState, result.patch.clearDeathExperience);
-        }
-        const exp = progressionState.exp;
-        const sp = Number(state.sp || 0) + Number(result.materialize?.sp || 0);
-        const level = progressionState.level;
-        const materializedItems = result.materialize?.items || [];
-        const materializedAdenaItems = materializedItems
-            .filter((item) => Number(item.selfId) === 57)
-            .reduce((sum, item) => sum + Number(item.amount || 0), 0);
-        const adena = Number(state.adena || 0) + Number(result.materialize?.adena || 0) + materializedAdenaItems;
-        const targetCombat = targetCombatTelemetry(state.stats?.targetCombat, result.debug, timestamp);
-        const nextSpotId = result.patch?.spotId || state.spotId;
-        const previousDeaths = Number(state.stats?.deaths || 0);
-        const nextDeaths = Number(result.patch?.deathCount ?? previousDeaths);
-        // lazy: ColdEconomyDecision loads the economy modules that require this one.
-        const stepLeaf = options.stepPlan ? invoke('GameServer/Bot/Population/ColdEconomyDecision').stepLeaf(options.stepPlan) : null;
-        // The round's hunting record (risk window, death mark, recovery), as a near body's fight's.
-        const hunt = SpotRiskPolicy.recordHunt(state, {
-            spotId: nextSpotId || null,
-            itemHunt: !!nextSpotId && String(stepLeaf?.spotId) === String(nextSpotId)
-                && invoke('GameServer/Bot/Population/ColdEconomyDecision').materialHunt(stepLeaf),
-            timestamp,
-            deaths: Math.max(0, nextDeaths - previousDeaths),
-            fights: Number(result.debug?.fights || 0),
-            wins: Number(result.debug?.wins || 0),
-            exp, expBeforeDeath: experienceAward.totalExp
-        });
-        // Resolver patches often carry a projected copy of the previous
-        // stats so they can add lifecycle-specific fields such as cooldowns,
-        // rest deadlines, travel state, or party affinity.  Merge that copy
-        // first, then stamp the counters owned by this resolve.  Reversing
-        // this order silently restores the previous counters after every
-        // solo/party fight (including deaths).
-        const patchedStats = {
-            ...(progressionState.stats || {}),
-            ...(result.patch?.stats || {}),
-            ...(progressionState.stats?.deathExperience
-                ? { deathExperience: progressionState.stats.deathExperience }
-                : {})
-        };
-        // Every writer of stats.travel also makes the bot `traveling`, and
-        // arrival clears it. A trip on a bot that neither was nor stays
-        // traveling is a leftover; the route (BotRoute) would skip the bot forever.
-        if (patchedStats.travel && state.activity !== 'traveling'
-            && (result.patch?.activity || state.activity) !== 'traveling') patchedStats.travel = null;
-        // A hold that waits for an event names it (result.eventWait); any other
-        // round ends the wait (ColdClock.since reads it).
-        if (result.eventWait) patchedStats.eventWait = result.eventWait;
-        else delete patchedStats.eventWait;
-        const stats = {
-            ...patchedStats,
-            // From the progressed state: a new death has already washed karma there.
-            karma: Math.max(0, Number(progressionState.stats?.karma ?? state.stats?.karma ?? 0)
-                - invoke('GameServer/Karma').karmaWashForExperience(experienceAward.accepted)),
-            fightsWon: Number(state.stats?.fightsWon || 0) + Number(result.debug?.wins || 0),
-            fightsResolved: Number(state.stats?.fightsResolved || 0) + Number(result.debug?.fights || 0),
-            deaths: Number(result.patch?.deathCount ?? state.stats?.deaths ?? 0),
-            expEarned: Number(state.stats?.expEarned || 0) + experienceAward.accepted,
-            spEarned: Number(state.stats?.spEarned || 0) + Number(result.materialize?.sp || 0),
-            adenaEarned: Number(state.stats?.adenaEarned || 0) + Number(result.materialize?.adena || 0) + materializedAdenaItems,
-            route: result.debug?.route || state.stats?.route || null,
-            ...(targetCombat ? { targetCombat } : {})
-        };
-        let inventory = { ...(state.inventory || {}) };
-        if (result.soulCrystals?.length) {
-            const { applyInventoryStep } = invoke('GameServer/Bot/Population/ColdSoulCrystal');
-            for (const step of result.soulCrystals) applyInventoryStep(inventory, step);
-        }
-        // ARCH-NOTE: the resolver already consumed authored summon materials
-        // from its private combat inventory. Lifecycle normally rebuilds from
-        // the input (shots/potions have separate counters), so carry only these
-        // native cast-cost decreases before adding this round's loot.
-        const summonClass = Number(state.stats?.classId || 0);
-        const summonProfile = result.patch?.inventory && { ...(result.patch.stats?.coldCombat || state.stats?.coldCombat || {}),
-            classId: summonClass, characterId: BotRoles.botCharacterId(state) };
-        if (summonProfile && (BotRoles.isSummoner(summonProfile) || BotRoles.isNecromancer(summonClass))) {
-            const materialIds = new Set([...ColdCombatProfile.summonSkills(summonProfile),
-                ...ColdCombatProfile.corpseSummonSkills(summonProfile)]
-                .filter(skill => Number(skill.itemId) > 0 && Number(skill.itemCount) > 0)
-                .map(skill => String(skill.itemId)));
-            for (const id of materialIds) {
-                const stock = inventory[id], remaining = Number(result.patch.inventory[id]?.amount);
-                if (stock && Number.isFinite(remaining) && remaining >= 0 && remaining < Number(stock.amount)) {
-                    inventory[id] = { ...stock, amount: remaining };
-                }
-            }
-        }
-        inventory = RoundLoot.addTo(inventory, materializedItems);
-        if (adena > 0) {
-            inventory['57'] = {
-                selfId: 57,
-                name: inventory['57']?.name || 'Adena',
-                amount: adena
-            };
-        }
-
-        // Cold combat spends the same persisted shot stock that hot combat uses.
-        // Resolve telemetry is already available here, so this adds no market
-        // lookup or extra inventory query to the simulation tick. shotActions
-        // counts the shots this bot's own casts, skills and landed normal
-        // attacks loaded from this stock (BackgroundResolver.coldShotSupply).
-        const consumeFacts = Config.developerDiagnostics === true ? [] : null;
-        const shotActions = Math.max(0, Number(result.debug?.shotActions || 0));
-        if (shotActions > 0) {
-            const Shots = invoke('GameServer/Inventory/ShotStock');
-            const shot = Shots.planForState(state);
-            // The private combat inventory already contains exact consumption,
-            // including switches between blessed, ordinary and beginner charges.
-            // Carry only those decreases, preserving this resolve's new loot.
-            const spent = Shots.combatShotIds(shot).filter(selfId => inventory[String(selfId)] && state.inventory?.[selfId])
-                .map(selfId => {
-                    const remaining = result.patch?.inventory?.[selfId]?.amount;
-                    return { selfId, count: Number.isFinite(remaining)
-                        ? Math.max(0, Number(state.inventory[selfId].amount) - remaining)
-                        : selfId === shot.selfId ? shotActions * shot.perAction : 0 };
-                });
-            const before = inventory;
-            inventory = RoundLoot.removeFrom(inventory, spent);
-            if (consumeFacts) for (const { selfId, count } of spent) if (count > 0) Consumption.fact(consumeFacts, selfId,
-                Number(before[String(selfId)].amount), inventory[String(selfId)].amount, 0);
-        }
-        // Cold combat drinks healing potions from the same stock. The fight
-        // debits only its own copy; drunkPotions counts the bottles by selfId
-        // (BackgroundResolver.startColdPotion).
-        const drunk = Object.entries(result.debug?.drunkPotions || {}).filter(([selfId]) => Number(inventory[String(selfId)]?.amount || 0) > 0)
-            .map(([selfId, count]) => ({ selfId: Number(selfId), count: Number(count || 0) }));
-        if (drunk.length) {
-            const before = inventory;
-            inventory = RoundLoot.removeFrom(inventory, drunk);
-            if (consumeFacts) for (const { selfId } of drunk) Consumption.fact(consumeFacts, selfId,
-                Number(before[String(selfId)].amount), inventory[String(selfId)].amount, 1);
-        }
-
-        // The resolver debits a private bag. Keep the kill's new loot while
-        // settling only the ingredients actually used on successful casts.
-        if (result.debug?.skillItems) {
-            const costs = Object.entries(result.debug.skillItems)
-                .map(([id, count]) => ({ selfId: Number(id), count: Math.min(Number(state.inventory?.[id]?.amount) || 0, count) }))
-                .filter(row => row.count > 0 && inventory[row.selfId]);
-            if (costs.length) inventory = RoundLoot.removeFrom(inventory, costs);
-        }
-        if (consumeFacts) Consumption.attach(result, consumeFacts);
-        const beforeChristmas = inventory;
-        const christmasBots = require('../../Events/ChristmasBots');
-        inventory = christmasBots.coldInventory(state, result, inventory, timestamp);
-        const equippedInventory = GearAcquisitionPlanner.equipInventoryUpgrades({
-            ...state,
-            level,
-            stats: { ...(state.stats || {}), ...(result.patch?.stats || {}) }
-        }, inventory);
-        const nextActivity = result.patch?.activity || state.activity;
-        const vitals = { ...(state.vitals || {}), ...(result.patch?.vitals || {}) };
-        // C4: a level up fills HP and MP to the new level's maxima (hot LevelUp's fillupVitals);
-        // a level a far round gained is applied here, after it. A dead body stays at none.
-        if (level > Number(state.level || 1) && nextActivity !== 'dead') {
-            const profile = ColdCombatProfile.fightProfile({ ...state, level, inventory: equippedInventory,
-                stats: { ...(state.stats || {}), ...(result.patch?.stats || {}) } }, timestamp);
-            Object.assign(vitals, { hp: profile.maxHp, maxHp: profile.maxHp, mp: profile.maxMp, maxMp: profile.maxMp });
-        }
-        const nextState = {
-            ...state,
-            level,
-            exp,
-            sp,
-            adena,
-            phase: 'cold',
-            activity: nextActivity,
-            spotId: nextSpotId,
-            currentRegion: result.patch?.currentRegion || state.currentRegion,
-            loc: {
-                ...(state.loc || {}),
-                ...(result.patch?.loc || {})
-            },
-            vitals,
-            timing: {
-                ...(state.timing || {}),
-                ...(state.timing?.lastHotAt == null ? {} : { lastHotAt: Math.ceil(state.timing.lastHotAt) }),
-                activityStartedAt: nextActivity === state.activity
-                    ? (state.timing?.activityStartedAt == null
-                        ? state.timing?.activityStartedAt : Math.ceil(state.timing.activityStartedAt))
-                    : timestamp,
-                // The bot's clock: where its round's last action ended (doneAt: before the step's
-                // timestamp when a crossing ended the round), else the step's.
-                lastResolvedAt: ColdClock.doneAt(result) ?? timestamp,
-                nextResolveAt: Math.ceil(result.nextResolveAt || timestamp + 60000)
-            },
-            stats: {
-                ...stats,
-                // Resolver patches commonly start from the prior state. Keep
-                // the baseline stamped for this resolve's actual destination.
-                // Save the failed ground before revival/physical movement can
-                // change the routing origin and lose its exclusion.
-                ...hunt,
-                // The one record of a hunting round, solo or a party member's
-                // own share; the lifecycle owns actual death penalties and
-                // capped XP, so the sample takes the net exp.
-                ...invoke('GameServer/Bot/AI/BotHuntEfficiency').recordRound(state, result, {
-                    spotId: nextSpotId, timestamp, exp: exp - Number(state.exp || 0)
-                }),
-                // Party combat carries a projected combat snapshot in patch.stats.
-                // Keep lifecycle telemetry from this resolve authoritative over
-                // that snapshot, which still contains the previous tick's data.
-                ...(targetCombat ? { targetCombat } : {}),
-                ...(nextActivity === 'dead' ? { partyRequest: null } : {}),
-                equipment: equipmentSummaryFromInventory(equippedInventory)
-            },
-            inventory: equippedInventory,
-            updatedAt: writtenAt
-        };
-        // ARCH-NOTE: lifecycle packets precede their fight; accept the
-        // worker's focus event before classifying actual changed sections.
-        // Direct projections receive an already projected packet as before.
-        // Both threads: a worker step that decided before its round merges
-        // that decision's packet here, so the event check below writes its
-        // dirty bits after it (seen by the next decision point).
-        // Its bits land as the step's change over the state the round started from, then
-        // what the round raised (Situations.landMind): a raise after the decision stands.
-        const beforeResolvePacket = options.statsPacketBeforeResolve === true && options.statsPacket;
-        if (beforeResolvePacket) {
-            const { mind, ...keys } = beforeResolvePacket, round = mind && { woken: nextState.stats.woken, waiting: nextState.stats.waiting };
-            Object.assign(nextState.stats, keys);
-            if (mind) Situations.landMind(nextState.stats, mind, state.stats, round);
-        }
-        const coldCombat = christmasBots.withoutColdRecovery(nextState.stats.coldCombat);
-        if (coldCombat !== nextState.stats.coldCombat) nextState.stats.coldCombat = coldCombat;
-        let hard = [];
-        if (Situations.readsFacts(state, nextState)) {
-            // A round records its rewards/resources/sample immediately. It
-            // renews the decision only for a meaningful dependent event; a
-            // retry derives that one event from the same accepted input.
-            let escrow = typeof options.moneyEscrowFor === 'function' ? options.moneyEscrowFor(nextState)
-                : options.economyDeps?.buyOrderEscrow || 0;
-            if (isMainThread && typeof options.moneyEscrowFor !== 'function') {
-                // lazy: worker the native market owner is main-thread only; workers receive their mirrored escrow.
-                escrow = invoke('GameServer/Bot/Economy/BotAfkMarketService').buyOrderEscrow(state.characterId);
-            }
-            // options.stepPlan: the step's plan, whose held leaf's own trip and arrival
-            // raise nothing (ColdEconomyDecision.stepLeaf, the worker's and main's alike).
-            // The round found its spot empty of prey (BackgroundResolver, once a stay).
-            const seen = {};
-            hard = Situations.detect(state, nextState, { escrow, leaf: stepLeaf,
-                unhuntable: result.debug?.unhuntable === true, out: seen });
-            // A decided town trip for the bag (stats.cleanupDue) ends with the bag's need (its fact at 0).
-            if (nextState.stats.cleanupDue && !seen.facts.bagNeed) nextState.stats.cleanupDue = null;
-        }
-        // The buffed fact, at every step (a rest's too): its last value is on the row.
-        const buffs = Situations.buffFact(nextState.stats, nextState.stats.coldCombat?.effects, timestamp,
-            { field: Situations.FIELD_ACTIVITIES.has(nextActivity), dead: nextActivity === 'dead' || Number(nextState.vitals?.hp) <= 0,
-                grouped: !!(nextState.party?.partyId || nextState.partyId) });
-        if (buffs) hard.push(buffs);
-        // The bot's step counter, the clock of its spot marks (SpotRiskPolicy):
-        // +1 once per resolved step, whichever thread resolves it (hot actor
-        // sessions never come here, so a near bot's marks wait until it is far).
-        nextState.stats.stepCount = SpotRiskPolicy.stepCount(state) + 1;
-        // Then the step's stop: at a rest or in town what waited for it wakes.
-        const where = Situations.place(nextState, state);
-        // A solo far hunter's stay weighed at its rest, once: its own income below its held
-        // answer's expectation beyond its error. Cold only (a hot stint records no income: debt).
-        const Hunt = invoke('GameServer/Bot/AI/BotHuntEfficiency');
-        if (where === Situations.REST && !(nextState.party?.partyId || nextState.partyId)
-            && Hunt.disappoints(nextState.stats.stay, nextState.stats.earning)) {
-            nextState.stats.stay = { ...nextState.stats.stay, judged: true };
-            hard.push('spot_disappoints');
-        }
-        for (const name of hard) Situations.raise(nextState.stats, name, null, where, nextState.characterId);
-        Situations.stop(nextState.stats, where, nextState.characterId);
-        // The worker's post-round economy ask: only a step that took no
-        // decision before its round (a party member).
-        if (!isMainThread && !state.stats?.tradeMeeting && !beforeResolvePacket) {
-            const economyDeps = typeof options.economyDepsFor === 'function'
-                ? await options.economyDepsFor(nextState) : options.economyDeps || {};
-            const calculationDeps = { ...economyDeps, timestamp };
-            // economyFor: { economy, stats }: its economy and the mind keys of a decision it took
-            // before it on its own copy of the projection (the workshop), written under the
-            // economy's packet.
-            const advised = typeof options.economyFor === 'function' ? await options.economyFor(nextState, calculationDeps) : null;
-            const economy = advised?.economy || invoke('GameServer/Bot/Economy/EconomyContext').forState(nextState, calculationDeps);
-            Object.assign(nextState.stats, advised?.stats, economy.statsPacket);
-            if (typeof options.onEconomy === 'function') options.onEconomy(economy, nextState);
-        } else if (options.statsPacket && !beforeResolvePacket) Object.assign(nextState.stats, options.statsPacket);
-        // The slots the step's build chose to destroy (stats.bagClear) leave the bag in the step
-        // that decided them, on either thread: its commit or main's write carries the bag without them.
-        if (nextState.stats.bagClear) Object.assign(nextState, invoke('GameServer/Bot/Population/PartyMarketBreak').applyClear(nextState));
-        const christmasTrip = christmasBots.coldTrip(nextState, result, nextState.timing.lastResolvedAt);
-        if (christmasTrip) Object.assign(nextState, christmasTrip);
-        const plantedTree = !christmasTrip && christmasBots.coldPlant(nextState, result, nextState.timing.lastResolvedAt);
-        if (plantedTree) Object.assign(nextState, plantedTree);
-        const knownProfileLevel = Number(nextState.stats?.classProgressionLevel || 0);
-        const knownProfileClassId = Number(nextState.stats?.classProgressionClassId ?? nextState.stats?.classId);
-        const currentClassId = Number(nextState.stats?.classId || 0);
-        // Training is the level fact's consumer (skills come with the
-        // level, ours, not C4): a level or class past what the profile trained, or a skill
-        // book the round brought into the bag (its bag moved); no per-step scan else.
-        const needsClassProgression = knownProfileLevel < level || knownProfileClassId !== currentClassId
-            || nextState.inventory !== state.inventory && invoke('GameServer/Skills/SkillBookCatalog').needsTraining(nextState);
-        const characterId = nextState.characterId;
-        // The cached input remains current until this resolve publishes its
-        // own snapshot. Recheck that capability at assigned native writers.
-        const nativeWriteOptions = options.persist !== false && workerOptions ? {
-            beforeWrite: NativeWriteCheckpoint.create(characterId, workerOptions)
-        } : undefined;
-        // ARCH-NOTE: Automatic skill/class writes keep private ROW version floors.
-        // Training wraps the original native capability only; ROW/after-writers keep their advancing original proof.
-        const trainingWriteOptions = nativeWriteOptions && needsClassProgression && options.projectClassProgression !== true
-            ? { beforeWrite: Database.createColdTrainingGuard(state, () => {}, nativeWriteOptions.beforeWrite) }
-            : nativeWriteOptions || (options.persist !== false && options.projectClassProgression !== true && needsClassProgression
-                && state.phase === 'cold'
-                ? { beforeWrite: Database.createColdTrainingGuard(state, () => {}) } : undefined);
-        const untrained = { classId: currentClassId, transitions: [] };
-        const progression = needsClassProgression
-            ? (options.projectClassProgression === true ? Promise.resolve(BotClassProgression.plan({
-                classId: currentClassId,
-                level,
-                seed: nextState.characterId
-            })) : trainRecordedClass(nextState.characterId, level, trainingWriteOptions).then(resolved => resolved || untrained))
-            : Promise.resolve(untrained);
-
-        const prepared = progression.then((resolved) => {
-            const classId = Number(resolved.classId || currentClassId);
-            const role = BotRoles.inferRole({ classId, characterId: nextState.characterId });
-            // A projection carries the class for the bot's own fights only: the
-            // trained stamp and the transition record are main's training's, which
-            // wrote the class (its commit names that review while they lag).
-            const trained = options.projectClassProgression === true ? {} : {
-                classProgressionLevel: level,
-                classProgressionClassId: classId,
-                classTransitions: resolved.transitions?.length
-                    ? [...(nextState.stats?.classTransitions || []), ...resolved.transitions]
-                    : nextState.stats?.classTransitions || []
-            };
-            const progressedState = {
-                ...nextState,
-                party: { ...(nextState.party || {}), role },
-                stats: { ...(nextState.stats || {}), classId, role, ...trained }
-            };
-            if (resolved.transitions?.length) delete progressedState.stats.equipmentPlan;
-            const equippedProgressedState = reconcileEquipmentInventory(
-                invoke('GameServer/Skills/SkillBookCatalog').applyTraining(progressedState, resolved));
-            const profileReady = needsClassProgression
-                ? (options.projectClassProgression === true
-                    ? projectColdCombatProfile(equippedProgressedState, timestamp)
-                    : refreshColdCombatProfile(equippedProgressedState))
-                : Promise.resolve(equippedProgressedState);
-
-            return profileReady.then((profiledState) => {
-                if (options.persist === false) {
-                    // reconcileEquipmentInventory already settled the plan on
-                    // this same object; only a refreshed profile needs a recheck.
-                    const settled = profiledState === equippedProgressedState;
-                    if (Diagnostics.active()) Diagnostics.count('resolve_plan_reconcile', settled ? 'skipped' : 'rebuilt');
-                    return {
-                        ...(settled ? profiledState : reconcileFulfilledEquipmentPlan(profiledState)),
-                        updatedAt: writtenAt
-                    };
-                }
-                const row = rowFromState(profiledState);
-                const characterId = row.characterId;
-                const vitals = () => Database.updateCharacterVitals(row.characterId, row.hp, row.maxHp, row.mp, row.maxMp, nativeWriteOptions);
-                const progress = (washKarma = false) => Database.updateCharacterProgress(row.characterId, row, washKarma, nativeWriteOptions);
-                return save(row, nativeWriteOptions)
-                    .then(() => {
-                        const deathRecord = profiledState.stats?.deathExperience;
-                        if (newDeath && deathRecord?.pendingRestoration) {
-                            return Database.applyCharacterDeathExperience({
-                                characterId: row.characterId,
-                                level: row.level,
-                                expBeforeDeath: deathRecord.expBeforeDeath,
-                                expLost: deathRecord.expLost,
-                                expAfterDeath: row.exp,
-                                deathContext: deathRecord.deathContext,
-                                penaltyAppliedAt: deathRecord.penaltyAppliedAt,
-                                karma: profiledState.stats?.karma,
-                                sp: row.sp
-                            }, nativeWriteOptions).then(vitals);
-                        }
-                        // A restore wrote the restored EXP; the row's would undo it.
-                        if (result.patch?.restoreExpPercent !== undefined) {
-                            return Database.restoreCharacterDeathExperience(row.characterId, result.patch.restoreExpPercent, timestamp, nativeWriteOptions)
-                                .then((restored) => (restored ? vitals() : progress()));
-                        }
-                        if (result.patch?.clearDeathExperience) {
-                            return Database.clearCharacterDeathExperience(row.characterId, result.patch.clearDeathExperience, timestamp, nativeWriteOptions)
-                                .then(() => progress());
-                        }
-                        return progress(Number(state.stats?.karma || 0) > 0);
-                    })
-                    .then(() => result.soulCrystals?.length
-                        ? Database.applyColdSoulCrystalResults(row.characterId, result.soulCrystals, nativeWriteOptions || {}) : null)
-                    .then(() => syncInventorySummary(row.characterId, profiledState.inventory, newDeath ? 'resolve_death' : 'resolve', nativeWriteOptions))
-                    .then((deathDrop) => {
-                        // What waited for the bot on the board joined its bag
-                        // with this step (Database.syncInventorySummary).
-                        if (deathDrop?.settled?.inventorySummary) {
-                            row.inventorySummary = deathDrop.settled.inventorySummary;
-                            row.adena = deathDrop.settled.adena;
-                        }
-                        if (deathDrop?.inventory) {
-                            // The published state carries the row the drop read back.
-                            row.simulationRevision = deathDrop.revision;
-                            row.inventorySummary = InventorySummary.saved(deathDrop.inventory);
-                            row.statsJson = safeJson({ ...parseJson(row.statsJson, {}), pkDropDeathSequence: deathDrop.deathSequence });
-                            invoke('GameServer/Actor/Generics/PkDeathDrop').spawn(row.characterId, profiledState.loc, deathDrop.drops);
-                        }
-                        const publish = () => {
-                            const snapshot = normalize(row);
-                            cache.set(snapshot.characterId, snapshot);
-                            notifyColdSnapshot(snapshot, nextActivity === 'dead' ? 'death' : 'resolve', {
-                                critical: nextActivity === 'dead'
-                                    || inventory !== beforeChristmas
-                                    || !!plantedTree
-                                    || materializedItems.length > 0
-                                    || Number(result.materialize?.adena || 0) > 0
-                                    || (result.events || []).length > 0
-                            });
-                            if (consumeFacts) Consumption.publish(snapshot.characterId, consumeFacts, { source: 'cold_commit', commandId: options.workerAdmission?.commandId, revision: snapshot.simulation?.revision });
-                            return snapshot;
-                        };
-                        return nativeWriteOptions ? Database.publishBotResolvedState(characterId, nativeWriteOptions, publish) : publish();
-                    })
-                    .catch((err) => {
-                        if (err instanceof WorkerCommandAdmissionRefusal) throw err;
-                        utils.infoWarn('BotLife', 'failed to apply resolve for %s: %s', state.name, err.message);
-                        return null;
-                    });
-            });
-        });
-        // Projections and commands without skill grants keep their existing promise/handler path.
-        if (trainingWriteOptions === nativeWriteOptions) return prepared;
-        return prepared.catch(error => {
-            if (Database.isColdTrainingSourceRetired(error)) return null;
-            throw error;
-        });
-    },
-
-    applyResolve(state, result, options = {}) {
-        return this.serializeClanLevelUp(state.characterId, () => {
-            checkWorkerCommandAdmission(state, options);
-            const preparedOptions = { persist: true, stepPlan: options.stepPlan ?? null };
-            if (Object.prototype.hasOwnProperty.call(options, 'workerAdmission')) {
-                preparedOptions.workerAdmission = options.workerAdmission;
-            }
-            // ARCH-NOTE: lifecycle commands carry the worker's money queue;
-            // main preparation must retain that packet without rebuilding it.
-            if (Object.prototype.hasOwnProperty.call(options, 'statsPacket')) {
-                preparedOptions.statsPacket = options.statsPacket;
-                preparedOptions.statsPacketBeforeResolve = true;
-            }
-            return this.prepareResolve(state, result, preparedOptions);
-        });
-    },
-
-    // A far bot main owns has class training to do (level, class or a skill book
-    // in its bag): the commit ack names a `training` review from it.
-    trainingNeeded(state) {
-        return mainTrainsFar(state) && classProgressionNeeded(state, state.stats?.classId, state.level);
-    },
-
-    reviewTrainingAfterCommit(state, options = {}) {
-        if (!mainTrainsFar(state)) return Promise.resolve(state);
-        return this.serializeClanLevelUp(state.characterId, async () => {
-            if (cache.get(state.characterId) !== state) return cache.get(state.characterId) || state;
-            if (!classProgressionNeeded(state, state.stats?.classId, state.level)) return state;
-            const beforeWrite = Database.createColdTrainingGuard(state, () => {
-                options.beforeWrite?.();
-                if (cache.get(state.characterId) !== state) throw Error('cold_training_source_retired');
-            });
-            const resolved = await trainRecordedClass(state.characterId, state.level, { beforeWrite });
-            if (!resolved) return state;
-            const row = await Database.publishColdTraining(state.characterId, resolved, { beforeWrite });
-            return this.acceptLifecycleRow(row, 'automatic_skills');
-        });
-    },
-
-    enqueueEquipmentGoalAdvanceForState,
-
-    shouldRecoverOrphanedGiranState,
-
-    coldPartyCandidateProjections() {
-        if (!initialized) return Promise.resolve([]);
-
-        // Party discovery deliberately reads only the fields used by
-        // objective grouping, composition, persona intent and affinity. The
-        // full inventory/cold-combat payload is hydrated after selection.
-        return Database.execute([
-            `SELECT characterId, characterName, bot_life_state.level, activity, spotId,
-                activityStartedAt, updatedAt, simulationRevision,
-                payloadJson
-            FROM ${TABLE} INDEXED BY bot_life_state_party_candidate_projection
-            INNER JOIN bot_party_candidate_projection USING (characterId)
-            WHERE phase = 'cold'
-            AND (partyId IS NULL OR partyId = '')
-            AND NOT EXISTS (
-                SELECT 1 FROM clan_operation_members reserved
-                WHERE reserved.characterId = bot_life_state.characterId
-                AND reserved.status = 'active'
-            )
-            AND spotId IS NOT NULL
-            AND activity IN ('hunting', 'resting', 'party_wait')
-            AND COALESCE(json_extract(payloadJson, '$[4].strategy'), '') <> 'market'`,
-            [],
-            { read: true }
-        ], 'bot-life:party-candidate-projection').then((rows) => rows.map((row) => {
-            const projected = parseJson(row.payloadJson, []);
-            // Match json_extract's scalar types and the old JSON-field decoder.
-            const scalar = value => typeof value === 'boolean' ? Number(value) : value;
-            const role = scalar(projected[0]) || null;
-            const generatedIndex = scalar(projected[1]);
-            const [partyRequest, clanPartyObjective, equipmentPlan, partyHistory] = projected.slice(2)
-                .map(value => typeof value === 'string' ? parseJson(value, null) : scalar(value));
-            return {
-                characterId: Number(row.characterId),
-                name: row.characterName || '',
-                level: Number(row.level || 1),
-                phase: 'cold',
-                activity: row.activity || 'hunting',
-                spotId: row.spotId || null,
-                timing: {
-                    activityStartedAt: row.activityStartedAt ? Number(row.activityStartedAt) : null
-                },
-                party: { partyId: null, role, leaderId: null },
-                stats: {
-                    ...(role ? { role } : {}),
-                    ...(generatedIndex !== null && generatedIndex !== undefined
-                        ? { generatedIndex }
-                        : {}),
-                    ...(partyRequest ? { partyRequest } : {}),
-                    ...(clanPartyObjective ? { clanPartyObjective } : {}),
-                    ...(equipmentPlan ? { equipmentPlan } : {}),
-                    ...(partyHistory ? { partyHistory } : {})
-                },
-                simulation: { revision: Math.max(0, Number(row.simulationRevision || 0)) },
-                updatedAt: Number(row.updatedAt || 0),
-                projection: true
-            };
-        })).catch((err) => {
-            utils.infoWarn('BotLife', 'failed to fetch party candidate projection: %s', err.message);
-            return [];
         });
     },
 
@@ -3456,7 +2031,7 @@ const BotLifeState = {
                 c.username AS candidateUsername
             FROM ${TABLE} states
             INNER JOIN characters c ON c.id = states.characterId
-            WHERE states.phase = 'cold'
+            WHERE states.phase = 'hot'
             AND (states.partyId IS NULL OR states.partyId = '')
             AND states.spotId IS NOT NULL
             AND states.activity IN ('hunting', 'resting', 'party_wait')
@@ -3624,7 +2199,7 @@ const BotLifeState = {
         });
     },
 
-    leaveParty(state, reason = 'party_break', options = {}) {
+    leaveParty(state, reason = 'party_break') {
         if (!state?.characterId) return Promise.resolve(null);
         const timestamp = now();
         const cached = cache.get(Number(state.characterId));
@@ -3633,33 +2208,13 @@ const BotLifeState = {
         // revision it was built on.
         const nextState = invoke('GameServer/Bot/Population/BackgroundPartyLifecycle').releaseMember(state, timestamp, reason);
         const row = rowFromState(nextState);
-        if (options.ownerHandoff === true) {
-            return invoke('GameServer/Bot/Population/ColdSimulationOwner').handoffToMain(state, {
-                nextState,
-                timestamp,
-                allowParty: true,
-                allowLifecycle: true
-            }).then((result) => (result?.ok ? syncNewTripPayment(nextState, cached).then(() => result) : result)).then((result) => {
-                if (!result?.ok) {
-                    utils.infoWarn('BotLife', 'failed owner handoff while removing %s from party: %s', state.name, result?.reason || 'unknown');
-                    return null;
-                }
-                Metrics.recordDbFlush();
-                const snapshot = cache.get(Number(state.characterId)) || normalize({ ...row, simulationRevision: result.revision });
-                notifyColdSnapshot(snapshot, `party_left_${reason}`, { critical: true });
-                return snapshot;
-            }).catch((err) => {
-                utils.infoWarn('BotLife', 'failed to remove %s from party: %s', state.name, err.message);
-                return null;
-            });
-        }
         return save(row).then(() => syncNewTripPayment(nextState, cached)).then(() => {
             const snapshot = normalize(row);
             cache.set(snapshot.characterId, snapshot);
             // Without this transition snapshot the worker retains the old
             // `party_member` catalog entry forever and never recreates a solo
             // due token. Membership transitions are P0 lifecycle changes.
-            notifyColdSnapshot(snapshot, `party_left_${reason}`, { critical: true });
+            notifySnapshot(snapshot, `party_left_${reason}`, { critical: true });
             return snapshot;
         }).catch((err) => {
             utils.infoWarn('BotLife', 'failed to remove %s from party: %s', state.name, err.message);
@@ -3685,115 +2240,11 @@ const BotLifeState = {
         });
     },
 
-    applyMarketPurchase(state, offer, qty = 1, options = {}) {
-        const selfId = Number(offer?.selfId || 0);
-        const price = Number(offer?.price || 0);
-        const count = Number(qty);
-        if (!Number.isSafeInteger(count) || count <= 0) return Promise.resolve(null);
-        const totalPrice = price * count;
-        if (!state || !selfId || price <= 0 || Number(state.adena || 0) < totalPrice) return Promise.resolve(null);
-
-        const template = itemTemplate(selfId);
-        if (!template) return Promise.resolve(null);
-        const slot = Number(template.etc?.slot || 0);
-        const crystalInput = invoke('GameServer/Bot/Economy/BotCrystallization').inputAmount(state, selfId);
-        const wearable = !crystalInput && GearAcquisitionPlanner.equipmentCandidate(template, state);
-        const pairSlots = [1, 2].includes(slot) ? [1, 2] : [4, 5].includes(slot) ? [4, 5] : [];
-        if (!crystalInput && slot > 0 && count > 1 && (!pairSlots.length || count > 2)) return Promise.resolve(null);
-        if (marketPurchaseBlocker(state, offer, count)) return Promise.resolve(null);
-        const inventory = Object.fromEntries(Object.entries(state.inventory || {}).map(([key, item]) => [key, {
-            ...item,
-            ...(Array.isArray(item?.equippedSlots) ? { equippedSlots: [...item.equippedSlots] } : {})
-        }]));
-        let purchaseSlots = crystalInput ? GearAcquisitionPlanner.equippedSlotsFor(inventory[String(selfId)] || {}, slot) : [];
-        if (wearable && pairSlots.length) {
-            const requestedSlot = Number(offer?.equipSlot || 0);
-            const existingSlots = GearAcquisitionPlanner.equippedSlotsFor(inventory[String(selfId)] || {}, slot);
-            const occupied = new Set(Object.values(inventory).flatMap((item) => GearAcquisitionPlanner.equippedSlotsFor(item, item.slot)));
-            for (let index = 0; index < count; index += 1) {
-                const desired = pairSlots.includes(requestedSlot) && !purchaseSlots.includes(requestedSlot)
-                    ? requestedSlot
-                    : pairSlots.find((candidate) => !occupied.has(candidate) && !purchaseSlots.includes(candidate))
-                        || pairSlots.find((candidate) => !existingSlots.includes(candidate) && !purchaseSlots.includes(candidate));
-                if (desired) purchaseSlots.push(desired);
-            }
-            purchaseSlots.forEach((desiredSlot) => Object.keys(inventory).forEach((key) => {
-                if (Number(key) === selfId) return;
-                const owned = inventory[key];
-                const remaining = GearAcquisitionPlanner.equippedSlotsFor(owned, owned.slot).filter((value) => value !== desiredSlot);
-                inventory[key] = {
-                    ...owned,
-                    equipped: remaining.length > 0,
-                    equippedCount: remaining.length,
-                    equippedSlots: remaining
-                };
-            }));
-            purchaseSlots = [...new Set([...existingSlots, ...purchaseSlots])].slice(0, pairSlots.length).sort((a, b) => a - b);
-        } else if (wearable && slot) {
-            Object.keys(inventory).forEach((key) => {
-                if (GearAcquisitionPlanner.equippedSlotsFor(inventory[key], inventory[key]?.slot).includes(slot)) {
-                    inventory[key] = { ...inventory[key], equipped: false, equippedCount: 0, equippedSlots: [] };
-                }
-            });
-        }
-        inventory['57'] = { ...(inventory['57'] || {}), selfId: 57, name: 'Adena', amount: Number(state.adena) - totalPrice };
-        inventory[String(selfId)] = {
-            ...(inventory[String(selfId)] || {}),
-            selfId,
-            name: template.template?.name || offer.itemName || itemName(selfId),
-            amount: Number(inventory[String(selfId)]?.amount || 0) + count,
-            equipped: crystalInput ? purchaseSlots.length > 0 : wearable && (pairSlots.length ? purchaseSlots.length > 0 : slot > 0),
-            equippedCount: crystalInput ? purchaseSlots.length : wearable ? pairSlots.length ? purchaseSlots.length : slot > 0 ? 1 : 0 : 0,
-            equippedSlots: crystalInput ? purchaseSlots : wearable ? pairSlots.length ? purchaseSlots : slot > 0 ? [slot] : [] : [],
-            stackable: slot === 0 || !!inventory[String(selfId)]?.stackable,
-            slot,
-            rank: template.etc?.rank || 'none',
-            kind: template.template?.kind || ''
-        };
-        const equipment = equipmentSummaryFromInventory(inventory);
-        const purchaseStats = { ...(state.stats || {}) };
-        const purchasedState = {
-            ...state,
-            adena: Number(state.adena) - totalPrice,
-            // A bot in town is shopping; a purchase made for it where it hunts
-            // (the clan's goal purchase) leaves its activity alone.
-            activity: options.keepActivity ? state.activity : 'shopping',
-            inventory,
-            stats: {
-                ...purchaseStats,
-                equipment,
-                marketWanted: null,
-                marketLead: null,
-                lastMarketPurchase: { selfId, qty: count, price, totalPrice, sourceType: offer.sourceType, sourceId: offer.sourceId, at: now() }
-            },
-            updatedAt: now()
-        };
-        // The purchased row is only an input to the shared equipment
-        // optimizer.  Persisting the optimistic slot assignment directly can
-        // leave mutually-exclusive items (most visibly a polearm and shield)
-        // equipped at once and can finish a plan that was never fulfilled.
-        const nextState = slot > 0 ? reconcileEquipmentInventory(purchasedState) : purchasedState;
-        const row = rowFromState(nextState);
-        return save(row)
-            .then(() => syncInventorySummary(row.characterId, nextState.inventory, 'market_purchase'))
-            .then(() => {
-                const snapshot = normalize(row);
-                cache.set(snapshot.characterId, snapshot);
-                notifyColdSnapshot(snapshot, 'market_purchase', { critical: true });
-                return snapshot;
-            }).catch(async (err) => {
-                utils.infoWarn('BotLife', 'failed market purchase for %s: %s', state.name, err.message);
-                const restored = await rewriteMarketState(state, 'market_purchase_persist_rollback');
-                if (!restored) utils.infoWarn('BotLife', 'failed to compensate market purchase for %s', state.name);
-                return null;
-            });
-    },
-
     applyNpcLiquidation(state, candidates = []) {
         if (!state || !Array.isArray(candidates) || !candidates.length) return Promise.resolve(state);
         if (require('./RaidSupplyPolicy').siege(this.cachedState(state.characterId) || state)) return Promise.resolve(state);
         const Disposition = invoke('GameServer/Bot/Economy/ItemDisposition');
-        const Arrows = require('../../Inventory/ArrowStock');
+        const Arrows = invoke('GameServer/Inventory/ArrowStock');
         const reserved = Disposition.reservedEquipmentAmounts(state);
         let inventory = { ...(state.inventory || {}) };
         let payout = 0;
@@ -3854,32 +2305,6 @@ const BotLifeState = {
             });
     },
 
-    applyConsumablePurchase(state, purchasePatch, reason = 'consumable_restock') {
-        if (!state || !purchasePatch?.purchase || !purchasePatch.inventory) return Promise.resolve(state || null);
-        const nextState = {
-            ...state,
-            adena: Number(purchasePatch.adena || 0),
-            inventory: purchasePatch.inventory,
-            stats: {
-                ...(state.stats || {}),
-                lastReason: reason
-            },
-            updatedAt: now()
-        };
-        const row = rowFromState(nextState);
-        return save(row)
-            .then(() => syncInventorySummary(row.characterId, nextState.inventory, 'consumable_purchase'))
-            .then(() => {
-                const snapshot = normalize(row);
-                cache.set(snapshot.characterId, snapshot);
-                notifyColdSnapshot(snapshot, reason, { critical: true });
-                return snapshot;
-            }).catch((err) => {
-                utils.infoWarn('BotLife', 'failed consumable restock for %s: %s', state.name, err.message);
-                return null;
-            });
-    },
-
     applyClanWarehouseExchange(request, publish = null) {
         const id = Number(request.characterId);
         const previous = pendingWrites.get(id) || Promise.resolve();
@@ -3889,7 +2314,7 @@ const BotLifeState = {
             cache.set(id, snapshot);
             // Publish the committed paperdoll before yielding back to hot AI.
             if (publish) publish({ ...result, state: snapshot });
-            notifyColdSnapshot(snapshot, 'clan_warehouse_equipment', { critical: true });
+            notifySnapshot(snapshot, 'clan_warehouse_equipment', { critical: true });
             invoke('GameServer/Bot/AI/BotClanChat').onWarehouse(snapshot, result, request.clanId);
             return { ...result, state: snapshot };
         }).catch((error) => {
@@ -3924,7 +2349,7 @@ const BotLifeState = {
 
     retireMarketErrand(characterId, expected) {
         const current = cache.get(Number(characterId));
-        if (!current || current.phase !== 'cold' || !expected) return Promise.resolve(null);
+        if (!current || current.phase !== 'hot' || !expected) return Promise.resolve(null);
         const Errands = require('./CombinedErrandPolicy');
         const next = Errands.complete(current, expected);
         if (JSON.stringify(next.stats.marketErrands) === JSON.stringify(current.stats.marketErrands || [])
@@ -3936,21 +2361,26 @@ const BotLifeState = {
     acceptClanLevelSpState(row) {
         const snapshot = normalize(row);
         cache.set(snapshot.characterId, snapshot);
-        notifyColdSnapshot(snapshot, 'clan_level_sp', { critical: true });
+        notifySnapshot(snapshot, 'clan_level_sp', { critical: true });
         return snapshot;
     },
 
     acceptClanMembershipState(row) {
         const snapshot = normalize(row);
         cache.set(snapshot.characterId, snapshot);
-        notifyColdSnapshot(snapshot, 'clan_membership', { critical: true });
+        const session = invoke('GameServer/World/World').registeredActorById?.(snapshot.characterId)?.session;
+        if (session?.botSession) {
+            setSessionSnapshotsAuthority(session, snapshot);
+            session.coldLifeState = snapshot;
+        }
+        notifySnapshot(snapshot, 'clan_membership', { critical: true });
         return snapshot;
     },
 
     acceptClanCraftState(row) {
         const snapshot = normalize(row);
         cache.set(snapshot.characterId, snapshot);
-        notifyColdSnapshot(snapshot, 'clan_craft', { critical: true });
+        notifySnapshot(snapshot, 'clan_craft', { critical: true });
         return snapshot;
     },
 
@@ -3965,7 +2395,7 @@ const BotLifeState = {
                 const snapshot = normalize(result.state);
                 cache.set(id, snapshot);
                 if (publish) publish({ ...result, state: snapshot });
-                notifyColdSnapshot(snapshot, 'clan_material_transfer', { critical: true });
+                notifySnapshot(snapshot, 'clan_material_transfer', { critical: true });
                 return { ...result, state: snapshot };
             });
         const tracked = next.catch(() => {}).finally(() => {
@@ -3978,7 +2408,7 @@ const BotLifeState = {
     learnCraftableRecipes(state, { recipeIds = null } = {}) {
         if (!state?.characterId) return Promise.resolve(state || null);
         if (!recipeIds) {
-            const leaf = invoke('GameServer/Bot/Population/ColdSimulationCoordinator').economyDecisions.decided(state)?.activity;
+            const leaf = invoke('GameServer/Bot/Population/EconomyCoordinator').economyDecisions.decided(state)?.activity;
             recipeIds = leaf?.activity === 'crafting' && Number(leaf.recipeId) > 0 ? [Number(leaf.recipeId)] : [];
             // A remote shot scroll arrives through the common market errand.
             // Keep its accepted learning target through that handoff, before
@@ -4052,7 +2482,7 @@ const BotLifeState = {
                 saved = await this.upsertState({ ...saved, stats: { ...saved.stats, shotRecipeDemand: null } },
                     'shot_recipe_acquired') || saved;
             }
-            notifyColdSnapshot(saved, 'recipe_book_learned', { critical: true });
+            notifySnapshot(saved, 'recipe_book_learned', { critical: true });
             return saved;
         }).catch(error => {
             utils.infoWarn('BotLife', 'failed recipe-book reconciliation for %s: %s', state.name, error.message || error);
@@ -4067,12 +2497,11 @@ const BotLifeState = {
         const timestamp = now();
         const nextState = {
             ...state,
-            phase: state.phase || 'cold',
+            phase: 'hot',
             activity: state.activity || 'hunting',
             timing: {
                 ...(state.timing || {}),
                 activityStartedAt: state.timing?.activityStartedAt || timestamp,
-                nextResolveAt: state.timing?.nextResolveAt || timestamp + 30000 + Math.round(Math.random() * 90000)
             },
             stats: {
                 ...(state.stats || {}),
@@ -4104,7 +2533,7 @@ const BotLifeState = {
                 const current = cache.get(characterId);
                 cache.set(characterId, snapshot);
                 notifyMarketReviewState(snapshot, current);
-                notifyColdSnapshot(snapshot, reason);
+                notifySnapshot(snapshot, reason);
                 return snapshot;
             })
             .catch((err) => {
@@ -4131,58 +2560,6 @@ const BotLifeState = {
             counts.total += 1;
         });
         return counts;
-    },
-
-    coldDueSummary(timestamp = now()) {
-        // overdue: due longer than a step takes from its time to its commit
-        // on main; a bot inside that span is being stepped, not queued.
-        const summary = {
-            due: 0,
-            overdue: 0,
-            highLevel: 0,
-            replans: 0,
-            oldestAgeMs: 0,
-            // The bot waiting longest: the summary names it when it passes 60 s.
-            oldest: null
-        };
-
-        const noteOldest = (state, dueAt, ageMs) => {
-            if (ageMs <= summary.oldestAgeMs && summary.oldest) return;
-            summary.oldestAgeMs = Math.max(0, ageMs);
-            summary.oldest = { characterId: state.characterId, name: state.name, activity: state.activity,
-                dueAt, lastResolvedAt: Number(state.timing?.lastResolvedAt || 0) };
-        };
-        cache.forEach((state) => {
-            if (state.phase !== 'cold'
-                || state.activity === 'pk_hunting'
-                || state.party?.partyId
-                || (state.activity === 'crafting' && state.stats?.craftShop)
-                || invoke('GameServer/Bot/AI/BotServiceIdentity').isStaticService(state)) {
-                return;
-            }
-            // An arrived trader waits on the native meeting event, a clan
-            // waiter on its party (ClanPartyDuty.held); their old resolve
-            // deadline is not a task waiting in the worker's heap.
-            if ((state.stats?.tradeMeeting || state.stats?.eventWait)
-                && require('./ColdSimulationKernel').lifecycleKind(state) === 'event_driven') return;
-            const nextResolveAt = Number(state.timing?.nextResolveAt || 0);
-            if (nextResolveAt > timestamp && !hasStaleRateModelPlan(state)) return;
-
-            summary.due += 1;
-            if (Number(state.level || 1) >= 16) summary.highLevel += 1;
-            const plan = state.stats?.equipmentPlan;
-            if (plan?.status === 'active'
-                && plan.next?.spotId
-                && plan.next.spotId !== state.spotId) {
-                summary.replans += 1;
-            }
-
-            const dueAt = nextResolveAt > 0 ? nextResolveAt : Number(state.updatedAt || timestamp);
-            if (timestamp - dueAt > COLD_OVERDUE_MS) summary.overdue += 1;
-            noteOldest(state, dueAt, timestamp - dueAt);
-        });
-
-        return summary;
     },
 
     targetCombatSummary() {
@@ -4286,7 +2663,7 @@ const BotLifeState = {
             }
             invoke('GameServer/Clan/ClanService').renameMember(id, name);
             invoke('GameServer/AfkTrade/AfkTradeService').renameOwner(id, name);
-            notifyColdSnapshot(snapshot, 'generated_name_migration', { critical: true });
+            notifySnapshot(snapshot, 'generated_name_migration', { critical: true });
             return snapshot;
         });
         const tracked = next.finally(() => { if (pendingWrites.get(id) === tracked) pendingWrites.delete(id); });
@@ -4307,7 +2684,7 @@ const BotLifeState = {
                 if (!current) return null;
                 const snapshot = { ...current, appearanceVersion: version, simulation: movedSimulation(current, result) };
                 cache.set(id, snapshot);
-                notifyColdSnapshot(snapshot, 'generated_appearance_migration');
+                notifySnapshot(snapshot, 'generated_appearance_migration');
                 return snapshot;
             }).catch((error) => {
                 utils.infoWarn('BotLife', 'failed appearance migration for %s: %s', id, error.message || error);
@@ -4337,22 +2714,6 @@ const BotLifeState = {
         if (typeof listener !== 'function') return () => {};
         marketReviewListeners.add(listener);
         return () => marketReviewListeners.delete(listener);
-    },
-
-    acceptSimulationOwnership(characterId, result = {}, committedState = null) {
-        const id = Number(characterId);
-        const current = cache.get(id);
-        if (!current && !committedState) return null;
-        if (committedState && Number(current?.stats?.clanLevelSpVersion || 0) > Number(committedState.stats?.clanLevelSpVersion || 0)) return current;
-        const next = {
-            ...(current || {}),
-            ...(committedState || {}),
-            simulation: { revision: Math.max(0, Number(result.revision || 0)) }
-        };
-        cache.set(id, next);
-        notifyMarketReviewState(next, current);
-        invoke('GameServer/Clan/ClanService').syncColdMember(next);
-        return next;
     },
 
     // Every cached state, newest first, with no bound: a reader that must see
@@ -4417,7 +2778,7 @@ const BotLifeState = {
         }
         const rows = await Database.execute([
             `SELECT characterId, phase, activity, simulationRevision,
-                activityStartedAt, nextResolveAt,
+                activityStartedAt,
                 lastResolvedAt, lastHotAt, updatedAt
             FROM ${TABLE}
             WHERE characterId > ? AND characterId <= ? ORDER BY characterId ASC LIMIT ?`,
@@ -4438,7 +2799,7 @@ const BotLifeState = {
         }
         const counts = new Map();
         for (const state of cache.values()) {
-            const phase = state.phase || 'cold';
+            const phase = state.phase || 'hot';
             const level = Number(state.level || 1);
             const key = `${phase}\u0000${level}`;
             const row = counts.get(key);

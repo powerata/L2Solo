@@ -115,13 +115,13 @@ class Attack {
 
     meleeHit(session, creature, siegeContext = null) {
         if (Swing.automated(session) && (!Swing.matches(session, creature)
-            || !require('../Bot/CombatAI/AllowedActions').allows(session.actor, 'basic_attack'))) return;
+            || !invoke('GameServer/Bot/CombatAI/AllowedActions').allows(session.actor, 'basic_attack'))) return;
         if (!invoke('GameServer/Bot/AI/ClanCommandParty').canAttack(session, creature)) return;
         const commandScope = HotPartyCastTracker.scopeFor(session);
         if (session?.partyCompanion && commandScope && HotPartyCastTracker.protectedControl(commandScope, creature)) return;
         if (session?.pvpHandoffPending) return;
         const actor = session.actor;
-        const siege = require('../Siege/Runtime');
+        const siege = invoke('GameServer/Siege/Runtime');
         siegeContext ??= siege.pvpContext(actor, creature);
         if (!siege.allowsPvpImpact(siegeContext, actor, creature) || !siege.canHarm(actor, creature)) {
             session.dataSendToMe?.(ServerResponse.actionFailed());
@@ -361,7 +361,7 @@ class Attack {
             return;
         }
 
-        const conditionFailure = require('../Siege/Runtime').castFailure(actor, creature, skill)
+        const conditionFailure = invoke('GameServer/Siege/Runtime').castFailure(actor, creature, skill)
             || this.skillUseConditionFailure(session, actor, skill);
         if (conditionFailure) {
             invoke('GameServer/Bot/AI/BotActionFeedback').record(session, actor, creature, skill, 'rejected', conditionFailure.code || conditionFailure.reason || 'condition');
@@ -380,7 +380,7 @@ class Attack {
         const launchLead = magicSkill && castTime > 420 ? 400 : 0;
         const recoveryMs = !actor.fetchKind && skill.fetchSemantic?.()?.nextActionAttack
             ? this.calculatedSkillCoolTime(actor, skill, magicSkill) : 0;
-        const siegeContext = skill.fetchTargetKind?.() === 'enemy' ? require('../Siege/Runtime').pvpContext(actor, creature) : null;
+        const siegeContext = skill.fetchTargetKind?.() === 'enemy' ? invoke('GameServer/Siege/Runtime').pvpContext(actor, creature) : null;
         const cast = { raidParty, corpseTarget, mpCost, magicSkill, launchLead, castWeapon, recoveryMs, siegeContext };
         const land = () => this.landRemoteCast(session, actor, creature, skill, cast);
 
@@ -461,7 +461,7 @@ class Attack {
         }
         if (this.cancelCastOnLostEnemy(session, actor, creature, skill, siegeContext)) return;
 
-        const siegeFailure = require('../Siege/Runtime').castFailure(actor, creature, skill);
+        const siegeFailure = invoke('GameServer/Siege/Runtime').castFailure(actor, creature, skill);
         if (siegeFailure) {
             actor.state.setCasts(false);
             this.rejectSkillUseCondition(session, actor, siegeFailure);
@@ -523,7 +523,7 @@ class Attack {
         const current = () => cast?.skill === skill && this.activeCast === cast && session.actor === actor &&
             !session.characterLeaving && !session.socket?.destroyed && !actor.isDead();
         if (!current()) return;
-        const siege = require('../Siege/Runtime');
+        const siege = invoke('GameServer/Siege/Runtime');
         const finish = () => {
             this.activeCast = null;
             HotPartyCastTracker.clear(actor);
@@ -548,7 +548,7 @@ class Attack {
 
     cancelCastOnLostEnemy(session, actor, target, skill, siegeContext) {
         if (skill.fetchTargetKind?.() !== 'enemy' || !SummonPvp.blockReason(actor, target) &&
-            require('../Siege/Runtime').allowsPvpImpact(siegeContext, actor, target)) return false;
+            invoke('GameServer/Siege/Runtime').allowsPvpImpact(siegeContext, actor, target)) return false;
         if (this.abortCast(session, actor, { preserveQueue: true })) {
             invoke('GameServer/Bot/AI/BotPartyChat').cancelExpectedSkillResult(session, actor, target, skill);
             if (!invoke('GameServer/Bot/AI/PartyCompanionService').startQueuedGroundPickup(session) && this.queue.name) {
@@ -939,7 +939,7 @@ class Attack {
     validateSkillTarget(session, actor, target, skill) {
         const semantic = skill.fetchSemantic?.();
         const targetKind = skill.fetchTargetKind?.();
-        if (require('../Siege/Runtime').blocksSkill(actor, target, skill)) {
+        if (invoke('GameServer/Siege/Runtime').blocksSkill(actor, target, skill)) {
             session.dataSendToMe?.(ServerResponse.actionFailed());
             return false;
         }
@@ -959,7 +959,7 @@ class Attack {
     isValidSkillTarget(target, skill, actor = null) {
         if (!target) return false;
         const targetKind = skill.fetchTargetKind?.();
-        if (require('../Siege/Runtime').blocksSkill(actor, target, skill)) return false;
+        if (invoke('GameServer/Siege/Runtime').blocksSkill(actor, target, skill)) return false;
         if (targetKind === 'enemy' && SummonPvp.blockReason(actor, target)) return false;
 
         const semantic = skill.fetchSemantic?.();
@@ -1493,7 +1493,7 @@ class Attack {
     }
 
     commandImpactAllowed(session, actor, target, skill = null) {
-        if (!require('../Siege/Runtime').canHarm(actor, target, skill)) return false;
+        if (!invoke('GameServer/Siege/Runtime').canHarm(actor, target, skill)) return false;
         if (SummonPvp.blockReason(actor, target)) return false;
         if (this.blockedPvpDefense(session, actor, target, skill)) return false;
         if (session?.partyCompanion && session.actor === actor) {
@@ -1554,7 +1554,7 @@ class Attack {
     }
 
     hit(session, actor, creature, hit, context = {}) {
-        const siege = require('../Siege/Runtime');
+        const siege = invoke('GameServer/Siege/Runtime');
         if (!siege.canHarm(actor, creature, context.skill) || siege.hitStructure(actor, creature, hit, context.skill)) return;
         const playerTarget = creature.fetchId() >= 2000000;
         if (playerTarget && !invoke('GameServer/World/ArenaCombatRules').canInteract(actor, creature)) return;

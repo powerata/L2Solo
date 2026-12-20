@@ -38,7 +38,7 @@ function accept(result) {
         const session = manager().findSessionById(state.characterId);
         if (!session) continue;
         session.coldLifeState = state;
-        session.hotBackgroundPartyId = null;
+        session.hotBackgroundPartyId = state.party?.partyId || null;
         session.hotCompetitionCommit = null;
         session.pvpEncounter = null;
         session.supplyErrandPhase = undefined;
@@ -52,27 +52,31 @@ function accept(result) {
     return states;
 }
 
-function retire(session) {
+function resume(session) {
     if (!session?.actor || session.partyCompanion || session.followPlayerSession) return;
-    stop(session);
-    invoke('GameServer/Bot/Population/Cooldown').removeFromClientWorld(session);
-    session.actor.destructor?.();
-    invoke('GameServer/World/World').removeUser(session);
-    manager().sessions = manager().sessions.filter(candidate => candidate !== session);
-    session.actor = null;
+    session.constActivityPaused = false;
+    session.hotBackgroundPartyId = session.coldLifeState?.party?.partyId || null;
+    session.plan = session.coldLifeState?.activity === 'resting' ? 'resting' : 'hunting';
+    session.actor.automation?.replenishVitals?.(session.actor);
+    ai().init(session);
 }
 
 async function release(characterId, playerId, session = null) {
     const current = manager().findSessionById(characterId) || session;
     if (current?.partyCompanion || current?.followPlayerSession) return false;
     stop(current);
-    if (current?.actor && !await life().markHot(current, 'const_party_departure')) throw Error('activity_checkpoint_failed');
-    await life().settleWrites([characterId]);
-    const result = await database().releaseConstPartyActivity({ characterId, playerId });
-    if (!result.ok) return false;
+    let result;
+    try {
+        if (current?.actor && !await life().markHot(current, 'const_party_departure')) throw Error('activity_checkpoint_failed');
+        await life().settleWrites([characterId]);
+        result = await database().releaseConstPartyActivity({ characterId, playerId });
+        if (!result.ok) return false;
+    } finally {
+        if (!result?.ok) resume(current);
+    }
     const states = accept(result);
-    for (const state of states) retire(manager().findSessionById(state.characterId));
-    const coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
+    for (const state of states) resume(manager().findSessionById(state.characterId));
+    const coordinator = invoke('GameServer/Bot/Population/EconomyCoordinator');
     for (const state of states) coordinator.notifyState(state, { critical: true, reason: 'const_party_resumed' });
     return true;
 }
@@ -86,7 +90,8 @@ async function prepareActivity(state, playerId) {
     }
     const rows = partyId ? await database().execute(['SELECT memberIdsJson FROM bot_background_parties WHERE partyId=?', [partyId]]) : [];
     const ids = rows[0] ? JSON.parse(rows[0].memberIdsJson) : [state.characterId];
-    const coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
+    const coordinator = invoke('GameServer/Bot/Population/EconomyCoordinator');
+    const reserved = [];
     try {
         for (const id of ids) {
             const session = manager().findSessionById(id);
@@ -95,6 +100,7 @@ async function prepareActivity(state, playerId) {
             if (!await invoke('GameServer/AfkTrade/TradeMeetingService').prepareForPlayerParty(id)) throw Error('trade_cancellation_failed');
             if (session?.actor && !marker(session) && !await life().markHot(session, 'const_party_pause')) throw Error('activity_checkpoint_failed');
             const fence = await coordinator.fenceBot(id);
+            if (fence.ok) reserved.push(id);
             if (!fence.ok && fence.reason !== 'worker_not_ready') throw Error('const_party_fence_failed');
         }
         await life().settleWrites(ids);
@@ -117,9 +123,8 @@ async function prepareActivity(state, playerId) {
                     invoke('GameServer/Bot/AI/PartyCompanionService').detach(session.followPlayerSession, session,
                         { source: 'const_party_pause', preserveConstActivity: true });
                 }
-                retire(session);
+                resume(session);
             }
-            coordinator.notifyState(paused, { critical: true, reason: 'const_party_paused' });
         }
     } catch (error) {
         for (const id of ids) {
@@ -129,10 +134,10 @@ async function prepareActivity(state, playerId) {
                 session.actor?.automation?.replenishVitals?.(session.actor);
                 ai().init(session);
             }
-            const current = life().cachedState(id);
-            if (current) coordinator.notifyState(current, { critical: true, reason: 'const_party_pause_failed' });
         }
         throw error;
+    } finally {
+        for (const id of reserved) coordinator.releaseFence(id);
     }
 }
 

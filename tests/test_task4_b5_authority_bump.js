@@ -10,8 +10,8 @@ const Life = invoke('GameServer/Bot/Population/BotLifeState');
 const Afk = invoke('GameServer/AfkTrade/AfkTradeService');
 const Commit = require('../src/GameServer/Bot/Economy/EconomyCommit');
 const Decision = require('../src/GameServer/Bot/Population/ColdEconomyDecision');
-const Protocol = require('../src/GameServer/Bot/Population/ColdSimulationProtocol');
-const { ColdSimulationCoordinator } = require('../src/GameServer/Bot/Population/ColdSimulationCoordinator');
+const Protocol = require('../src/GameServer/Bot/Population/EconomyProtocol');
+const { EconomyCoordinator } = require('../src/GameServer/Bot/Population/EconomyCoordinator');
 const { BoardIndex } = require('../src/GameServer/AfkTrade/BoardIndex');
 const owner = 730261, ORE = 1869, epoch = 'b5-authority', restore = [];
 function stub(object, key, value) { const prior = object[key]; restore.push(() => object[key] = prior); object[key] = value; }
@@ -35,7 +35,7 @@ const lifeRow = async (patch) => ({ ...(await Database.execute(['SELECT * FROM b
         stub(Afk, 'offerOf', offer);
         let bought = 0;
         stub(Afk, 'buyFromShop', async () => { bought++; return { pending: true, meetingId: 5 }; });
-        const coordinator = new ColdSimulationCoordinator();
+        const coordinator = new EconomyCoordinator();
         Object.assign(coordinator, { worker: { postMessage() {} }, workerEpoch: epoch, ready: true });
         const refreshes = [];
         stub(invoke('GameServer/Bot/AI/DecisionEvents'), 'raiseOn', async id => { refreshes.push(id); return null; });

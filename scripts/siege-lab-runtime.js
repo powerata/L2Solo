@@ -35,8 +35,6 @@ const playerDefense = roster.playerLed && roster.defendingClanId === roster.clan
 // Native startup also creates static vendor bots. Keep the lab to its seeded clans and witness.
 invoke('GameServer/Bot/BotManager').provisionAndSpawn = () => {};
 
-const activations = new Map();
-const retakingMembers = new Set(roster.retakeDelayMs ? roster.rivals[0].members.map(member => member.characterId) : []);
 if (roster.retakeDelayMs) {
     const commit = CastleSiege.prototype.commit;
     CastleSiege.prototype.commit = function (next, ...args) {
@@ -50,19 +48,6 @@ if (roster.retakeDelayMs) {
         return commit.call(this, next, ...args);
     };
 }
-const requestActivation = population.requestActivation;
-population.requestActivation = async function (member, reason, options) {
-    if (retakingMembers.has(member?.characterId)) {
-        const battle = runtime.battlefield(roster.castleId)?.state.battle;
-        if (!battle?.captured || battle.labRetake) return { ok: false, reason: 'waiting_for_lab_retake' };
-    }
-    const result = await requestActivation.call(this, member, reason, options);
-    if (reason === 'castle_siege') {
-        activations.set(member.characterId, { at: Date.now(), ok: result?.ok, reason: result?.reason });
-    }
-    return result;
-};
-
 function isWitness(actor) {
     const session = actor?.ownerSession || actor?.session;
     return session?.accountId === 'siegewatch' && session.characterName === 'SiegeWitness';
@@ -228,20 +213,18 @@ function observe(siege, member) {
     const live = siege.world.registeredActorById(member.characterId);
     const actor = live?.actor;
     const hits = defenseHits.get(member.characterId);
-    if (!actor) {
-        const cold = life.cachedState(member.characterId);
-        const order = cold?.stats?.siegeSupplyPreparation;
-        const supplies = roster.procurement && cold && [roster.members[0].characterId, ...roster.engineers].includes(member.characterId)
-            ? siegeMaterials(cold, roster.members[0].characterId, roster.engineers)
-                .map(({ id, count }) => ({ id, count, onHand: cold.inventory?.[id]?.amount || 0 })) : undefined;
-        return { ...member, online: false, location: cold?.loc, activity: cold?.activity, supplyOrder: order, supplies, wallHits: hits?.wall, defenseHits: hits,
-            activation: activations.get(member.characterId) };
-    }
+    const state = life.cachedState(member.characterId);
+    const supplies = roster.procurement && state && [roster.members[0].characterId, ...roster.engineers].includes(member.characterId)
+        ? siegeMaterials(state, roster.members[0].characterId, roster.engineers)
+            .map(({ id, count }) => ({ id, count, onHand: actor
+                ? actor.backpack.fetchItemFromSelfId(id)?.fetchAmount() || 0 : state.inventory?.[id]?.amount || 0 })) : undefined;
+    if (!actor) return { ...member, online: false, location: state?.loc, activity: state?.activity,
+        supplyOrder: state?.stats?.siegeSupplyPreparation, supplies, wallHits: hits?.wall, defenseHits: hits };
     const { session } = live;
     const location = position(actor);
     const route = session.lastPathfinding;
     const cast = actor.attack?.activeCast;
-    return { ...member, online: true, location, inBattlefield: contains(location, siege.definition.battlefield),
+    return { ...member, online: true, supplyOrder: state?.stats?.siegeSupplyPreparation, supplies, location, inBattlefield: contains(location, siege.definition.battlefield),
         hp: actor.fetchHp(), mp: actor.fetchMp(), party: session.botSiegeParty,
         order: session.lastDecision?.action, defensePost: session.siegeDefensePost, wallHits: hits?.wall, defenseHits: hits,
         target: session.siegePvpFocus?.id || session.siegeFocusId || session.lastDecision?.targetId,
@@ -258,7 +241,6 @@ let ready = false;
 let lastJournal = 0;
 let previous = '';
 let previousError = '';
-let hotLeader;
 const request = path.join(run, 'arm.json');
 const resumed = fs.existsSync(path.join(run, 'ready.pid'));
 const snapshot = path.join(run, 'state.json');
@@ -275,7 +257,7 @@ const timer = setInterval(() => {
             return;
         }
         const siege = runtime.battlefield(roster.castleId);
-        if (!siege || !population.started) return;
+        if (!siege || !population.started || population.populationLoader && !population.populationLoader.ready) return;
         // Resuming a run must preserve withdrawals, owner and intact flags.
         if (!ready && !resumed && roster.defendingClanId && !siege.state.owner) {
             siege.revise(next => { next.owner = roster.defendingClanId; });
@@ -301,11 +283,9 @@ const timer = setInterval(() => {
             }
         }
         if (!ready && !resumed && roster.procurement) {
-            hotLeader ||= population.requestActivation(life.cachedState(roster.members[0].characterId), 'manual', { readyOnActivation: true })
-                .then(result => {
-                    if (!result?.ok) throw Error(`Could not activate the procurement fixture leader: ${result?.reason}`);
-                    fs.writeFileSync(path.join(run, 'leader-hot.json'), JSON.stringify({ at: Date.now(), id: roster.members[0].characterId }));
-                }).catch(error => console.error('[SiegeLab]', error.stack));
+            const id = roster.members[0].characterId;
+            if (!siege.world.registeredActorById(id)?.actor) throw Error('Missing live procurement leader');
+            fs.writeFileSync(path.join(run, 'leader-hot.json'), JSON.stringify({ at: Date.now(), id }));
         }
         if ((roster.retakeDelayMs || playerDefense) && !armed && !fs.existsSync(request)
             && siege.world.registeredActorById(roster.members[0].characterId)?.session.nativeSiegeTactics?.castleId === roster.castleId) {

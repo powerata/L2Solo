@@ -5,8 +5,8 @@ const { createWorld, Database } = require('./helpers/c4QuestHarness');
 const Life = invoke('GameServer/Bot/Population/BotLifeState');
 const Profile = invoke('GameServer/Bot/Population/ColdCombatProfile');
 const Books = invoke('GameServer/Skills/SkillBookCatalog');
-const { ColdSimulationCoordinator } = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
-const Protocol = require('../src/GameServer/Bot/Population/ColdSimulationProtocol');
+const { EconomyCoordinator } = invoke('GameServer/Bot/Population/EconomyCoordinator');
+const Protocol = require('../src/GameServer/Bot/Population/EconomyProtocol');
 async function main() {
     const ids = [719410,719411,719412];
     const levelUpIds = [719413,719414];
@@ -30,7 +30,7 @@ async function main() {
             const stats = { classId:12, classProgressionClassId:12, classProgressionLevel:40, hennas:[null,null,null], coldCombat:snapshot };
             await Database.execute([`INSERT INTO bot_life_state(characterId,accountName,characterName,level,sp,adena,phase,activity,
                 currentRegion,hp,maxHp,mp,maxMp,statsJson,inventorySummary,updatedAt)
-                VALUES(?, 'bot_free_skill_authority', ?,40,0,963130,'cold','resting','Giran',187,187,74,74,?,'{}',?)`,
+                VALUES(?, 'bot_free_skill_authority', ?,40,0,963130,'hot','resting','Giran',187,187,74,74,?,'{}',?)`,
                 [id, `Free${id}`, JSON.stringify(stats),id]]);
             assert.equal(Profile.treeSnapshot({ ...state,stats:{...state.stats,coldCombat:snapshot} }).skills.length,
                 index === 2 ? owned.length : 0, 'projection never promotes legacy eligibility to learned skills');
@@ -81,7 +81,7 @@ async function main() {
         assert(Life.cachedState(ids[1]).stats.coldCombat.skills.length > 0);
         assert.equal(Life.cachedState(ids[1]).sp, 0);
 
-        const coordinator = new ColdSimulationCoordinator();
+        const coordinator = new EconomyCoordinator();
         coordinator.economyDecisions.accept = () => {};
         coordinator.reviewCommittedEconomy = () => { throw Error('skill_grant_must_not_require_economy_plan'); };
         const answers = [];

@@ -14,7 +14,7 @@ const Meetings = require('../src/GameServer/AfkTrade/TradeMeetingService');
 const TableChannel = require('../src/GameServer/Bot/Population/ColdTableChannel').shared;
 // The meetings table row the worker receives for a bot the player waits for.
 const meetingRow = id => TableChannel.full(TableChannel.tables.get('meetings')).rows.find(([key]) => key === id)?.[1];
-const Coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
+const Coordinator = invoke('GameServer/Bot/Population/EconomyCoordinator');
 const HtmlLink = invoke('GameServer/Network/Request/HtmlLink');
 const seller = 730501, buyer = 730502, follower = 730503, spare = 730504;
 const PartyState = invoke('GameServer/Bot/Population/BackgroundPartyState');

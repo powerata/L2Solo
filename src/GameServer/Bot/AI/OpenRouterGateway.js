@@ -1,6 +1,7 @@
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
 const LangfuseTracing = invoke('GameServer/Bot/AI/LangfuseTracing');
 const DialogueProtocol = require('./BotDialogueProtocol');
+const DeepSeek = require('../../../DeepSeek');
 const { CLIENT_VISIBILITY_RADIUS } = invoke('GameServer/World/WorldConstants');
 const REASONING_EFFORTS = new Set(['off', 'low', 'medium', 'high']);
 const COMPLETION_LIMIT_PARAMS = new Set(['max_tokens', 'max_completion_tokens']);
@@ -85,6 +86,7 @@ function reasoningEffort(value, fallback = DEFAULTS.reasoningEffort) {
 }
 
 function providerForUrl(value) {
+    if (DeepSeek.direct(value)) return 'deepseek';
     const url = String(value || '').trim().replace(/\/+$/, '');
     const openRouterUrl = OPENROUTER_URL.replace(/\/+$/, '');
     return url && url === openRouterUrl ? 'openrouter' : 'openai-compatible';
@@ -106,7 +108,8 @@ function config(overrides = {}) {
         ''
     ).trim();
     const apiKey = String(
-        (legacyConfig ? process.env.OPENROUTER_API_KEY : process.env.L2NODE_AI_API_KEY) ||
+        (DeepSeek.direct(apiUrl) ? process.env.DEEPSEEK_API_KEY || process.env.L2NODE_AI_API_KEY :
+            legacyConfig ? process.env.OPENROUTER_API_KEY : process.env.L2NODE_AI_API_KEY) ||
         optn.apiKey ||
         DEFAULTS.apiKey
     );
@@ -122,6 +125,10 @@ function config(overrides = {}) {
         apiKey,
         apiUrl,
         model,
+        monthlyUsd: optn.monthlyUsd ?? DeepSeek.defaults.monthlyUsd,
+        diplomacyUsd: optn.diplomacyUsd ?? DeepSeek.defaults.diplomacyUsd,
+        chatUsd: optn.chatUsd ?? DeepSeek.defaults.chatUsd,
+        strategyThinking: bool(optn.strategyThinking),
         partyRouterModel: (legacyConfig
             ? process.env.OPENROUTER_PARTY_ROUTER_MODEL
             : process.env.L2NODE_AI_PARTY_ROUTER_MODEL) || optn.partyRouterModel ||
@@ -267,7 +274,7 @@ function providerOptions(cfg, extra = {}) {
 
 function isConfigured(cfg = config()) {
     if (cfg?.enabled !== true || !String(cfg.apiUrl || '').trim() || !String(cfg.model || '').trim()) return false;
-    return cfg.provider !== 'openrouter' || !!String(cfg.apiKey || '').trim();
+    return cfg.provider !== 'openrouter' && !DeepSeek.direct(cfg.apiUrl) || !!String(cfg.apiKey || '').trim();
 }
 
 function circuitState(key = 'default') {
@@ -323,7 +330,7 @@ function telemetry(request, cfg, outcome, startedAt, extra = {}) {
         finishReason: extra.finishReason || null,
         providerRequestId: extra.providerRequestId || null,
         responsePreview: extra.responsePreview || null,
-        attempts: Number(extra.attempts || 1),
+        attempts: Number(extra.attempts ?? 1),
         repairTriggered: extra.repairTriggered === true,
         repairType: extra.repairType || null,
         initialOutcome: extra.initialOutcome || null,
@@ -502,7 +509,7 @@ function normalizeUsage(usage) {
         reasoningTokens: Math.max(0, reasoningTokens),
         visibleCompletionTokens: Math.max(0, completionTokens - Math.max(0, reasoningTokens)),
         totalTokens: Number(usage.total_tokens || 0),
-        cachedPromptTokens: Number(usage.prompt_tokens_details?.cached_tokens || 0),
+        cachedPromptTokens: Number(usage.prompt_cache_hit_tokens ?? usage.prompt_tokens_details?.cached_tokens ?? 0),
         cacheWriteTokens: Number(usage.prompt_tokens_details?.cache_write_tokens || 0),
         cost: usage.cost != null && Number.isFinite(Number(usage.cost)) ? Number(usage.cost) : null
     };
@@ -547,7 +554,8 @@ async function requestUntraced(spec = {}) {
 
     if (!cfg.enabled) return complete(requestData, cfg, 'disabled', startedAt);
     if (!requestUrl) return complete(requestData, cfg, 'provider_error', startedAt);
-    if (requestProvider === 'openrouter' && !cfg.apiKey) {
+    const deepSeek = DeepSeek.direct(requestUrl);
+    if ((requestProvider === 'openrouter' || deepSeek) && !cfg.apiKey?.trim()) {
         return complete(requestData, cfg, 'missing_api_key', startedAt);
     }
     if (requestData.circuitBreaker !== false && circuitIsOpen(cfg, requestData.circuitKey)) {
@@ -613,9 +621,16 @@ async function requestUntraced(spec = {}) {
         return complete(requestData, cfg, 'prompt_budget', startedAt);
     }
     requestData.promptEstimate = promptEstimate;
+    let reservation;
+    if (deepSeek) {
+        DeepSeek.prepare(body);
+        reservation = DeepSeek.reserve(cfg, body, requestData.source);
+        if (reservation.error) return complete(requestData, cfg, reservation.error, startedAt, { attempts: 0 });
+    }
     const controller = new AbortController();
-    const timeout = cfg.timeoutMs > 0
-        ? setTimeout(() => controller.abort(), Math.max(1, cfg.timeoutMs))
+    const timeoutMs = cfg.timeoutMs || (deepSeek ? 30000 : 0);
+    const timeout = timeoutMs > 0
+        ? setTimeout(() => controller.abort(), Math.max(1, timeoutMs))
         : null;
 
     try {
@@ -635,6 +650,8 @@ async function requestUntraced(spec = {}) {
         });
 
         if (!response?.ok) {
+            if ([400, 401, 402, 403, 404, 422, 429].includes(response?.status))
+                reservation?.settle({ prompt_tokens: 0, completion_tokens: 0 });
             markFailure(cfg, requestData.circuitKey);
             return complete(requestData, cfg, 'provider_error', startedAt, {
                 status: Number(response?.status || 0) || null,
@@ -643,6 +660,8 @@ async function requestUntraced(spec = {}) {
         }
 
         const json = await response.json();
+        const cost = reservation?.settle(json.usage);
+        if (cost != null) json.usage = { ...json.usage, cost };
         const choice = json.choices?.[0] || {};
         const content = choice.message?.content;
         const finishReason = choice.finish_reason || null;
@@ -804,6 +823,10 @@ const OpenRouterGateway = {
     DEFAULTS,
     config,
     isConfigured,
+    budgetStatus() {
+        const cfg = config();
+        return DeepSeek.direct(cfg.apiUrl) ? DeepSeek.status(cfg) : null;
+    },
     request,
     responseSchemaForConfig,
 

@@ -13,7 +13,7 @@ fixture.assertConfigured(options.default);
 process.on('exit', () => fs.rmSync(fixture.directory, { recursive: true, force: true }));
 const Database = invoke('Database');
 invoke('GameServer/DataCache').init();
-const Seeder = invoke('GameServer/Bot/Population/GeneratedColdSeeder');
+const Seeder = invoke('GameServer/Bot/Population/PopulationSeeder');
 const SpotProfiles = invoke('GameServer/Bot/Population/SpotProfiles');
 const CraftShopService = invoke('GameServer/Bot/Economy/CraftShopService');
 

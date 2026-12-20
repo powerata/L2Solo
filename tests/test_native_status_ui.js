@@ -62,17 +62,17 @@ const command = (s) => Native(session, ['native-status', ...s.split(' ')]);
         assert.deepStrictEqual(state().slice(12, 14), ['101', '101'], 'invalid capacities must not fabricate percentages');
         savedVitals = { hp: 910, maxHp: 1000, mp: 230, maxMp: 500 };
         await command('tab details'); assert(body().includes('shopping -> Giran'));
-        assert(body().includes('Latest background simulation state'));
+        assert(body().includes('Last saved profile'));
         // A failed goal read shows no goal: the window and the legacy panel still open.
-        replace(invoke('GameServer/Bot/Population/ColdSimulationCoordinator'), 'economyDecisions',
+        replace(invoke('GameServer/Bot/Population/EconomyCoordinator'), 'economyDecisions',
             { inspect() { throw Error('fixture_goal_read_failed'); } });
         replace(Life, 'findByName', async (name) => ({ characterId: 999, name, level: 60, classId: 30, vitals: savedVitals,
-            phase: 'cold', activity: 'hunting', currentRegion: 'Dion', stats: { role: 'healer', partyHistory: {} } }));
+            phase: 'hot', activity: 'hunting', currentRegion: 'Dion', stats: { role: 'healer', partyHistory: {} } }));
         await command('tab overview');
         assert.deepStrictEqual(state().slice(11, 14), ['background', '91', '46']);
         assert(body().includes('field\tGoal\tnone'), 'a failed goal read shows no goal');
         await command('open 0'); await Menu(session, ['bot-status', 'BackgroundBot']);
-        assert(body().includes('Cold Bot Status') && /Goal.*none/.test(body()), 'the legacy panel shows no goal too');
+        assert(body().includes('Saved Bot Status') && /Goal.*none/.test(body()), 'the legacy panel shows no goal too');
         await command('open 1'); await Menu(session, ['bot-status', 'BackgroundBot']);
         let finish;
         Life.findByName = () => new Promise((resolve) => { finish = resolve; });
@@ -102,5 +102,5 @@ const command = (s) => Native(session, ['native-status', ...s.split(' ')]);
         await Menu(session, ['bot-status', 'MissingBot']);
         assert.strictEqual(packets.at(-1)[0], 0x64, 'legacy clients also get an explicit not-found message, not an unrelated bot list');
     } finally { restores.reverse().forEach((fn) => fn()); }
-    console.log('Native status: actual HTML renderer/negotiation, selected target, bounded list, hot/cold details, long text, stale reads and close passed');
+    console.log('Native status: actual HTML renderer/negotiation, selected target, bounded list, live and saved details, long text, stale reads and close passed');
 })().catch((error) => { console.error(error); process.exitCode = 1; });

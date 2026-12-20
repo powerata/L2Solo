@@ -1,0 +1,55 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { decide, rechargePriority } = require('../src/GameServer/Bot/CombatAI/ResourceManagement');
+const { consume } = require('../src/GameServer/Bot/CombatAI/SkillItems');
+
+const wizard = { classId: 40, raid: true, safe: true, hasCdl: true, hp: 1700, maxHp: 1700, mp: 1500, maxMp: 2000,
+    btm: { ready: true, hp: 280, mp: 47 }, mainCost: 48 };
+const select = patch => decide({ ...wizard, ...patch });
+assert.equal(select().action, 'btm');
+assert.equal(select({ mp: 2000 }).action, 'btm', 'a necro without bones can begin a safe sacrifice at full MP');
+assert.equal(select({ mp: 2000, hasCdl: false }).action, 'fight');
+assert.equal(select({ hp: 483 }).action, 'fight', 'next BTM would leave less than 12%');
+assert.equal(select({ hp: 484 }).action, 'btm', 'the 12% boundary is affordable');
+assert.equal(select({ hp: 490 }).intent, 'maintain_cdl');
+assert.equal(select({ hp: 490 }).holdHeal, true);
+assert.equal(select({ hp: 510 }).action, 'btm');
+assert.equal(select({ hp: 490, pvp: true }).holdHeal, false);
+assert.equal(select({ hp: 490, danger: true }).holdHeal, false);
+assert.equal(select({ hp: 490, safe: false }).holdHeal, false);
+assert.equal(select({ hp: 490, ending: true }).holdHeal, false);
+assert.equal(select({ hp: 760, raid: false }).action, 'fight');
+assert.equal(select({ raid: false }).holdHeal, false);
+assert.equal(select({ hasCdl: false }).holdHeal, false);
+assert.equal(select({ hp: 300, mp: 0 }).action, 'sit');
+assert.equal(select({ hp: 300, mp: 0, danger: true }).action, 'fight');
+assert.equal(select({ sitting: true, mp: 0 }).action, 'wait', 'BTM becoming ready cannot wake a resting mage');
+assert.equal(select({ sitting: true, mp: 287 }).action, 'wait');
+assert.equal(select({ sitting: true, mp: 288 }).action, 'stand');
+assert.equal(select({ sitting: true, raid: false, mp: 1699 }).action, 'wait');
+assert.equal(select({ sitting: true, raid: false, mp: 1700 }).action, 'stand');
+assert.equal(select({ sitting: true, mp: 0, danger: true }).action, 'stand');
+assert.equal(select({ sitting: true, mp: 0, pvp: true }).action, 'stand');
+assert.equal(select({ hp: 0 }).holdHeal, false);
+const orc = { hp: 300, maxHp: 1000, preparingFrenzy: true };
+assert.equal(decide(orc).intent, 'prepare_frenzy');
+assert.equal(decide({ ...orc, hp: 301 }).holdHeal, false);
+assert.equal(decide({ ...orc, danger: true }).holdHeal, false);
+assert.equal(decide({ ...orc, preparingFrenzy: false }).holdHeal, false);
+const tank = { role: 'tank', aggroCost: 50, mp: 99, maxMp: 600 };
+assert.equal(rechargePriority(tank), 0);
+assert.equal(rechargePriority({ ...tank, mp: 100 }), Infinity);
+assert.equal(rechargePriority({ ...tank, role: 'healer', classId: 16, healCost: 120 }), 1);
+assert.equal(rechargePriority({ ...tank, role: 'healer', classId: 43, healCost: 100 }), 2);
+assert.equal(rechargePriority({ ...tank, role: 'mage', ranged: true }), 3);
+
+const stack = Object.freeze({ selfId: 2508, amount: 1 });
+const inventory = { 2508: stack }, spent = {};
+const spike = { itemId: 2508, itemCount: 1 };
+assert.ok(consume(inventory, spike, spent));
+assert.equal(consume(inventory, spike, spent), false);
+assert.equal(stack.amount, 1);
+assert.equal(inventory[2508].amount, 0);
+assert.deepEqual(spent, { 2508: 1 });
+console.log('test_combat_resources passed');

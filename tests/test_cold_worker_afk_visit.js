@@ -34,6 +34,8 @@ const archerId = 730187;
         for (const selfId of [2143, 2151, 1867, 1869, 1870, 1871, 1872, 1873])
             await Database.setItem(id, { selfId, amount: 1000, slot: 0 });
         const place = Town.marketTown('Elven Village').center;
+        const places = invoke('GameServer/Bot/Economy/ShopPlaces');
+        const free = places.freeCount('Elven Village');
         const spot = invoke('GameServer/Bot/Population/SpotProfiles').ensure().filter(row => row.center)
             .sort((a, b) => Math.hypot(a.center.locX - place.locX, a.center.locY - place.locY)
                 - Math.hypot(b.center.locX - place.locX, b.center.locY - place.locY))[0];
@@ -80,11 +82,13 @@ const archerId = 730187;
                     nextResolveAt: Date.now() + 30000, debug: {} } });
         } finally { Economy.forState = saved; }
         assert(outcome.ok);
-        const shop = Afk.findOwnerProjection(id)?.shop;
+        const shop = Afk.findOwnerShop(id);
         assert(shop, `the real town lifecycle executes the prepared showcase before departure: ${JSON.stringify({ plan,
             activity: outcome.state.activity, debug: outcome.debug, lastReason: outcome.state.stats.lastReason,
             records: Afk.ownerRecords(id).map(row => ({ kind: row.kind, town: row.town, items: row.lines.map(line => line.selfId) })) })}`);
         assert.equal(shop.town, 'Elven Village');
+        assert.equal(Afk.findOwnerProjection(id), null);
+        assert.equal(places.freeCount('Elven Village'), free, 'global listings leave the plaza free');
         assert.deepEqual(shop.lines.map(row => row.selfId), plan.sell.slice(0, 3).map(row => row[0]));
         const ads = Afk.ownerRecords(id).filter(row => row.kind === 'sell_ad');
         assert(ads.length > 0 && ads.length <= 5 && ads.every(ad => ad.custodyPolicy === 0),
@@ -168,7 +172,7 @@ const archerId = 730187;
             'the sale trip wrote its retry on what it could not place, so the next trip waits for new goods or a buyer');
         assert.equal(opens.length, 1);
         assert.equal(opens[0].listed, true, `open listed the rest: ${opens[0].reason}`);
-        const saleShop = Afk.findOwnerProjection(sellerId)?.shop;
+        const saleShop = Afk.findOwnerShop(sellerId);
         assert(saleShop && Number(saleShop.storeType) === Afk.SELL && saleShop.town === 'Elven Village', 'open opened the sell shop');
         const variant = item => `${Number(item.selfId)}:${Number(item.enchant || 0)}`;
         const sold = new Set([

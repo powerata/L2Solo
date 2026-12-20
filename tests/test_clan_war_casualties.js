@@ -66,7 +66,7 @@ async function run() {
         'a favorable kill exchange increases resolve instead of treating a winning clan as a routed one');
     assert.equal(Policy.lossResponse({ pressure: pressure[0], traits: aggressive, members: 40, readyMembers: 2, mutual: true }), 'withdraw');
     assert.equal(Policy.lossResponse({ pressure: pressure[0], traits: aggressive, members: 40, readyMembers: 8, mutual: false }), 'withdraw');
-    const states = [1, 2, 3].map(id => ({ characterId: id, accountName: 'bot_casualties', phase: 'cold', activity: 'hunting',
+    const states = [1, 2, 3].map(id => ({ characterId: id, accountName: 'bot_casualties', phase: 'hot', activity: 'hunting',
         level: 40, spotId: 'home', loc: { locX: 50000, locY: 15000, locZ: -5000 },
         vitals: { hp: 1000, maxHp: 1000, mp: 500, maxMp: 500 }, stats: { clanId: 10, classId: id === 3 ? 15 : 0 } }));
     director = new ClanWarDirector({ database: DB, clans: Clans, war: War, social: { clans: new Map() },
@@ -76,7 +76,7 @@ async function run() {
     await director.start();
     assert.equal(director.inspect().policy.quietWithdrawMs, HOUR, 'Observer exposes the actual running withdrawal interval');
     states.forEach(s => director.index(s, s.characterId));
-    assert(!Policy.available({ ...states[0], phase: 'hot' }, at), 'hot fighters are not cold formation candidates');
+    assert(!Policy.available({ ...states[0], phase: 'offline' }, at), 'offline fighters cannot join');
     assert(Policy.available({ ...states[0], phase: 'hot' }, at, { allowHot: true }), 'living visible fighters still contribute to clan resolve');
     director.plans.set(10, { revision: 0, intel: [], nextOperationAt: at + Config.operationCooldownMs });
     await director.review(Clans.findById(10), at);
@@ -88,8 +88,15 @@ async function run() {
     assert.equal(director.operationCooldown(plan, 20, at + HOUR), 600000, 'the response expires');
     assert.equal(director.prepareAssembly(Clans.findById(10), { ...plan, nextOperationAt: 0 }, at).reason, 'no_fresh_intel');
     const sighting = { enemyClanId: 20, spotId: 'seen-farm', loc: { locX: 50020, locY: 15000, locZ: -5000 }, at, observerId: 1 };
-    assert.equal(director.prepareAssembly(Clans.findById(10), { ...plan, intel: [sighting], nextOperationAt: 0 }, at).selected.length, 3,
-        'retaliation uses the ordinary healer/roster and witnessed-target checks');
+    const world = invoke('GameServer/World/World'), original = world.registeredActorById;
+    try {
+        world.registeredActorById = id => {
+            const body = { ...actor(id, 10), fetchIsOnline: () => true, isDead: () => false };
+            return { actor: body, session: { actor: body } };
+        };
+        assert.equal(director.prepareAssembly(Clans.findById(10), { ...plan, intel: [sighting], nextOperationAt: 0 }, at).selected.length, 3,
+            'retaliation uses the ordinary healer/roster and witnessed-target checks');
+    } finally { world.registeredActorById = original; }
     assert.equal(director.prepareAssembly(Clans.findById(10), { ...plan, intel: [sighting], nextOperationAt: 0 }, at,
         Array.from({ length: Config.maxActiveOperations }, () => ({ stats: { warOperation: {} } }))).reason, 'operation_capacity');
     assert.equal((await DB.fetchClanWarPlans()).map(r => JSON.parse(r.stateJson))[0].lossResponse.action, 'counterattack');

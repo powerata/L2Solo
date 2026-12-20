@@ -2,6 +2,8 @@ const Persona = invoke('GameServer/Bot/AI/BotPersona');
 const Speech = invoke('GameServer/Bot/AI/BotSpeechTemplates');
 const SpeechLanguage = require('./BotSpeechLanguage');
 const ChatterItems = require('./BotChatterItems');
+const config = require('../Population/PopulationConfig');
+const russianLines = require('./speech/ru.voices.json');
 
 const recent = new Map();
 
@@ -49,7 +51,9 @@ function pick(values, weight) {
 }
 
 function line(key, source, values = {}, excluded = []) {
-    const templates = Speech.voices[key] || [];
+    const base = Speech.voices[key] || [];
+    const extra = config.speechLanguage === 'ru' && russianLines[key === 'local.death' ? 'global.death' : key];
+    const templates = extra ? base.concat(extra) : base;
     const rendered = templates.map(([style, template]) => {
         let complete = true;
         const text = SpeechLanguage.template(template).replace(/\{(\w+)\}/g, (_match, name) => {

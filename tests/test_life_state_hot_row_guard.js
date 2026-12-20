@@ -104,7 +104,7 @@ const fixtureDatabaseMethods = { ...fixtureDatabase };
             assert.strictEqual(sold?.adena, 1500, 'a hot merchant\'s sale is written');
             assert.strictEqual(BotLifeState.snapshot(83).phase, 'hot', 'and its row stays hot');
             const Cooldown = invoke('GameServer/Bot/Population/Cooldown');
-            const Coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
+            const Coordinator = invoke('GameServer/Bot/Population/EconomyCoordinator');
             const accept = Coordinator.acceptColdState;
             Coordinator.acceptColdState = async () => ({ ok: true });
             const World = invoke('GameServer/World/World');

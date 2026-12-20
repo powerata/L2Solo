@@ -207,6 +207,25 @@ async function run() {
 
     try {
         const realPool = makePool({ size: 1, queueLimit: 4 });
+        // The Elven tree straddles the boundary of two start tiles. The
+        // companions have the same leader and can join a single detour.
+        GeodataEngine.canWalkStraight = originalHasLineOfSight;
+        const group = [0, -16, 16, 48].map((dx, i) => {
+            const member = fixture(realPool, { locX: 46080 + dx, locY: 34890, locZ: -3632 });
+            member.actor.fetchId = () => 8100 + i;
+            return member;
+        });
+        const destination = { locX: 45692, locY: 35010, locZ: -3656 };
+        const queued = realPool.stats().queued;
+        for (const member of group) issueMove(member, destination);
+        await Promise.all(group.map(member => member.session.pendingPathRequest.promise));
+        assert.equal(realPool.stats().queued - queued, 1, 'four companions must share one worker search around the tree');
+        for (const member of group) {
+            assert.equal(member.session.lastPathfinding.routeUsable, true);
+            assert.equal(member.actor.state.towards, 'move');
+            stopMove(member);
+        }
+        GeodataEngine.canWalkStraight = () => false;
         const realFixture = fixture(realPool);
         const pending = issueMove(realFixture, { locX: 53327, locY: 102938, locZ: -1064 });
         assert.strictEqual(pending.strategy, 'worker_pending', 'eligible companion routes must return without blocking the game thread');

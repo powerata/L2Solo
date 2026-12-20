@@ -52,7 +52,7 @@ const WishNetwork = require('../Economy/WishNetwork');
 // Crystal inputs a gear plan prepared hold no bot here: the held leaf orders an
 // improvement before a hunt (trip: occupationHolds), a hunting leaf hunts.
 function routable(state, party, partyMembers) {
-    if (!state || state.phase !== 'cold' || state.stats?.travel) return false;
+    if (!state || state.phase !== 'hot' || state.stats?.travel) return false;
     if (!party && ClanPartyDuty.waiting(state)) return false;
     if (!(state.activity === 'hunting' || (party && state.activity === 'grouped'))) return false;
     return !(party && partyMembers.some((member) => ['resting', 'traveling', 'dead'].includes(member.activity)));
@@ -295,7 +295,7 @@ function record(state, chosen, party, partyMembers = [], { spots, currentSpot = 
     const partyRoute = !!party;
     const currentId = currentSpotId(state, party, spots);
     const repairingPartyPosition = partyRoute && String(selected.id) === String(party.spotId || '')
-        && partyMembers.every(member => member.phase === 'cold' && member.vitals?.hp > 0
+        && partyMembers.every(member => member.phase === 'hot' && member.vitals?.hp > 0
             && !member.stats?.pvpEncounter && !member.stats?.travel)
         && !PartyHuntingAssembly.gathered(partyMembers, selected);
     const sharedSpot = party?.stats?.objective?.spotId;
@@ -506,7 +506,7 @@ function farmsPlan(leaf, plan) {
 function huntSpot(state, leaf, { spots, timestamp, owner = null }) {
     if (!state || state.party?.partyId || state.partyId) return null;
     if (isGroupOnly(state.stats?.classId ?? state.classId)) return { spotId: null };
-    const hunter = { ...state, phase: 'cold', activity: 'hunting', stats: { ...state.stats, travel: null } };
+    const hunter = { ...state, activity: 'hunting', stats: { ...state.stats, travel: null } };
     if (!routable(hunter, null, [])) return undefined;
     const earning = hunter.stats.earning;
     if (EquipmentIncomeRoute.isCommanded(earning)) {

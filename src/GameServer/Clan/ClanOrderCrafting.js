@@ -32,7 +32,7 @@ async function planFor(order, clan, remaining, options = {}) {
     if (!recipes.length) return { ...base, reasonCode: 'clan_craft_recipe_unavailable' };
     const roster = order.memberIds?.length ? order.memberIds : clan.state.memberIds;
     const states = await Life.statesByIds(roster);
-    const crafters = states.filter(state => state.phase === 'cold' && Number(state.vitals?.hp) > 0 && Shops.craftLevelFor(state) > 0
+    const crafters = states.filter(state => state.phase === 'hot' && Number(state.vitals?.hp) > 0 && Shops.craftLevelFor(state) > 0
         && !['dead', 'respawning'].includes(state.activity));
     const knowledge = await Database.execute([`SELECT recipes.characterId, recipes.recipeId FROM character_recipes recipes
         JOIN characters members ON members.id = recipes.characterId WHERE members.clanId = ?`, [clan.id]]);
@@ -79,7 +79,7 @@ async function planFor(order, clan, remaining, options = {}) {
     const requirements = stock => Crafting.requirements(recipe, stock, allowed, 1, providers, componentRecipes);
     let demand = requirements(inventory);
     if (!assigned && [...demand].some(([id, amount]) => !componentRecipes[id] && (inventory[id]?.amount || 0) < amount)) {
-        const carrier = states.filter(state => idOf(state) !== idOf(crafter) && state.phase === 'cold'
+        const carrier = states.filter(state => idOf(state) !== idOf(crafter) && state.phase === 'hot'
             && Number(state.vitals?.hp) > 0 && !['dead', 'respawning'].includes(state.activity))
             .sort((a, b) => idOf(a) - idOf(b))[0];
         if (carrier) {

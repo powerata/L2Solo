@@ -12,7 +12,9 @@
 
 Bots can defend their hunting targets, help teammates, or walk away from a fight. If a bot warns you about a monster it is already fighting, choose a different target to avoid escalating the dispute. Some bots actively hunt other characters as PKs. If a fight follows you into a camp, regroup or retreat with your party. Bots can remember attacks and may react the next time they encounter you.
 
-A domination clan can send guards to a hunting ground its members are using. If you have no clan, they warn you and give you at least 20 seconds to leave before attacking over the claim. Members of another clan can be attacked without warning, even if their clan is neutral. Clanmates and allies are protected from these orders. The claim itself grants no exemption from ordinary PK and karma rules. A clan loses control when its members leave or retreat.
+A domination clan can send a party to take a profitable hunting ground, then call for reinforcements if the hunters need help. If you have no clan or belong to a neutral clan, the guards normally give you at least 20 seconds to leave. They can attack known rivals and enemies immediately. Clanmates, allies and visitors with an active access agreement can stay. Ordinary PK and karma rules apply. When the defenders leave or retreat, you can hunt there again.
+
+Scouts also check boss spawns. A clan may send a second party to intercept competitors while its raid fights the boss. Everyone in the field faces the same boss. If you see several clans gathering nearby, check their wars and agreements before approaching.
 
 ## Duel a bot in Giran
 

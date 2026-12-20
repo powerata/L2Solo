@@ -29,7 +29,7 @@ const PartyCompanionService = invoke('GameServer/Bot/AI/PartyCompanionService');
 const BotClassProgression = invoke('GameServer/Bot/BotClassProgression');
 
 const DIRECT_SUPPORT_RANGE = 900;
-const INSULT_PATTERN = /\b(noob|idiot|stupid|trash|useless|suck|sucks)\b|(?:\u0434\u0443\u0440\u0430\u043a|\u0434\u0443\u0440\u0430|\u0442\u0443\u043f\u043e\u0439|\u0442\u0443\u043f\u0430\u044f|\u043b\u043e\u0445|\u043d\u0443\u0431|\u043c\u0443\u0441\u043e\u0440|\u0431\u0435\u0441\u043f\u043e\u043b\u0435\u0437\u043d)/i;
+const INSULT_PATTERN = /(?:^|[^\p{L}\p{N}_])(?:noob|idiot|stupid|trash|useless|sucks?|дурак|дура|тупой|тупая|лох|нуб|мусор|бесполезн(?:ый|ая)|долбо[её]б|мудак|дебил|идиот|рукожоп)(?![\p{L}\p{N}_])/iu;
 // Whole-word greetings only: a greeting substring inside a longer word does not count,
 // including elongated and repeated chat forms.
 // \b does not see Cyrillic letters, so word edges are Unicode letters/digits.
@@ -81,19 +81,8 @@ function recoverStarterSpawn(botData = {}, character = {}) {
     return { ...botData, ...stableSpawnLocation(botData) };
 }
 
-async function rollbackPublishedBot(session, reason) {
-    try {
-        const rollback = await PopulationService.cooldownSession(session, reason, { ignoreVisibility: true });
-        if (rollback?.ok) return rollback;
-        utils.infoWarn('BotManager', 'failed to rollback hot spawn for %s: %s', session?.actor?.fetchName?.() || 'unknown', rollback?.reason || 'unknown');
-    } catch (error) {
-        utils.infoWarn('BotManager', 'failed to rollback hot spawn for %s: %s', session?.actor?.fetchName?.() || 'unknown', error?.message || error);
-    }
-
-    // A failed rollback must not leave a visible/AI-active actor behind. The
-    // durable row is still reported above so the operator can repair it, but
-    // the runtime population must not advertise a bot whose lifecycle is
-    // unknown.
+function rollbackPublishedBot(session) {
+    // A failed login retains its durable character. Only discard this incarnation.
     BotAI.stop(session);
     if (session?.actor && typeof session.actor.destructor === 'function') {
         session.actor.destructor();
@@ -101,12 +90,16 @@ async function rollbackPublishedBot(session, reason) {
     World.removeUser(session);
     BotManager.sessions = BotManager.sessions.filter((candidate) => candidate !== session);
     session.actor = null;
-    return { ok: false, reason: 'hot_spawn_rollback_failed' };
 }
 
 const BotManager = {
     sessions: [],
     recoverStarterSpawn,
+
+    companionsFor(leader) {
+        const candidates = this.sessions[0] instanceof BotSession ? BotSession.followersOf(leader) : this.sessions;
+        return candidates.filter(s => s.partyCompanion === true && s.followPlayerSession === leader && s.actor);
+    },
 
     findSessionByName(name) {
         const lookup = String(name || '').toLowerCase();
@@ -225,34 +218,6 @@ const BotManager = {
         playerSession.dataSendToMe(ServerResponse.npcHtml(playerSession.actor.fetchId(), html));
     },
 
-    renderColdBotStatusPanel(playerSession, state) {
-        if (!playerSession.actor || !state) return;
-        const ServerResponse = invoke('GameServer/Network/Response');
-        const Html = invoke('GameServer/World/Generics/HtmlKit');
-        const safe = (value) => Html.esc(value);
-        // The goal over the card the bot holds, its floor and errands.
-        const goal = invoke('GameServer/Bot/Goals/NeedsEvaluator').shownGoal(state);
-        const travel = state.stats?.travel;
-        const lead = state.stats?.marketLead;
-        const wanted = state.stats?.marketWanted;
-        const history = Object.values(state.stats?.partyHistory || {});
-        const persona = BotPersona.of(state);
-        const traits = personaTraits(persona);
-        const goalLabel = !goal ? 'none' : `${goal.type}: ${goal.plan?.expectedBenefit || 'active'}`;
-        const body = `${Html.font(state.name, Html.COLOR.title)}<br>` + Html.statusTable([
-            ['Phase', 'cold'], ['Activity', safe(state.activity)], ['Level', safe(String(state.level))],
-            ['Role', safe(state.party?.role || state.stats?.role || 'dps')], ['Region / Spot', safe(`${state.currentRegion || 'unknown'} / ${state.spotId || 'none'}`)],
-            ['Party', safe(state.party?.partyId || 'none')], ['Goal', safe(goalLabel)],
-            ['Travel', safe(travel ? `${travel.reason} -> ${travel.townName || 'field'}` : 'none')],
-            ['Market Lead', safe(lead ? `${lead.itemName} in ${lead.town} for ${lead.price}` : 'none')],
-            ['WTB', safe(wanted ? wanted.itemName || `Item ${wanted.itemId}` : 'none')],
-            ['Type', safe(personaArchetype(persona))], ['Drive', safe(persona?.primaryDrive || 'unavailable')],
-            ['Social', safe(traits.social)], ['Style', safe(traits.style)],
-            ['Party Bonds', safe(`${history.length} remembered partners`)]
-        ]) + '<br>' + Html.actionFooter([{ label: 'Refresh', command: `bot-status ${state.name}` }]);
-        playerSession.dataSendToMe(ServerResponse.npcHtml(playerSession.actor.fetchId(), Html.page(body, { title: 'Cold Bot Status' })));
-    },
-
     renderBotPathPanel(playerSession, botSession = null) {
         if (!playerSession.actor) return;
 
@@ -323,16 +288,9 @@ const BotManager = {
         const bots = invoke('GameServer/Bot/Population/PopulationConfig').globalMarket ? [] : [...MERCHANT_BOTS];
         if (invoke('GameServer/Bot/Population/PopulationConfig').developerDiagnostics === true) console.info('BotManager :: Static services: merchants=%d; adventure population is seeder-managed', bots.length);
         
-        // Wait 5 seconds after startup to let world finish loading
-        setTimeout(() => {
-            bots.forEach((botData, idx) => {
-                this.provisionAndSpawn(botData, idx);
-            });
-            Promise.resolve().finally(() => {
-                this.startStatusLogMonitor();
-                PopulationService.start();
-            });
-        }, 5000);
+        for (const [idx, bot] of bots.entries()) this.provisionAndSpawn(bot, idx);
+        this.startStatusLogMonitor();
+        PopulationService.start();
     },
 
     provisionAndSpawn(botData, idx) {
@@ -1121,7 +1079,8 @@ const BotManager = {
             handledByRule = true;
             BotSocialMemory.recordEvent(playerSession, session, 'insulted', 'chat');
             setTimeout(() => {
-                this.botTell(session, playerSession, botText("That was uncalled for."));
+                const retort = invoke('GameServer/Bot/AI/BotChatVoice').line('local.insult', session);
+                this.botTell(session, playerSession, retort || botText("That was uncalled for."));
             }, 500 + Math.random() * 500);
         }
 
@@ -1138,6 +1097,12 @@ const BotManager = {
             }, 1000 + Math.random() * 1000);
         }
 
+        // Full Russian commands (including a named addressee) have already
+        // been mapped by intentText. "не хиль" and "где кач?" are not orders.
+        else if (/\p{Script=Cyrillic}/u.test(text) && invoke('GameServer/Bot/Population/PopulationConfig').speechLanguage === 'ru') {
+            return false;
+        }
+
         else if (directCommandTarget && session.plan === 'pk_hunting' && (
             text.includes('follow') || text.includes('come here') || text.includes('\u0437\u0430 \u043c\u043d\u043e\u0439') || text.includes('\u0438\u0434\u0438 \u0441\u044e\u0434\u0430') ||
             text.includes('\u043f\u043e\u043c\u043e\u0433\u0438') || text.includes('stop') || text.includes('\u0441\u0442\u043e\u0439') || text.includes('wait') ||
@@ -1150,7 +1115,7 @@ const BotManager = {
             }, 500 + Math.random() * 500);
         }
 
-        else if (directCommandTarget && (text.includes("follow") || text.includes("\u0437\u0430 \u043c\u043d\u043e\u0439") || text.includes("\u043f\u043e\u043c\u043e\u0433\u0438"))) {
+        else if (directCommandTarget && (text === 'come here' || text.includes("follow") || text.includes("\u0437\u0430 \u043c\u043d\u043e\u0439") || text.includes("\u043f\u043e\u043c\u043e\u0433\u0438"))) {
             handledByRule = true;
             setTimeout(() => {
                 if (session.partyCompanion === true && session.followPlayerSession === playerSession) {
@@ -1264,11 +1229,7 @@ const BotManager = {
         const leaderSession = session?.partyCompanion === true ? session.followPlayerSession : null;
         if (!leaderSession?.actor) return [];
 
-        const companions = this.sessions.filter((candidate) => (
-            candidate?.partyCompanion === true &&
-            candidate.followPlayerSession === leaderSession &&
-            candidate.actor
-        ));
+        const companions = this.companionsFor(leaderSession);
         if (targetSession && targetSession !== leaderSession && !companions.includes(targetSession)) return [];
 
         return [leaderSession, ...companions].filter((candidate) => typeof candidate.dataSendToMe === 'function');

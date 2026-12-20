@@ -105,12 +105,12 @@ async function run() {
             return locationGate.then(() => result);
         });
     };
-    // Same actual producer as Cooldown.transitionToColdState: native phase save
-    // completes before the subsequent awaited location/experience/vitals/cache.
-    transition = LifeState.upsertState({ ...LifeState.snapshot(id), phase: 'cold' }, 'hot_durable_handoff', { releaseHot: true });
+    // A native save changes the durable revision while the cache still
+    // publishes the previous one. There is only one actor throughout.
+    transition = LifeState.upsertState({ ...LifeState.snapshot(id), phase: 'hot' }, 'persist_position');
     await locationReady;
     const durable = (await Database.execute(['SELECT phase, simulationRevision FROM bot_life_state WHERE characterId = ?', [id]]))[0];
-    assert.equal(durable.phase, 'cold');
+    assert.equal(durable.phase, 'hot');
     assert.equal(LifeState.cachedState(id).phase, 'hot', 'real producer cache publication remains behind awaited location');
     assert(cacheOnly(), 'cache-only prototype guard still permits the retired durable authority');
     releaseFlush();

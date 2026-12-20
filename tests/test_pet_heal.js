@@ -49,18 +49,21 @@ assert.equal(waiting.hp, 200, 'Servitor Heal on its reuse: no cure cast for a he
 
 // T136: the rest of the summoner's pet care.
 const RestPolicy = invoke('GameServer/Bot/AI/RestPolicy');
-const ColdClassPolicy = invoke('GameServer/Bot/Population/ColdClassPolicy');
+const Recovery = invoke('GameServer/Bot/CombatAI/input/RecoveryFacts');
 const Match = invoke('GameServer/Bot/AI/BotTargetMatchup');
 const DataCache = invoke('GameServer/DataCache');
 
-// One chooser on the actor API (hot and cold): the cold actor's choice is
+// One chooser on the same recovery facts: the cold profile chooses
 // the pet heal; a silenced owner has none (the cast would be refused).
-const actor = ColdClassPolicy.actorFor(profile, { hp: profile.maxHp, mp: profile.maxMp, cooldowns: {}, time: 0 });
+const actor = Recovery.cold(profile, { hp: profile.maxHp, mp: profile.maxMp, cooldowns: {}, time: 0 });
 assert.ok(Rule.isPetHeal(Rule.choose(actor)), 'the chooser picks the pet heal');
-const silenced = { skillset: actor.skillset, fetchMp: () => profile.maxMp, canUseSkill: () => true,
+const petHeal = Rule.choose(actor);
+const silenced = { skillset: { skills: [{ fetchSelfId: () => petHeal.selfId, fetchConsumedMp: () => petHeal.mp,
+    fetchSemantic: () => petHeal.semantic }] }, fetchClassId: () => profile.classId, fetchMp: () => profile.maxMp, canUseSkill: () => true,
     effects: { silence: { type: 'debuff', key: 'silence', expiresAt: Date.now() + 1e9 } } };
-assert.equal(Rule.choose(silenced), null, 'a silenced owner casts no pet heal');
-assert.equal(Rule.PET_HEAL_BELOW, invoke('GameServer/Bot/AI/PartyHealPolicy').HEAL_BELOW, 'the pet line is the party heal line');
+assert.equal(Rule.choose(Recovery.live({ ...silenced, effects: {} })).selfId, petHeal.selfId, 'hot and cold choose the same pet heal');
+assert.equal(Rule.choose(Recovery.live(silenced)), null, 'a silenced owner casts no pet heal');
+assert.equal(Rule.PET_HEAL_BELOW, invoke('GameServer/Bot/CombatAI/tactics/PartyHealPolicy').HEAL_BELOW, 'the pet line is the party heal line');
 
 // Rest: a pet below the bot's own HP line it cannot heal sends it to rest; a
 // heal it may cast (now or after its reuse) does not; the rest ends once the
@@ -71,7 +74,7 @@ assert.equal(RestPolicy.petRested({ ratio: 0.5, healable: false }), false, 'a re
 assert.equal(RestPolicy.petRested({ ratio: 0.96, healable: false }), true, 'a whole pet ends the wait');
 const dryOwner = { hp: profile.maxHp, maxHp: profile.maxHp, mp: 0, maxMp: profile.maxMp };
 const lowPet = { ...pet(), hp: 100 };
-const view = Rule.restView(ColdClassPolicy.actorFor(profile, { hp: dryOwner.hp, mp: 0, cooldowns: {}, time: 0 }), lowPet.hp, lowPet.maxHp);
+const view = Rule.restView(Recovery.cold(profile, { hp: dryOwner.hp, mp: 0, cooldowns: {}, time: 0 }), lowPet.hp, lowPet.maxHp);
 assert.deepEqual(view, { ratio: 0.1, healable: false }, 'without MP the owner cannot heal its pet');
 assert.equal(Resolver.needsRest(state, dryOwner, { pet: view }), true, 'cold: the owner sits for its pet');
 

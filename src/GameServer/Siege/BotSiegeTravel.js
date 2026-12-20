@@ -9,6 +9,7 @@ const payment = require('../Bot/Travel/TripPayment');
 const TownWays = require('../Bot/Travel/TownWays');
 const posture = require('../Actor/Generics/Posture');
 const Siege = require('./Runtime');
+const Paths = require('./SiegePaths');
 const { profileFor } = require('./BotSiegeProfiles');
 const gludioRoutes = require('../../../data/World/gludio_siege_routes.json');
 const otherRoutes = require('../../../data/World/castle_siege_roads.json');
@@ -35,25 +36,10 @@ function walkingRoad(waypoints) {
 
 function roadsFor(profile) {
     if (castleRoads.has(profile.id)) return castleRoads.get(profile.id);
-    const geo = invoke('GameServer/Geodata/GeodataEngine');
-    const anchors = [towns[profile.town], ...(profile.townWaypoints || []), profile.camp];
-    const waypoints = [anchors[0]];
-    // Each remote road starts at a town or a C4 gatekeeper landing and has
-    // been checked against geodata with the castle gates closed.
+    // The local approach and the remote roads were traced with the gates
+    // closed. Each leg still goes through ordinary live movement validation.
     const roads = new Map(Object.entries(otherRoutes[profile.id] || {})
         .map(([key, rows]) => [key, walkingRoad(rows.map(point))]));
-    for (let i = 1; i < anchors.length; i++) {
-        const from = anchors[i - 1];
-        const to = anchors[i];
-        if (geo.canWalkStraight(from.locX, from.locY, from.locZ, to.locX, to.locY, to.locZ)) {
-            waypoints.push(to);
-            continue;
-        }
-        const leg = geo.findPath(from.locX, from.locY, from.locZ, to.locX, to.locY, to.locZ, 200000);
-        if (!leg?.length || distance(leg.at(-1), to) > 24) break;
-        waypoints.push(...leg.slice(1));
-    }
-    if (distance(waypoints.at(-1), profile.camp) <= 24) roads.set(profile.town, walkingRoad(waypoints));
     castleRoads.set(profile.id, roads);
     return roads;
 }
@@ -152,10 +138,8 @@ function escapeLanding(from, camp) {
 }
 
 function approachTown(profile, from, town) {
-    const geo = invoke('GameServer/Geodata/GeodataEngine');
-    const coords = [from.locX, from.locY, from.locZ, town.locX, town.locY, town.locZ];
-    if (geo.canWalkStraight(...coords)) return walkingRoad([from, town]);
-    const path = geo.findPath(...coords, profile.pathMaxNodes || 18000);
+    const path = Paths.probe(from, town, profile.pathMaxNodes || 18000);
+    if (path === undefined) return undefined;
     return path?.length && distance(path.at(-1), town) <= 24 ? walkingRoad(path) : null;
 }
 
@@ -172,7 +156,6 @@ function transportNeeds(castle, member, camp = profileFor(castle.id)?.camp) {
     if (!profile || !from || ![from.locX, from.locY, from.locZ].every(Number.isFinite)) return null;
     const onFoot = { fee: 0, scroll: false };
     if (distance(from, camp) <= 38) return onFoot;
-    const Geo = invoke('GameServer/Geodata/GeodataEngine');
     const closest = Town.getClosestTown(from.locX, from.locY, from.locZ);
     const start = distance(from, closest) < 2200 ? townKey(closest) : null;
     const roads = roadsFor(profile);
@@ -184,16 +167,19 @@ function transportNeeds(castle, member, camp = profileFor(castle.id)?.camp) {
         const departure = viaFloran ? towns.dion_town : closest;
         const walk = (viaFloran || distance(from, departure) <= townApproachRange)
             && townRoute(profile, townKey(departure), departure, camp, canUse, 120, Infinity, true);
-        if (walk && (start || viaFloran || approachTown(profile, from, departure))) return { fee: walk.fee, scroll: false };
+        if (walk) {
+            const approach = start || viaFloran || approachTown(profile, from, departure);
+            if (approach === undefined) return undefined;
+            if (approach) return { fee: walk.fee, scroll: false };
+        }
         const spotTransit = spotTown(from, member.spotId);
         const spotRoute = spotTransit && townRoute(profile, townKey(spotTransit), spotTransit, camp, canUse, 120, Infinity, true);
         if (spotRoute) return { fee: spotRoute.fee, scroll: false };
         const route = landing && townRoute(profile, townKey(landing), landing, camp, canUse, 120, Infinity, true);
         if (route) return { fee: route.fee, scroll: Boolean(landing) };
     }
-    const coords = [from.locX, from.locY, from.locZ, camp.locX, camp.locY, camp.locZ];
-    if (Geo.canWalkStraight(...coords)) return onFoot;
-    const path = Geo.findPath(...coords, profile.pathMaxNodes || 18000);
+    const path = Paths.probe(from, camp, profile.pathMaxNodes || 18000);
+    if (path === undefined) return undefined;
     if (path?.length && distance(path.at(-1), camp) <= 24) return onFoot;
     return null;
 }
@@ -279,6 +265,11 @@ function returnToCamp(session, bot, camp, ai, profile) {
             if (!start && closest && distance(from, closest) <= townApproachRange
                 && townRoute(profile, townKey(closest), closest, camp, canUse, speed, adena)) {
                 const townRoad = approachTown(profile, from, closest);
+                if (townRoad === undefined) {
+                    // Retry the decision on the next AI turn before spending a scroll.
+                    session.siegeTravel = null;
+                    return true;
+                }
                 if (townRoad) return march(session, bot, from, townRoad, true);
             }
         }

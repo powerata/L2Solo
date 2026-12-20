@@ -17,6 +17,7 @@ const Diagnostics = invoke('GameServer/Bot/Economy/EconomyDiagnostics');
 const NpcObjectIndex = require('../../World/NpcObjectIndex');
 // The cold party resolver's target rule: one answer for hot and cold parties.
 const PartyTarget = invoke('GameServer/Bot/Population/PartyHuntingTarget');
+const Expedition = require('../../Clan/ClanRaidExpedition');
 const Guests = require('../Population/HotPartyGuests');
 
 const RaidCombat = invoke('GameServer/Bot/AI/PartyRaidCombat');
@@ -43,7 +44,7 @@ function leader(session) {
 
 function partyRoster(session) {
     const party = Parties.find(session?.hotBackgroundPartyId);
-    return require('../../Clan/ClanRaidExpedition').partyMembers(module.exports.roster(session), party, session);
+    return Expedition.partyMembers(module.exports.roster(session), party, session);
 }
 
 function partyLeader(session) {
@@ -170,6 +171,11 @@ function tick(session, bot, Generics, AI, now = Date.now()) {
         return true;
     }
     if (party.stats?.raidEncounter?.status === 'failed') {
+        const lifecycle = require('../Population/HotPartyLifecycle');
+        if (lifecycle.raidFailureReady(party, now)) {
+            lifecycle.finish(party.partyId, 'raid_failed').catch(error => FailureLog.note('raid.finish', error));
+            return true;
+        }
         const RaidSafety = invoke('GameServer/Bot/AI/BotRaidSafety');
         const objective = party.stats?.objective;
         const boss = invoke('GameServer/World/RaidEntityIndex').bossByTemplateId(
@@ -191,7 +197,6 @@ function tick(session, bot, Generics, AI, now = Date.now()) {
         return true;
     }
     if (session.hotRaidCasualtyAt) {
-        const Expedition = require('../../Clan/ClanRaidExpedition');
         if (Expedition.helper(party, session) && Threats.alive(bot)) {
             session.hotRaidCasualtyAt = null;
             session.hotRaidNeedsRebuff = true;
@@ -208,16 +213,25 @@ function tick(session, bot, Generics, AI, now = Date.now()) {
     if (!members.length) return true;
     if (party.stats?.warOperation && require('../../Clan/ClanWarConfig').enabled
         && !session.pvpDefense && !session.pvpRevenge && !session.pvpEncounter && !Awareness.npcThreateningActor(session)) {
-        const owner = leader(session) || members[0];
-        if (LiveCombat.prepare(session, Generics, { owner, members, now, pullInMs: 0 })) return true;
-        return invoke('GameServer/Bot/AI/BotClanWarOperation').tick(session, bot, party, now);
+        return invoke('GameServer/Bot/AI/BotClanWarOperation').tick(session, bot, party, now, () => {
+            // A newly assembled roster can span several towns. A remote
+            // buff recipient would send the party walking across the map.
+            if (members.some(m => m.spotRelocation || m.pendingActorTeleport || Threats.distance(m.actor, bot) > 1200)) return false;
+            const owner = members.find(m => m.actor.fetchId() === party.leaderId) || members[0];
+            return LiveCombat.prepare(session, Generics, { owner, members, now, pullInMs: 0 });
+        });
     }
     // The party is anchored on its spot (raid parties keep the clan raid's own roster rules): the
     // leader leads while at the spot, otherwise the first member at it; a member restarted in town
     // is neither waited for nor followed.
     const raidObjective = party.stats?.objective?.sourceKind === 'raid'
         || party.stats?.objective?.raidBoss === true;
-    const spot = party.spotId && (!raidObjective || party.stats?.objective?.fullRoster?.coreMemberIds) ? partySpot(party) : null;
+    const bossId = raidObjective && Parties.raidBossKey(party);
+    const raidBoss = bossId && invoke('GameServer/World/RaidEntityIndex').bossByTemplateId(World, bossId);
+    // Assemble at the current spawn. A patrol can be far from its catalogue anchor.
+    const spot = raidBoss && Threats.alive(raidBoss)
+        ? { id: party.spotId, raidBoss: true, center: loc(raidBoss) }
+        : party.spotId && partySpot(party);
     const present = s => !spot || Spots.containsLocation(spot, loc(s.actor));
     for (const member of members) {
         const destination = member.backgroundPartyReturn;
@@ -227,7 +241,7 @@ function tick(session, bot, Generics, AI, now = Date.now()) {
     }
     const returning = s => !!s.backgroundPartyReturn;
     const returnPending = members.some(member => returning(member)
-        && !require('../../Clan/ClanRaidExpedition').helper(party, member));
+        && !Expedition.helper(party, member));
     const radius = 1800;
     // Partial arrivals split the roster across the map. Defend the members
     // beside this actor before following an owner already at the farm spot.
@@ -246,14 +260,13 @@ function tick(session, bot, Generics, AI, now = Date.now()) {
     const owner = returnIncoming ? returnGroup.find(s => s === leading) || returnGroup.find(s => !s.playerClanParty) || session
         : leading && !away(leading) ? leading
         : members.find(s => !s.playerClanParty && present(s)) || members.find(s => !s.playerClanParty && !away(s)) || leading || session;
-    const Expedition = require('../../Clan/ClanRaidExpedition');
     const group = Expedition.partyMembers(members, party, session);
     const groupOwner = group.find(member => member === owner) || group[0];
     if (Expedition.helper(party, session) && away(session) && !Awareness.npcThreateningActor(session)) {
         returnToSpot(session, bot, spot, party, now, present(owner) ? loc(owner.actor) : null);
         return true;
     }
-    const Roster = require('../../Clan/ClanRaidRoster');
+    const Roster = invoke('GameServer/Clan/ClanRaidRoster');
     if (Roster.markerFor(party) && !Roster.held(party)) {
         const registered = roster(session);
         const marker = Roster.markerFor(party);
@@ -380,7 +393,7 @@ function tick(session, bot, Generics, AI, now = Date.now()) {
     }
     // Orfen can spawn at three field points, retreat to her lair, and return
     // to another field point after healing. Follow the authoritative position.
-    if (raidObjective && !incoming && require('../../RaidBoss/GrandBossRules').templateId(party.stats.objective) === 12169) {
+    if (raidObjective && !incoming && invoke('GameServer/RaidBoss/GrandBossRules').templateId(party.stats.objective) === 12169) {
         const boss = invoke('GameServer/World/RaidEntityIndex').bossByTemplateId(World, 12169);
         if (Threats.alive(boss) && legal(boss)) {
             owner.backgroundHuntTarget = boss;
@@ -434,7 +447,7 @@ function tick(session, bot, Generics, AI, now = Date.now()) {
                 // estimate would reject its boss after accepting the adds.
                 // allowedHunt still enforces ownership of this raid only.
                 .filter(({ npc, size }) => raidObjective || TargetMatchup.pullVerdict(profiles, TargetMatchup.targetView(npc), size).eligible);
-            const Material = require('../Population/CraftMaterialParty');
+            const Material = invoke('GameServer/Bot/Population/CraftMaterialParty');
             owner.backgroundUnsafeHunt = candidates.length > 0 && pulls.length === 0
                 && Material.isObjective(party.stats?.objective)
                 && !Material.canHunt(members.map(s => s.coldLifeState), partySpot(party),
@@ -480,7 +493,7 @@ function tick(session, bot, Generics, AI, now = Date.now()) {
                 session.backgroundSearchDestination = null;
                 if (members.length === party.memberIds.length
                     && members.every(s => Threats.distance(s.actor, bot) <= 700)
-                    && require('../Population/CraftMaterialParty').isObjective(party.stats?.objective)
+                    && invoke('GameServer/Bot/Population/CraftMaterialParty').isObjective(party.stats?.objective)
                     && now >= Number(session.nextUnsafeHuntReviewAt || 0)) {
                     session.nextUnsafeHuntReviewAt = now + 5000;
                     invoke('GameServer/Bot/Population/HotPartyLifecycle').releaseUnsafeHunt(party.partyId);

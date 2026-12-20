@@ -1,4 +1,4 @@
-const { speech: botText, formatAlternatives } = require('./BotSpeechLanguage');
+const { speech: botText, formatAlternatives, intentText } = require('./BotSpeechLanguage');
 const ClanService = invoke('GameServer/Clan/ClanService');
 const PartyDialogueRouter = invoke('GameServer/Bot/AI/PartyDialogueRouter');
 const PartyLLMRouter = invoke('GameServer/Bot/AI/PartyLLMRouter');
@@ -33,8 +33,8 @@ const REPLY_SCHEMA = {
     }
 };
 
-function isPlayerJoinRequest(text) {
-    return invoke('GameServer/Bot/AI/PlayerPartyTakeover').isJoinRequest(text);
+function isPlayerJoinRequest(text, addressee) {
+    return invoke('GameServer/Bot/AI/PlayerPartyTakeover').isJoinRequest(addressee ? intentText(text, addressee) : text);
 }
 
 function isPlayer(session, clanId) {
@@ -47,22 +47,17 @@ function isPlayer(session, clanId) {
 function candidatesFor(clanId, playerSession) {
     const clan = ClanService.findById(clanId);
     const BotManager = invoke('GameServer/Bot/BotManager');
-    const LifeState = invoke('GameServer/Bot/Population/BotLifeState');
     const Roles = invoke('GameServer/Bot/AI/BotRoles');
     return (clan?.members || []).flatMap(member => {
         const id = Number(member.id);
-        const hot = BotManager.findSessionById(id);
-        const source = hot || LifeState.cachedState(id);
-        if (!source || Identity.isStaticService(source)) return [];
-        if (hot && (!String(hot.accountId || '').startsWith('bot_') ||
-            hot.actor?.fetchIsOnline?.() !== true || Number(hot.actor.fetchClanId?.()) !== clanId)) return [];
-        if (!hot && source.phase !== 'cold') return [];
-        const role = hot ? (hot.partyRole || hot.role || Roles.inferRole(hot.actor))
-            : (source.party?.role || source.stats?.role || Roles.inferRole({ fetchClassId: () => source.classId || member.classId }));
+        const source = BotManager.findSessionById(id);
+        const actor = source?.actor;
+        if (!actor || Identity.isStaticService(source) || !String(source.accountId || '').startsWith('bot_')
+            || actor.fetchIsOnline?.() !== true || Number(actor.fetchClanId?.()) !== clanId) return [];
+        const role = source.partyRole || source.role || Roles.inferRole(actor);
         return [{
-            id, name: hot?.actor.fetchName() || source.name || member.name,
-            role, source, selected: Number(playerSession.actor.fetchDestId?.()) === id,
-            puller: hot?.partyPuller === true || role === 'puller',
+            id, name: actor.fetchName(), role, source, selected: Number(playerSession.actor.fetchDestId?.()) === id,
+            puller: source.partyPuller === true || role === 'puller',
             companion: false, pendingInteraction: false
         }];
     });
@@ -95,7 +90,7 @@ function botSummary(candidate) {
         id: candidate.id, name: candidate.name, role: candidate.role,
         level: actor?.fetchLevel?.() || source.level,
         classId: actor?.fetchClassId?.() || source.classId,
-        phase: actor ? 'hot' : 'cold',
+        phase: 'hot',
         activity: actor?.isDead?.() ? 'dead' : source.activity || source.plan,
         persona: Knowledge.persona(source) || (persona ? { textCard: persona.textCard, dialogueVoice: persona.dialogueVoice } : null)
     };
@@ -104,8 +99,6 @@ function botSummary(candidate) {
 async function reply(playerSession, clanId, text, state) {
     const actor = playerSession.actor;
     if (!isPlayer(playerSession, clanId)) return { ok: false, reason: 'unavailable' };
-    const joinRequest = isPlayerJoinRequest(text);
-    if (!joinRequest && !Gateway.isConfigured(Gateway.config())) return { ok: false, reason: 'unavailable' };
     const playerId = Number(playerSession.actor.fetchId());
     const candidates = candidatesFor(clanId, playerSession);
     if (!candidates.length) return { ok: false, reason: 'no_candidates' };
@@ -135,6 +128,10 @@ async function reply(playerSession, clanId, text, state) {
         clarify = routed.route === 'clarify' || (!routed.ok && clarify);
     }
     candidate ||= candidates.find(entry => entry.id === state.spokespersonId) || candidates[0];
+    // Keep the original text for routing and history. Only strip a name
+    // when it belongs to the actual recipient of the request.
+    const joinRequest = isPlayerJoinRequest(text, candidate.name);
+    if (!joinRequest && !Gateway.isConfigured(Gateway.config())) return { ok: false, reason: 'unavailable' };
     // The player or chosen bot may have left while the routing model was busy.
     if (playerSession.actor !== actor) return { ok: false, reason: 'actor_changed' };
     if (!isPlayer(playerSession, clanId)) return { ok: false, reason: 'membership_changed' };
@@ -178,7 +175,8 @@ async function reply(playerSession, clanId, text, state) {
         const readActions = Knowledge.actionsFor(candidate.source);
         const payload = {
             channel: 'clan_chat', message: text,
-            player: { id: playerId, name: playerSession.actor.fetchName() },
+            player: { id: playerId, name: playerSession.actor.fetchName(),
+                clanReputation: require('../../Clan/ClanCouncil').stance(clanId, playerId) },
             clan: { id: clanId, name: clan.name, level: clan.level, leaderId: clan.leaderId },
             bot: botSummary(candidate),
             members: candidatesFor(clanId, playerSession).map(entry => ({ id: entry.id, name: entry.name, role: entry.role })),
@@ -187,10 +185,11 @@ async function reply(playerSession, clanId, text, state) {
         const system = [
                 DialogueStyle(),
                 'You are one Lineage 2 player chatting with your clan. Speak as the supplied bot with its own personality.',
+                'Use inspect_self with topic clan before discussing plans. Explain the current decision as leader, or agree or debate as a member. Consider clanReputation. Proposals are advice for the next strategic review, never immediate orders.',
                 'Reply briefly, at most 240 characters. Do not prefix your name.',
                 'This is public clan chat. Use only the supplied clan conversation and facts; never invent equipment, achievements, locations or live observations.',
                 ...(readActions.includes('look_around') ? ['Use look_around for visible people, mobs or threats at your current position.'] : []),
-                'You have one narrow tool: action=request_player_join_party when this clanmate asks to join the supplied bot existing autonomous party. The server decides and transfers the full roster; never claim success yourself.',
+                'Use action=request_player_join_party when this clanmate asks to join your existing party. The server decides whether to admit a guest under the current leader. Never claim success yourself.',
                 'For a past raid/drop/trade/encounter, call recall_event first with a short keyword in query. Current state proves no past event. For drop/spoil sources use find_item_sources with the exact English item name in query.',
                 'Read inventory, equipment, skills, party, goals (progress), clan (role and task) or recent_events with inspect_self. lookup_game searches English catalog names via query and reads details by entityId. Catalog spawns are not live sightings.',
                 'You cannot execute any other orders, change goals, trade, move, invite or control a character. Private memories are unavailable in public clan chat.',
@@ -212,7 +211,7 @@ async function reply(playerSession, clanId, text, state) {
             Budget.markStarted(reservation);
             result = await Runner.run({
                 messages,
-                initialRead: Knowledge.readForQuestion(text),
+                initialRead: Knowledge.readForQuestion(text, 'clan_chat'),
                 alive: () => playerSession.actor === actor && isPlayer(playerSession, clanId) && candidatesFor(clanId, playerSession).some(entry => entry.id === candidate.id),
                 isRead: action => Knowledge.ACTIONS.includes(action),
                 read: decision => Knowledge.execute(decision, { session: candidate.source, playerSession, publicChat: true, clanId, playerMessage: text }),
@@ -251,9 +250,7 @@ async function reply(playerSession, clanId, text, state) {
             return { ok: false, reason: 'speaker_unavailable' };
         }
         if (!result || result.ok === false) return { ok: false, reason: result?.reason || 'provider_error' };
-        let action = result.action;
-        if (isPlayerJoinRequest(text)) action = 'request_player_join_party';
-        if (action === 'request_player_join_party') {
+        if (result.action === 'request_player_join_party') {
             const actionResult = await invoke('GameServer/Bot/AI/PlayerPartyTakeover').request({
                 playerSession,
                 target: candidate.source,
@@ -262,7 +259,7 @@ async function reply(playerSession, clanId, text, state) {
             response = actionResult.reply;
             actionMeta = joinMeta(actionResult);
         } else {
-            if (action !== 'say') return { ok: true, delivered: false, reason: 'no_response_needed' };
+            if (result.action !== 'say') return { ok: true, delivered: false, reason: 'no_response_needed' };
             response = result.reply;
         }
     }
@@ -290,9 +287,12 @@ async function reply(playerSession, clanId, text, state) {
 function handlePlayerSpeak(playerSession, data) {
     const clanId = Number(playerSession?.actor?.fetchClanId?.() || 0);
     const text = String(data?.text || '').trim().slice(0, 500);
-    if (Number(data?.kind) !== 4 || !text || !clanId || !isPlayer(playerSession, clanId) ||
-        (!isPlayerJoinRequest(text) && !Gateway.isConfigured(Gateway.config()))) {
+    if (Number(data?.kind) !== 4 || !text || !clanId || !isPlayer(playerSession, clanId)) {
         return Promise.resolve({ ok: false, reason: 'unavailable' });
+    }
+    if (!Gateway.isConfigured(Gateway.config())) {
+        const possibleName = text.match(/^([\p{L}\d_'-]{1,24})[\s,:]/u)?.[1];
+        if (!isPlayerJoinRequest(text, possibleName)) return Promise.resolve({ ok: false, reason: 'unavailable' });
     }
     const now = Date.now();
     for (const [id, state] of conversations) {

@@ -84,9 +84,10 @@ async function run() {
         const merchantInvite = World.inviteBotCompanion(player, player.actor, seller, 1, 'friend_const', {
             forceFriend: true
         });
-        assert(merchantInvite && typeof merchantInvite.then === 'function', 'merchant invite must wait for store withdrawal');
-        assert.strictEqual(await merchantInvite, true);
-        assert.strictEqual(attached, seller);
+        assert.strictEqual(await merchantInvite, false);
+        assert.strictEqual(sellerWithdrawn, false, 'friendship cannot interrupt an active store');
+        assert.strictEqual(attached, null);
+        assert.strictEqual(seller.actor.fetchPrivateStore(), store);
 
         attached = null;
         const hunterInvite = World.inviteBotCompanion(player, player.actor, hunter, 1, 'friend_const', {

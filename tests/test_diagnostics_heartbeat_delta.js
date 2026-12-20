@@ -2,13 +2,13 @@
 const assert = require('node:assert/strict');
 require('../src/Global');
 invoke('GameServer/Bot/Population/PopulationConfig').developerDiagnostics = true;
-const Protocol = require('../src/GameServer/Bot/Population/ColdSimulationProtocol');
-const { ColdSimulationCoordinator } = require('../src/GameServer/Bot/Population/ColdSimulationCoordinator');
+const Protocol = require('../src/GameServer/Bot/Population/EconomyProtocol');
+const { EconomyCoordinator } = require('../src/GameServer/Bot/Population/EconomyCoordinator');
 const { create } = require('../src/GameServer/Bot/Economy/EconomyDiagnostics');
 
 const EPOCH = 'delta-test';
 const posted = [];
-const main = new ColdSimulationCoordinator();
+const main = new EconomyCoordinator();
 main.worker = { postMessage: message => posted.push(message) };
 main.workerEpoch = EPOCH;
 const diagnostics = create({ config: { developerDiagnostics: true }, thread: 'worker' });

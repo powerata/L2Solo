@@ -37,6 +37,6 @@ Successful hunts together and meaningful help, such as healing a badly hurt bot 
 1. Open `.bf` and go to **Add friend**. The candidates are bots you have built some trust with.
 2. Send a request when the bot is ready. If trust is still too low, hunt together again. An empty list is normal before you have built relationships.
 3. Mark accepted friends for your **const party**, the regular lineup you want to play with. You can mark up to eight.
-4. Use **Form my party** to invite the marked friends again. You can call friends from other areas. Leave space for them in your main party and check who actually joined before setting out.
+4. Use **Form my party** to invite the marked friends again. You can invite distant friends. Give them time to travel. Leave space for them in your main party and check who actually joined before setting out.
 
 **Friendship** keeps a bot in your list. **Const party** selects which friends you want to bring back as a group. You can change that selection between outings. When a clan leader needs to save a main party and several additional parties together, use [saved lineups](raids.md#save-and-restore-your-lineup).

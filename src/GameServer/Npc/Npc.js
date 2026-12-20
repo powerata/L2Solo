@@ -205,7 +205,7 @@ class Npc extends NpcModel {
 
     canEngageCombat() {
         if (this.siegeType && this.siegeType !== 'guard') return false;
-        if (require('../RaidBoss/GrandBossRules').isPassive(this)) return false;
+        if (invoke('GameServer/RaidBoss/GrandBossRules').isPassive(this)) return false;
         // Lisvus gives ordinary L2NpcInstance/L2FolkInstance no retaliatory
         // AI. Guards inherit L2Attackable; owned summons have their own AI.
         return this.fetchAttackable() || TownGuard.isTownGuard(this) || this.fetchIsSummon();
@@ -243,7 +243,7 @@ class Npc extends NpcModel {
         const target = this.fetchMostHated();
         if (!target) return false;
 
-        if (damageValue > 0) require('../Social/SharedHuntActivity').recordCombat(this, actor);
+        if (damageValue > 0) invoke('GameServer/Social/SharedHuntActivity').recordCombat(this, actor);
 
         if (!this.state.fetchCombats()) {
             this.enterCombatState(session, target, { skipAggro: true });

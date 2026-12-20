@@ -38,7 +38,7 @@ async function review(ownerId) {
     return BotAfkMarket.reconcile(LifeState.snapshot(ownerId), sellGoal);
 }
 
-const linePrice = (ownerId) => Number(AfkTrade.findOwnerProjection(ownerId).shop.lines[0].price);
+const linePrice = (ownerId) => Number(AfkTrade.findOwnerShop(ownerId).lines[0].price);
 
 async function run() {
     for (const suffix of ['', '-wal', '-shm']) fs.rmSync(databasePath + suffix, { force: true });
@@ -69,29 +69,29 @@ async function run() {
     assert.strictEqual(BotAfkMarket.canTradeRemotely(hunting, sellGoal), false, 'no shop is opened from afar');
     await BotAfkMarket.listOnBoard({ ...hunting, activity: 'shopping',
         stats: { ...hunting.stats, shopTown: { town: 'Talking Island', at: 1 } } });
-    assert.strictEqual(AfkTrade.findOwnerProjection(ownerId).shop.lines[0].price, 100);
-    assert.strictEqual(AfkTrade.findOwnerProjection(ownerId).shop.town, 'Talking Island');
+    assert.strictEqual(AfkTrade.findOwnerShop(ownerId).lines[0].price, 100);
+    assert.strictEqual(AfkTrade.findOwnerShop(ownerId).town, 'Talking Island');
 
     policy(100);
     assert.strictEqual((await review(ownerId)).changed, false, 'an unchanged shop is not republished');
 
-    const lineId = Number(AfkTrade.findOwnerProjection(ownerId).shop.lines[0].id);
+    const lineId = Number(AfkTrade.findOwnerShop(ownerId).lines[0].id);
     policy(88);
     assert.strictEqual((await review(ownerId)).changed, false, 'the main review does not reprice a kept line');
     assert.strictEqual(linePrice(ownerId), 100, 'no fixed markdown: the kept line keeps its ask');
 
     const savedBefore = LifeState.snapshot(ownerId).updatedAt;
     const observedMove = (price) => {
-        const shop = AfkTrade.findOwnerProjection(ownerId).shop;
+        const shop = AfkTrade.findOwnerShop(ownerId);
         return { recordId: shop.id, lineId, price, expectedRevision: shop.revision,
             previousPricing: shop.lines.find(line => Number(line.id) === lineId).pricing };
     };
     const looked = await BotAfkMarket.applyReview(ownerId, { reprices: [observedMove(88)] });
     assert.strictEqual(looked.changed, 1);
     assert.strictEqual(LifeState.snapshot(ownerId).updatedAt, savedBefore, 'a price-only look moves nothing and saves no state (E59)');
-    assert.strictEqual(Number(AfkTrade.findOwnerProjection(ownerId).shop.lines[0].id), lineId, 'the look updates the line in place');
+    assert.strictEqual(Number(AfkTrade.findOwnerShop(ownerId).lines[0].id), lineId, 'the look updates the line in place');
     assert.strictEqual(linePrice(ownerId), 88, 'the bot\'s own look sets its ask');
-    assert.strictEqual(AfkTrade.findOwnerProjection(ownerId).shop.lines[0].count, 25);
+    assert.strictEqual(AfkTrade.findOwnerShop(ownerId).lines[0].count, 25);
 
     // A trade or a deal that changed the shop meanwhile wins: here a deal
     // took the whole line between the look and its application.
@@ -105,7 +105,7 @@ async function run() {
     // come back to the bag for the next town visit.
     const withdrawn = await BotAfkMarket.applyReview(ownerId, { withdrawals: [observedMove()] });
     assert.strictEqual(withdrawn.changed, 1);
-    assert.strictEqual(AfkTrade.findOwnerProjection(ownerId)?.shop || null, null, 'the shop of that one line closes');
+    assert.strictEqual(AfkTrade.findOwnerShop(ownerId), null, 'the shop of that one line closes');
     const bag = await Database.fetchItems(ownerId);
     assert.strictEqual(bag.filter((row) => Number(row.selfId) === VARNISH).reduce((sum, row) => sum + Number(row.amount), 0), 30);
 

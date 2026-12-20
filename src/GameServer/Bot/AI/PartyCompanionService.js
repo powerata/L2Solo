@@ -176,11 +176,6 @@ function setDistribution(leaderSession, distribution) {
     return settings.distribution;
 }
 
-function botSessions() {
-    const BotManager = invoke('GameServer/Bot/BotManager');
-    return BotManager.sessions || [];
-}
-
 // A companion with karma does not follow the player into a town (peace zone):
 // it waits where it is and catches up once the player is outside a town again.
 function staysOutOfTown(companion, destination) {
@@ -223,7 +218,9 @@ function membersForLeader(leaderSession) {
     if (leaderSession.hotBackgroundPartyId) {
         return invoke('GameServer/Bot/AI/HotBackgroundParty').partyRoster(leaderSession).filter(s => s !== leaderSession);
     }
-    return botSessions().filter((session) => isActiveCompanion(session, leaderSession));
+    const manager = invoke('GameServer/Bot/BotManager');
+    return manager.companionsFor?.(leaderSession)
+        ?? (manager.sessions || []).filter(session => isActiveCompanion(session, leaderSession));
 }
 
 function reservationsForLeader(leaderSession, create = false) {
@@ -966,6 +963,8 @@ function detachState(companionSession, plan = 'hunting', preserveTakeover = fals
     try { invoke('GameServer/Bot/BotTradeService').cleanup(companionSession, 'party_detach'); } catch (error) { FailureLog.note('ai.cleanup.trade', error); }
     invoke('GameServer/Bot/AI/HotBotPolicyOverlay').clearForPartyDetach(companionSession);
     cancelCompanionAction(companionSession);
+    delete companionSession.playerHunt;
+    delete companionSession.partyJourney;
     companionSession.plan = plan;
     companionSession.followPlayerSession = null;
     companionSession.partyCompanion = false;
@@ -1006,7 +1005,7 @@ const PartyCompanionService = {
     canJoinClanParty(session) {
         return !session.hotBackgroundPartyId && !session.playerClanParty && !session.partyCompanion &&
             !session.partyPresetOperation && !session.commandParties?.size && !session.clanCommandParty &&
-            !session.partyTakeoversPending && !reservationsForLeader(session)?.size && !membersForLeader(session).length;
+            !reservationsForLeader(session)?.size && !membersForLeader(session).length;
     },
 
     hasCapacity,
@@ -1343,11 +1342,10 @@ const PartyCompanionService = {
         companionSession.actor?.unselect?.();
         companionSession.autoTaunt = settingsForLeader(leaderSession).pullMode !== 'off';
 
-        // Do not let an old solo AI timeout fire between the teleport packet
-        // and its delayed authoritative position update. TeleportTo performs
-        // one urgent wakeup after that update completes.
+        if (!leaderSession.clanCommandParty && !invoke('GameServer/Bot/AI/ConstPartySession').has(companionSession))
+            require('./PlayerHuntReview').begin(leaderSession, companionSession);
+        require('./PartyTravel').begin(leaderSession, companionSession);
         invoke('GameServer/Bot/BotAI').cancelScheduledTick(companionSession);
-        const arrivalPending = this.bringToLeader(leaderSession, companionSession);
         invoke('GameServer/Bot/AI/ClanCommandParty').applyMemberOrder(companionSession, { joining: true });
 
         if (previousLeader && previousLeader !== leaderSession) {
@@ -1355,11 +1353,7 @@ const PartyCompanionService = {
         }
 
         refreshLeaderView(leaderSession);
-        // If the actor could not teleport, preserve the old urgent catch-up
-        // fallback rather than leaving it without a scheduled AI tick.
-        if (!arrivalPending) {
-            invoke('GameServer/Bot/BotAI').wakeup(companionSession, { urgent: true });
-        }
+        invoke('GameServer/Bot/BotAI').wakeup(companionSession, { urgent: true });
         invoke('GameServer/Bot/AI/BotEventJournal').record({
             playerId: leader.fetchId(),
             botId: bot.fetchId(),

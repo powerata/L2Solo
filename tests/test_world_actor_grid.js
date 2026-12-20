@@ -7,7 +7,7 @@ const World = invoke('GameServer/World/World');
 const Runtime = invoke('GameServer/World/CharacterLocationRuntime');
 const { ColdTableChannel } = invoke('GameServer/Bot/Population/ColdTableChannel');
 const Source = invoke('GameServer/World/MainActorPublicationSource').native();
-const Coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator').ColdSimulationCoordinator;
+const Coordinator = invoke('GameServer/Bot/Population/EconomyCoordinator').EconomyCoordinator;
 const oldUser = World.user, update = Runtime.index.updateSource;
 let updates = 0, publications = 0, messages = 0;
 const pause = () => new Promise(resolve => setImmediate(resolve));

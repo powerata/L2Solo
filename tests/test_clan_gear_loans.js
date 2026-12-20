@@ -28,7 +28,7 @@ async function main() {
         VALUES (1,'bot_gear','Leader',10,0,20,500,250,0,0,0,0,0,0,0,71),
             (2,'member','Player',4,0,20,500,250,0,0,0,0,0,0,0,71);
         INSERT INTO bot_life_state(characterId,accountName,characterName,level,activity,phase,inventorySummary,statsJson,updatedAt)
-            VALUES(1,'bot_gear','Leader',20,'hunting','cold','{}','{"classId":10}',1);
+            VALUES(1,'bot_gear','Leader',20,'hunting','hot','{}','{"classId":10}',1);
         INSERT INTO clan_simulation_clans(clanId,mode,stateJson,createdAt,updatedAt)
             VALUES(71,'autonomous','{"mode":"autonomous","updatedAt":1}',1,1);`);
     seed.prepare("INSERT INTO items(id,characterId,selfId,name,amount,enchant,equipped,slot) VALUES(101,2,?,'Private',1,0,1,7)")

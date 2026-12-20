@@ -11,7 +11,7 @@ const C4SkillEffects = invoke('GameServer/Skills/C4SkillEffects');
 const Revive = invoke('GameServer/Actor/Generics/Revive');
 const { registerSessions } = require('./helpers/worldSessions');
 
-function actor(id, { dead = false, skills = [], items = [] } = {}) {
+function actor(id, { dead = false, skills = [], items = [], classId = 0 } = {}) {
     const state = {
         dead,
         fetchDead() { return this.dead; },
@@ -28,7 +28,7 @@ function actor(id, { dead = false, skills = [], items = [] } = {}) {
         mp: 100,
         fetchId() { return this.id; },
         fetchName: () => `actor_${id}`,
-        fetchClassId: () => 0,
+        fetchClassId: () => classId,
         fetchLocX: () => 0,
         fetchLocY: () => 0,
         fetchLocZ: () => 0,
@@ -81,8 +81,8 @@ try {
         fetchPower: () => 20,
         fetchSelfId: () => 1016
     };
-    const leader = actor(2000100, { dead: true });
-    const healer = actor(2000101, { skills: [resurrection] });
+    const leader = actor(2000100, { classId: 30, dead: true });
+    const healer = actor(2000101, { classId: 16, skills: [resurrection] });
     const fallen = actor(2000102, { dead: true });
     const leaderSession = session(leader, 'player_party_revival');
     const healerSession = session(healer, 'bot_party_healer');
@@ -342,7 +342,7 @@ try {
     }).handled, false, 'poisoned leader support is excluded from resurrection providers');
     clanService.records.delete(6000999);
     leader.effects = {};
-    healer.fetchClassId = () => 0;
+    healer.fetchClassId = () => 16;
     healer.state.setDead(true);
     leader.skillset.skills = [];
     leader.backpack.fetchItems = () => [];

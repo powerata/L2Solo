@@ -82,8 +82,8 @@ function goals(view, clan, state, own) {
     const status = require('./PlayerClanReport').status(clan);
     const place = status.place;
     if (place) {
-        view.title(place.name + ' - ' + place.status + ' (' + Math.round(place.control) + '%)');
-        if (place.status === 'contested') view.line(place.held ? 'Defending our ground' : 'Challenging for control');
+        view.title(place.name + ' - ' + place.status);
+        if (place.netPerHour > 0) view.line('Estimated net Adena/hour ' + place.netPerHour.toLocaleString('en-US'));
         view.line('Our fighters ' + place.members + ' / Rivals ' + place.rivals);
     }
     if (status.operation) view.title(status.operation.text);
@@ -95,7 +95,8 @@ function hunting(view, session, clan, page) {
     view.title('Clan parties');
     if (session.playerClanParty) {
         const guest = session.playerClanParty;
-        view.line('Led by ' + clan.members.find(m => m.id === guest.leaderId)?.name + '. Follow the leader.');
+        const name = clan.members.find(m => m.id === guest.leaderId)?.name;
+        view.line(name ? 'Led by ' + name + '. Follow the leader.' : 'You are hunting with another group.');
         view.link('Leave party', 'leaveParty', { guest });
         return;
     }
@@ -143,14 +144,17 @@ function report(session, clan, page, board) {
     const view = windowFor(session, clan, board);
     const status = require('./PlayerClanReport').status(clan);
     view.title(clan.name + ' - Field report');
-    if (status.place) {
-        const p = status.place;
+    const places = require('./ClanTerritory').summaries(clan.id);
+    if (!places.length) view.line('No hunting ground under watch.');
+    for (const p of places.slice(0, 6)) {
         view.line(p.name + ' - ' + p.status + ' - ' + p.members + ' of us, ' + p.rivals + ' rivals');
-    } else view.line('No hunting ground under watch.');
-    if (status.operation) {
-        view.title(status.operation.text);
-        view.line(status.operation.detail);
-    } else view.line('No clan combat party deployed.');
+    }
+    if (places.length > 6) view.line('Other hunting grounds - ' + (places.length - 6));
+    if (!status.operations.length) view.line('No clan combat party deployed.');
+    for (const order of status.operations) {
+        view.title(order.text);
+        view.line(order.detail);
+    }
     if (status.partners.length) view.line('Allies - ' + status.partners.join(', '));
     view.title('Wars and declarations');
     if (!status.wars.length) view.line('No active declarations.');

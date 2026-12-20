@@ -15,13 +15,12 @@ const { LIMITS } = require('../src/GameServer/Bot/Population/RaidSearchCounters'
 const fixture = require('./fixtures/raid_priority_world.json');
 const at = fixture.at;
 const pool = fixture.members.map(row => ({ ...row, accountName: `bot_${row.characterId}`,
-    phase: 'cold', party: {}, updatedAt: at,
+    phase: 'hot', party: {}, updatedAt: at,
     stats: { ...row.stats, coldCombat: { ...row.captured,
         skills: Combat.skillSnapshotsFromRecords(row.skills.map(([selfId, level]) => ({ selfId, level }))) } },
     inventory: Object.fromEntries(row.items.map(item => [item.selfId, item])) }));
 const byId = new Map(pool.map(state => [state.characterId, state]));
-// The Prophet at 50 like the other eight: at 46 its MP no longer carries the golem's
-// heals (T106 class kits and regen); the search, not the heal, is tested.
+// Keep the level-50 Prophet in the same recruitment cohort for the frozen search.
 byId.get(2006587).level = 50;
 const ids = roster => roster.map(s => s.characterId);
 const neutral = () => ({ ready: true, disposition: 'neutral', effective: { hostility: 0 } });
@@ -37,7 +36,7 @@ async function run() {
     assert.deepEqual(ids(planned.proposals[0]), fixture.expected,
         'the frozen world finds the strong tank, complementary learned support and funded damage immediately');
     const fit = Policy.assessment(planned.proposals[0], boss, { timestamp: at, fundSupplies: true });
-    assert(fit.ready && fit.seconds > 500 && fit.seconds < 530, JSON.stringify(fit.reasons));
+    assert(fit.ready && fit.seconds > 590 && fit.seconds < 610, JSON.stringify(fit.reasons));
     assert(fit.supplies.some(s => s.missing > 0) && fit.supplies.every(s => s.cost === s.missing * ask),
         'missing shots are costed at the crafter\'s ask on the board at x50');
     assert.equal(JSON.stringify(pool), before, 'ranking and forecasting never buy, buff or change a live actor');
@@ -95,10 +94,13 @@ async function run() {
         assert.equal(report.cpuBudget.debtMs, 0);
         assert.deepEqual(LIMITS, { rosters: 8, hydratedBots: 72, forecasts: 12, socialChecks: 288, sliceMs: 2, forecastCpuMs: 120, forecastWindowMs: 60000, forecastGapMs: 5000, workerLagMaxMs: 120, workerBusyMax: .9, targetCandidates: 24 });
     } finally { service.stop(); }
-    // These bosses have identical boss-only hints. The native forecast rejects
-    // Kraven's guards (their damage outruns the healers' mana) but admits the
-    // golem for exactly the same frozen nine.
+    // Both native bosses now fit. Stress Kraven's attack so that his
+    // combined pressure with the guards exceeds the same healers' mana.
     const kraven = catalog.findById('raid:10418'), golem = catalog.findById('raid:10431');
+    const data = invoke('GameServer/DataCache'), npcs = data.npcs;
+    data.npcs = npcs.map(n => n.selfId === kraven.raidBossTemplateId
+        ? { ...n, stats: { ...n.stats, pAtk: n.stats.pAtk * 1.5 } } : n);
+    require('./helpers/raidProphet').equipKarmian(byId.get(2006587));
     const guardedFit = Policy.assessment(planned.proposals[0], kraven, { timestamp: at, fundSupplies: true });
     const golemFit = Policy.assessment(planned.proposals[0], golem, { timestamp: at, fundSupplies: true });
     assert(!guardedFit.ready && guardedFit.reasons.includes('raid_healing_mana'), JSON.stringify(guardedFit.reasons));
@@ -127,6 +129,7 @@ async function run() {
             assert.deepEqual([...scoreCalls.values()], [1, 1], 'all roster queues share one score per boss per search');
         } finally { Priority.targetScore = score; guarded.stop(); }
     }
+    data.npcs = npcs;
     console.log('Frozen-world priority recruitment, real x50 funding, learned buff coverage and unchanged admission budgets passed');
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });

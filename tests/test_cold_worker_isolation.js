@@ -2,7 +2,7 @@ const assert = require('assert');
 const path = require('path');
 const { Worker } = require('worker_threads');
 
-const workerPath = path.resolve(__dirname, '../src/GameServer/Bot/Population/ColdSimulationWorker.js');
+const workerPath = path.resolve(__dirname, '../src/GameServer/Bot/Population/EconomyWorker.js');
 const epoch = 'isolation-test';
 const worker = new Worker(workerPath, {
     workerData: { workerEpoch: epoch },

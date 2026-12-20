@@ -140,16 +140,49 @@ function battlement(castle, gate, member, order) {
     return cached.positions[cached.assigned.get(id) % cached.positions.length];
 }
 
-function hasRoute(from, to, budget) {
-    const geo = invoke('GameServer/Geodata/GeodataEngine');
-    const coords = [from.locX, from.locY, from.locZ, to.locX, to.locY, to.locZ];
-    if (geo.canWalkStraight(...coords)) return true;
-    const path = geo.findPath(...coords, budget);
-    return path?.length > 0 && distance(path.at(-1), to) < 48;
+// The existing path workers share the castle barrier buffer. Cache the
+// answer for an exact leg until a gate moves or the castle changes hands.
+// An outstanding probe cannot authorize movement or rule a route out.
+const legCaches = new WeakMap();
+function checkedRoutes(siege, budget) {
+    const pool = invoke('GameServer/Geodata/PathfindingWorkerPool');
+    const mask = Barriers.closedMask(siege.definition.id);
+    const takeover = siege.state.battle?.takeover;
+    let cache = legCaches.get(siege);
+    if (!cache || cache.mask !== mask || cache.takeover !== takeover) {
+        cache = { mask, takeover, legs: new Map() };
+        legCaches.set(siege, cache);
+    }
+    function check(from, to) {
+        const geo = invoke('GameServer/Geodata/GeodataEngine');
+        const coords = [from.locX, from.locY, from.locZ, to.locX, to.locY, to.locZ];
+        if (geo.canWalkStraight(...coords)) return true;
+        const reaches = path => !!path?.length && distance(path.at(-1), to) < 48;
+        if (!pool.started) return reaches(geo.findPath(...coords, budget));
+        const key = coords.join(':') + ':' + budget;
+        let leg = cache.legs.get(key);
+        if (!leg) {
+            if (cache.legs.size >= 1024) cache.legs.delete(cache.legs.keys().next().value);
+            leg = {};
+            cache.legs.set(key, leg);
+            pool.request({
+                startX: from.locX, startY: from.locY, startZ: from.locZ,
+                endX: to.locX, endY: to.locY, endZ: to.locZ, maxNodes: budget
+            }, { priority: 25, timeoutMs: 12000 }).then(path => {
+                if (mask === Barriers.closedMask(siege.definition.id)) leg.reachable = reaches(path);
+                else cache.legs.delete(key);
+            }).catch(error => {
+                if (cache.legs.get(key) === leg) cache.legs.delete(key);
+                if (!['POOL_SHUTDOWN', 'QUEUE_FULL', 'PATH_PREEMPTED', 'PATH_TIMEOUT'].includes(error.code))
+                    invoke('FailureLog').note('siege.route', error);
+            });
+        }
+        if (leg.reachable === undefined) check.pending = true;
+        return leg.reachable;
+    }
+    return check;
 }
 
-// The rear drop is a one-way exit. A recalled squad must approach the
-// castle entrance instead of trying to climb back up that drop.
 function exitToFlag(siege, profile, gate, flag, budget, field = siege.state.battle.flags[flag.siegeKey]?.position) {
     const mask = Barriers.closedMask(siege.definition.id);
     let cache = sortieRoutes.get(siege);
@@ -161,9 +194,10 @@ function exitToFlag(siege, profile, gate, flag, budget, field = siege.state.batt
     const rear = !openedApproach(siege) && profile.rearExit;
     const points = rear ? [...rear] : [gate.inside, gate.outside, gate.bridgeEntry].filter(Boolean);
     if (field && points.at(-1) !== field) points.push(field);
-    const route = field && points.every((point, i) => !i || hasRoute(points[i - 1], point, budget)
-        && (rear || hasRoute(point, points[i - 1], budget))) ? points : null;
-    cache.flags.set(flag, route);
+    const hasRoute = checkedRoutes(siege, budget);
+    const route = field && points.every((point, i) => !i || hasRoute(points[i - 1], point)
+        && (rear || hasRoute(point, points[i - 1]))) ? points : null;
+    if (!hasRoute.pending) cache.flags.set(flag, route);
     return route;
 }
 
@@ -180,14 +214,15 @@ function marchFrom(siege, actor, exit, inner, budget) {
     // A returning casualty behind an intact inner gate cannot join. When it
     // opens, the stair landing breaks up the long search from the rear hall.
     const entry = exit[index];
+    const hasRoute = checkedRoutes(siege, budget);
     let route;
-    if (hasRoute(from, entry, budget) && hasRoute(entry, from, budget)) {
+    if (hasRoute(from, entry) && hasRoute(entry, from)) {
         route = { points: exit, index };
-    } else if (!index && inner && hasRoute(from, inner.outside, budget) && hasRoute(inner.outside, from, budget)
-        && hasRoute(inner.outside, entry, budget) && hasRoute(entry, inner.outside, budget)) {
+    } else if (!index && inner && hasRoute(from, inner.outside) && hasRoute(inner.outside, from)
+        && hasRoute(inner.outside, entry) && hasRoute(entry, inner.outside)) {
         route = { points: [inner.outside, ...exit], index: 0 };
     }
-    sortieEntries.set(actor, { from, exit, route });
+    if (!hasRoute.pending) sortieEntries.set(actor, { from, exit, route });
     return route && { ...route };
 }
 
@@ -400,7 +435,9 @@ function reachablePost(siege, profile, actor, post) {
     if (cached?.gate !== gate || cached.mask !== mask || cached.goal !== post.point || cached.near !== near
         || distance(here, cached.from) > 512) {
         const budget = profile.pathMaxNodes || 18000;
-        const divert = !hasRoute(here, post.point, budget) && hasRoute(here, near, budget);
+        const hasRoute = checkedRoutes(siege, budget);
+        const divert = !hasRoute(here, post.point) && hasRoute(here, near);
+        if (hasRoute.pending) return post;
         cached = { gate, mask, goal: post.point, near, from: here, divert };
         fallbackPosts.set(actor, cached);
     }
@@ -409,7 +446,34 @@ function reachablePost(siege, profile, actor, post) {
 
 // Walk normally whenever possible. Otherwise use a reachable castle NPC whose
 // advertised landing has a walking route to the post with the same gates closed.
-function garrisonRoute(siege, actor, post) {
+function* planGarrisonRoute(siege, route) {
+    const { from: here, goal } = route;
+    route.walk = yield [here, goal];
+    if (route.walk) return;
+    const choices = [];
+    for (const npc of siege.objects) {
+        if (npc.siegeKey !== 'teleporter' || npc.siegeRemoved || npc.isDead()) continue;
+        const point = position(npc);
+        for (const [routeId, , locX, locY, locZ, fare] of npc.castleRoutes || []) {
+            if (fare) continue;
+            const exit = { locX, locY, locZ };
+            choices.push({ kind: 'teleporter', npc, point, exit, routeId,
+                cost: distance(here, point) + distance(exit, goal) });
+        }
+    }
+    choices.sort((a, b) => a.cost - b.cost);
+    const access = new Map();
+    for (const station of choices) {
+        const { npc, point, exit } = station;
+        if (!access.has(npc)) access.set(npc, yield [here, point]);
+        if (access.get(npc) && (yield [exit, goal])) {
+            route.station = station;
+            return;
+        }
+    }
+}
+
+function garrisonRoute(siege, actor, post, waitForRoute = false) {
     if (!siege.active() || siege.participant(actor) !== 'defender') return post;
     const here = position(actor);
     const goal = post.point;
@@ -420,35 +484,24 @@ function garrisonRoute(siege, actor, post) {
     if (last?.siege !== siege || last.mask !== mask || distance(last.goal, goal) > 24
         || last.teleport !== actor.teleportSequence || last.takeover !== siege.state.battle.takeover
         || last.station?.npc.siegeRemoved || (!last.walk && !last.station && distance(last.from, here) > 128)) {
-        const budget = 100000;
-        last = { siege, mask, goal, from: here, takeover: siege.state.battle.takeover,
-            teleport: actor.teleportSequence, walk: hasRoute(here, goal, budget) };
-        if (!last.walk) {
-            const choices = [];
-            for (const npc of siege.objects) {
-                if (npc.siegeKey !== 'teleporter' || npc.siegeRemoved || npc.isDead()) continue;
-                const point = position(npc);
-                for (const [routeId, , locX, locY, locZ, fare] of npc.castleRoutes || []) {
-                    if (fare) continue;
-                    const exit = { locX, locY, locZ };
-                    choices.push({ kind: 'teleporter', npc, point, exit, routeId,
-                        cost: distance(here, point) + distance(exit, goal) });
-                }
-            }
-            choices.sort((a, b) => a.cost - b.cost);
-            const access = new Map();
-            last.station = choices.find(({ npc, point, exit }) => {
-                if (!access.has(npc)) access.set(npc, hasRoute(here, point, budget));
-                return access.get(npc) && hasRoute(exit, goal, budget);
-            });
+        const route = { siege, mask, goal, from: here, takeover: siege.state.battle.takeover,
+            teleport: actor.teleportSequence };
+        const check = checkedRoutes(siege, 100000);
+        const search = planGarrisonRoute(siege, route);
+        let step = search.next();
+        while (!step.done) {
+            const result = check(...step.value);
+            if (check.pending) return waitForRoute ? { kind: 'routing', point: here } : null;
+            step = search.next(result);
         }
-        garrisonRoutes.set(actor, last);
+        garrisonRoutes.set(actor, route);
+        last = route;
     }
     return last.station || (last.walk ? post : null);
 }
 
 function garrisonPost(siege, profile, actor, post) {
-    return garrisonRoute(siege, actor, post) || reachablePost(siege, profile, actor, post);
+    return garrisonRoute(siege, actor, post, true) || reachablePost(siege, profile, actor, post);
 }
 
 module.exports = { defensePost, orderedPost, reachablePost, garrisonPost, garrisonRoute, sortie, fallenHeadquarters, fieldPursuit };

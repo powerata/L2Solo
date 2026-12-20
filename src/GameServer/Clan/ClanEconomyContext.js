@@ -149,7 +149,7 @@ function build(clan, { warehouse = [], memberContexts = [], equipment = [], hall
 function forClan(clan, inputs = {}) {
     const Economy = invoke('GameServer/Bot/Economy/EconomyContext');
     const Valuation = invoke('GameServer/Bot/Economy/EconomicValuation');
-    const Decisions = invoke('GameServer/Bot/Population/ColdSimulationCoordinator').economyDecisions;
+    const Decisions = invoke('GameServer/Bot/Population/EconomyCoordinator').economyDecisions;
     // The basics' own clock: the review's, else now.
     const timestamp = Number(inputs.timestamp || Date.now());
     const memberContexts = (clan.members || []).map(member => {

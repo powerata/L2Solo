@@ -73,10 +73,8 @@ function memberBot(characterId) {
     const World = invoke('GameServer/World/World');
     const session = invoke('GameServer/Bot/BotManager').findSessionById(characterId) ||
         ActorQueries.byId(World, characterId);
-    if (session) return isBotSession(session) && !Identity.isStaticService(session) &&
+    return session && isBotSession(session) && !Identity.isStaticService(session) &&
         session.actor?.fetchIsOnline?.() !== false && !session.actor?.isDead?.() ? session : null;
-    const cold = invoke('GameServer/Bot/Population/BotLifeState').cachedState(characterId);
-    return cold?.phase === 'cold' && !Identity.isStaticService(cold) ? cold : null;
 }
 
 function onJoined(source, clanId, now = Date.now()) {
@@ -209,9 +207,7 @@ function onGoal(source, goal, previous, now = Date.now()) {
     return enqueue(source, topic, values, `goal:${key}`, now, { goal: key });
 }
 
-// A far bot's new decision (ColdEconomyDecisions: its decisionSeq moved): its goal
-// read over the new card and over the one before (NeedsEvaluator), told when it
-// changed. Our flavour, not C4: a player telling his clan what he saves for.
+// Tell clan members when a new decision changes the bot's goal.
 function onDecision(state, card, previous, now = Date.now()) {
     if (!heard(state)) return false;
     // lazy: cycle ColdEconomyDecision calls this module when it holds a card.
@@ -232,22 +228,10 @@ function onDeath(source, token, now = Date.now()) {
     return enqueue(source, grouped ? 'struggling_group' : 'struggling_solo', {}, 'struggling', now);
 }
 
-function onResolved(source, events = [], now = Date.now()) {
-    flush(now);
-    for (const event of events) {
-        if (event.type !== 'death') continue;
-        const characterId = Number(event.characterId || id(source));
-        const current = invoke('GameServer/Bot/Population/BotLifeState').cachedState(characterId) ||
-            (characterId === id(source) ? source : null);
-        if (!current || current.phase !== 'cold') continue;
-        if (Number(current.stats?.deaths || 0) > 0) onDeath(current, `cold:${current.stats.deaths}`, now);
-    }
-}
-
 function helpStillGrouped(help) {
     const party = invoke('GameServer/Bot/Population/BackgroundPartyState').find(help.partyId);
     const clan = ClanService.findById(help.clanId);
-    return party?.status === 'active' && [help.helperId, help.requesterId].every(characterId =>
+    return party?.status === 'hot' && [help.helperId, help.requesterId].every(characterId =>
         party.memberIds?.map(Number).includes(characterId)
         && clan?.members?.some(member => Number(member.id) === characterId));
 }
@@ -262,7 +246,7 @@ function onPartyHelp(helper, requester, party, clanId, now = Date.now()) {
 function taskStillGrouped(task) {
     const party = invoke('GameServer/Bot/Population/BackgroundPartyState').find(task.partyId);
     const clan = ClanService.findById(task.clanId);
-    return party?.status === 'active' && party.stats?.objective?.clanGoalKey === task.goalKey
+    return party?.status === 'hot' && party.stats?.objective?.clanGoalKey === task.goalKey
         && task.members.every(characterId => party.memberIds?.map(Number).includes(characterId)
             && clan?.members?.some(member => Number(member.id) === characterId));
 }
@@ -315,7 +299,7 @@ function safe(callback) {
 }
 
 module.exports = {
-    onGoal: safe(onGoal), onDecision: safe(onDecision), onDeath: safe(onDeath), onResolved: safe(onResolved), onWarehouse: safe(onWarehouse),
+    onGoal: safe(onGoal), onDecision: safe(onDecision), onDeath: safe(onDeath), onWarehouse: safe(onWarehouse),
     onClanTask: safe(onClanTask), onPartyHelp: safe(onPartyHelp), onWithdrawal: safe(onWithdrawal), onJoined: safe(onJoined), flush: safe(flush), goalKey,
     DEATH_WINDOW_MS, EVENT_COOLDOWN_MS, QUEUE_TTL_MS, MAX_PENDING, MAX_CLANS,
     snapshot() { return { clans: queues.size, pending: [...queues.values()].reduce((sum, queue) => sum + queue.pending.length, 0), history: history.size, deaths: deaths.size }; },

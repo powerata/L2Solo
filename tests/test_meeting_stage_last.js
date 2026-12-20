@@ -12,7 +12,7 @@ const Population = invoke('GameServer/Bot/Population/PopulationService');
 const BackgroundResolver = invoke('GameServer/Bot/Population/BackgroundResolver');
 const Afk = invoke('GameServer/AfkTrade/AfkTradeService');
 const Meetings = invoke('GameServer/AfkTrade/TradeMeetingService');
-const Coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
+const Coordinator = invoke('GameServer/Bot/Population/EconomyCoordinator');
 const ShotStock = invoke('GameServer/Inventory/ShotStock');
 const Town = invoke('GameServer/Bot/Economy/MarketTownPolicy');
 const sellerId = 730321, buyerId = 730322;

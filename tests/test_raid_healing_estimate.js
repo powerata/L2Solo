@@ -98,7 +98,7 @@ try {
 
 const fixture = require('./fixtures/raid_priority_world.json');
 const byId = new Map(fixture.members.map(row => [row.characterId, { ...row,
-    accountName: `bot_${row.characterId}`, phase: 'cold', party: {},
+    accountName: `bot_${row.characterId}`, phase: 'hot', party: {},
     stats: { ...row.stats, coldCombat: { ...row.captured,
         skills: Combat.skillSnapshotsFromRecords(row.skills.map(([selfId, level]) => ({ selfId, level }))) } },
     inventory: Object.fromEntries(row.items.map(item => [item.selfId, item])) }]));
@@ -114,6 +114,11 @@ Object.assign(orc.inventory, { 89: worn(89, 7, 'Weapon.Blunt'), 60: worn(60, 15,
 delete orc.stats.coldCombat.base;
 orc.stats.coldCombat.skills = [chant];
 const boss = invoke('GameServer/RaidBoss/RaidBossSourceCatalog').findById(`raid:${fixture.bossId}`);
+const short = Policy.assessment(members, boss, { timestamp: fixture.at, fundSupplies: true });
+assert(short.reasons.includes('raid_preparation_mana'), 'the original level-46 Prophet cannot complete the buff plan');
+// Compare the two HoT ranks only after the party can finish buffing.
+require('./helpers/raidProphet').equipKarmian(byId.get(2006587));
+byId.get(2006587).level = 51;
 const weaker = structuredClone(members);
 weaker[2].stats.coldCombat.skills = [record(1229, 1)];
 const before = JSON.stringify(members);

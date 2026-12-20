@@ -14,7 +14,7 @@ function sellerCanReach(offer, seller) {
     const storeType = Number(offer?.storeType);
     const sourceType = offer?.sourceType;
     const trade = storeType === 1 || storeType === 3 || sourceType === 'afk_bot_store' || sourceType === 'afk_player_store';
-    if (!trade || seller?.phase !== 'cold' || !seller.loc || !offer.town || !Number.isFinite(Number(seller.adena))
+    if (!trade || seller?.phase !== 'hot' || !seller.loc || !offer.town || !Number.isFinite(Number(seller.adena))
         || seller.stats?.tradeMeeting) return true;
     const origin = seller.activity === 'traveling' && seller.stats?.travel?.to || seller.loc;
     // Read per offer of a board scan: the fee per town from one origin and karma.

@@ -1,5 +1,5 @@
 'use strict';
-const Protocol = require('./ColdSimulationProtocol');
+const Protocol = require('./EconomyProtocol');
 const PAGE_BYTES = 240 * 1024;
 
 // Each page carries the size counted while filling it (an upper bound of the

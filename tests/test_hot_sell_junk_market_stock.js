@@ -59,7 +59,7 @@ const actor = (backpack, crafter = { classId: 0, level: 30 }) => ({ fetchId: () 
 
 // Since 71143511 a hot crafter learns only the recipe its accepted economy
 // decision crafts, through one committed learn transaction.
-const Coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
+const Coordinator = invoke('GameServer/Bot/Population/EconomyCoordinator');
 const EconomyCommit = invoke('GameServer/Bot/Economy/EconomyCommit');
 let learnedRows = null;
 

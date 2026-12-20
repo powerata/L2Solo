@@ -28,18 +28,18 @@ const entries = Array.from({ length: 19 }, (_, index) => {
     const name = `PartyCandidate${String(index + 1).padStart(2, '0')}`;
     const level = 76 - index;
     const bot = {
-        fetchId: () => 2000000 + index,
+        fetchId: () => 2000000 + index, fetchLocX: () => 10, fetchLocY: () => 20, fetchLocZ: () => 0,
         fetchName: () => name,
         fetchLevel: () => level
     };
     const hot = index % 2 === 0;
     return {
-        session: hot ? { actor: bot, plan: 'hunting' } : null,
+        session: hot ? { actor: bot, plan: 'hunting', coldLifeState: { activity: 'party_wait' } } : null,
         state: hot ? null : {
             characterId: 2000000 + index,
             name,
             level,
-            activity: 'traveling',
+            activity: 'party_wait', loc: { locX: 10, locY: 20, locZ: 0 },
             vitals: { hp: 75, maxHp: 100 }
         },
         subject: bot,
@@ -102,7 +102,7 @@ try {
     assert.ok(!rendered.includes('PartyCandidate19'), 'unavailable low-level bots must follow every inviteable candidate');
     assert.ok(rendered.includes('bot-party page 1'), 'the first search page must link to the next page');
     assert.ok(rendered.includes('Page 1/3 (19)'));
-    assert.ok(rendered.includes('background / traveling'), 'cold bots should be distinguishable in search results');
+    assert.ok(rendered.includes('LFP Leveling @ 10, 20'), 'listings include the goal and meeting point');
     assert.strictEqual(availabilityChecks, 19,
         'the selected result set should be classified once so availability ordering works across pagination');
     assert.ok(rendered.length < NPC_HTML_LIMIT, 'a search result page must stay under the C4 NpcHtml limit');
@@ -132,6 +132,8 @@ try {
     BotParty(session, ['bot-party', 'level', '70+']);
     assert.ok(rendered.includes('Role for Lv 70+'));
     assert.ok(rendered.includes('bot-party role healer'));
+    assert.ok(rendered.includes('bot-party role groups'));
+    assert.ok(rendered.includes('bot-party role spoiler'));
     assert.strictEqual((rendered.match(/<button /g) || []).length, 0,
         'role choices should use text links instead of bitmap buttons');
     BotParty(session, ['bot-party', 'role', 'healer']);

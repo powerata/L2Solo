@@ -290,9 +290,9 @@ async function databaseBackedChecks() {
         characterId, accountName, characterName, level, adena, activity, phase,
         currentRegion, inventorySummary, statsJson, updatedAt
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-    insertState.run(9101, 'bot_pop_observer', 'ObserverTank', 42, 120000, 'hunting', 'cold', 'Giran',
+    insertState.run(9101, 'bot_pop_observer', 'ObserverTank', 42, 120000, 'hunting', 'hot', 'Giran',
         JSON.stringify({ '57': { selfId: 57, name: 'Adena', amount: 120000 } }), JSON.stringify({ role: 'tank' }), 1000);
-    insertState.run(9102, 'bot_pop_observer', 'ObserverHealer', 40, 90000, 'resting', 'cold', 'Giran',
+    insertState.run(9102, 'bot_pop_observer', 'ObserverHealer', 40, 90000, 'resting', 'hot', 'Giran',
         JSON.stringify({ '57': { selfId: 57, name: 'Adena', amount: 90000 } }), JSON.stringify({ role: 'healer' }), 1000);
     seed.prepare(`INSERT INTO clan_simulation_clans(clanId, version, mode, createdAt, updatedAt, stateJson)
         VALUES (91, 1, 'player_managed', 100, 200, ?)`).run(JSON.stringify({
@@ -327,6 +327,8 @@ async function databaseBackedChecks() {
         plan: 'market', reasonCode: 'observer_test', payloadJson: '{}', occurredAt: 300 });
     try {
         const directory = await Observer.clanSnapshot();
+        assert.deepEqual(directory.aiBudget?.limits, { total: 25, strategy: 15, diplomacy: 6, chat: 4 });
+        assert(!Object.hasOwn(directory.aiBudget, 'apiKey'));
         assert.strictEqual(directory.total, 1);
         assert.strictEqual(directory.clans[0].name, 'Observer Vanguard');
         assert.strictEqual(directory.clans[0].memberCount, 3);

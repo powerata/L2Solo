@@ -36,7 +36,7 @@ for (const m of [...owns, ...Array.from({ length: 64 }, (_, index) => member(bas
     for (const skill of m.stats.coldCombat.skills) seed.prepare('INSERT INTO skills(selfId,name,passive,level,characterId) VALUES(?,?,?,?,?)')
         .run(skill.selfId, skill.name || '', skill.passive ? 1 : 0, skill.level, m.characterId);
     seed.prepare(`INSERT INTO bot_life_state(characterId,accountName,characterName,level,phase,activity,spotId,locX,locY,locZ,hp,maxHp,mp,maxMp,inventorySummary,statsJson,updatedAt)
-        VALUES(?,'bot_pop_economic',?,50,'cold','hunting','ordinary:economic-fixture',83400,148600,-3400,1000,1000,1000,1000,?,?,1)`)
+        VALUES(?,'bot_pop_economic',?,50,'hot','hunting','ordinary:economic-fixture',83400,148600,-3400,1000,1000,1000,1000,?,?,1)`)
         .run(m.characterId, `Economic${m.characterId}`, JSON.stringify(m.inventory), JSON.stringify(m.stats));
     seed.prepare("INSERT INTO bot_personas(characterId,seed,primaryDrive,archetype,traitsJson) VALUES(?,'fixture','power','fighter',?)")
         .run(m.characterId, JSON.stringify({ commitment: 1 }));
@@ -140,7 +140,7 @@ async function criticCases() {
         await q(`INSERT INTO characters(id,username,name,classId,race,level,maxHp,maxMp,sex,face,hair,hairColor,locX,locY,locZ)
             VALUES(?,'bot_pop_economic',?,?,0,50,1000,1000,0,0,0,0,83400,148600,-3400)`, [candidate.characterId, `Partial${candidate.characterId}`, candidate.classId]);
         await q(`INSERT INTO bot_life_state(characterId,accountName,characterName,level,phase,activity,spotId,locX,locY,locZ,hp,maxHp,mp,maxMp,inventorySummary,statsJson,updatedAt)
-            VALUES(?,'bot_pop_economic',?,50,'cold','hunting','ordinary:partial',83400,148600,-3400,1000,1000,1000,1000,?,?,1)`,
+            VALUES(?,'bot_pop_economic',?,50,'hot','hunting','ordinary:partial',83400,148600,-3400,1000,1000,1000,1000,?,?,1)`,
         [candidate.characterId, `Partial${candidate.characterId}`, JSON.stringify(candidate.inventory), JSON.stringify(candidate.stats)]);
         await q("INSERT INTO bot_personas(characterId,seed,primaryDrive,archetype,traitsJson) VALUES(?,'fixture','power','fighter',?)",
             [candidate.characterId, JSON.stringify({ commitment: 1 })]);
@@ -260,8 +260,8 @@ async function sourceCases(clan) {
         { clanId: clan.id, clanOperation: 'equipment', spotId: spot.id }, Date.now());
     assert(result.patch.stats.clanHuntBackoffs.length, 'native outcome creates a source backoff');
     const after = { ...before, stats: { ...before.stats, ...result.patch.stats } };
-    const { ColdSimulationCoordinator } = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
-    const coordinator = new ColdSimulationCoordinator();
+    const { EconomyCoordinator } = invoke('GameServer/Bot/Population/EconomyCoordinator');
+    const coordinator = new EconomyCoordinator();
     coordinator.step = async (name, _id, work) => name === 'clanEvents' ? work() : undefined;
     const proposal = { characterId: before.characterId, token: before.simulation || {}, nextState: after, result: {} };
     await coordinator.prepareProposal(proposal);

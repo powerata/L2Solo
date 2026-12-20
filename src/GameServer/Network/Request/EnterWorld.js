@@ -68,8 +68,8 @@ function enterWorld(session, buffer) {
         if (actor.state?.fetchDead()) {
             session.dataSendToMeAndOthers(invoke('GameServer/Actor/Generics/Die').packet(actor), actor);
         }
+        invoke('GameServer/Bot/AI/PartyFinder').start(session);
         // The bots around a player who logs in are shown now, not at the next activation scan.
-        invoke('GameServer/Bot/Population/PopulationService').requestPhaseScan(session.actor.fetchId());
         invoke('GameServer/AfkTrade/AfkTradeService').deliverNotifications(session)
             .catch((error) => utils.infoWarn('AfkTrade', 'notification delivery failed: %s', error.message));
     };

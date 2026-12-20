@@ -1,15 +1,11 @@
 const LiveCasts = require('../CombatAI/input/LiveCasts');
 const Life = invoke('GameServer/Bot/Population/BotLifeState');
 const Parties = invoke('GameServer/Bot/Population/BackgroundPartyState');
-const Owner = invoke('GameServer/Bot/Population/ColdSimulationOwner');
-const Coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
-const Config = invoke('GameServer/Bot/Population/PopulationConfig');
-const Placement = invoke('GameServer/Bot/Population/ActivationPlacement');
+const InventorySummary = require('./InventorySummary');
+const SavedStats = require('../SavedStats');
 const World = invoke('GameServer/World/World');
 const RaidEntityIndex = invoke('GameServer/World/RaidEntityIndex');
 const Database = invoke('Database');
-const ColdClock = require('./ColdClock');
-const Guests = require('./HotPartyGuests');
 const pending = new Set();
 const raidFailures = new Set();
 const RAID_FAILURE_RETREAT_MS = 15000;
@@ -21,16 +17,15 @@ function raidObjective(party) {
 
 function raidBossForParty(party) {
     const bossKey = Parties.raidBossKey(party);
-    return bossKey ? RaidEntityIndex.bossByTemplateId(World, bossKey) : null;
+    const boss = bossKey ? RaidEntityIndex.bossByTemplateId(World, bossKey) : null;
+    const expected = raidInstance(party);
+    return expected && expected !== invoke('GameServer/RaidBoss/RaidEncounterScope').instanceId(boss) ? null : boss;
 }
 
-function syncColdRaidHp(party) {
-    const snapshot = party?.stats?.raidEncounter;
-    const boss = raidBossForParty(party);
-    if (!boss || snapshot?.status !== 'active' || !(Number(snapshot.hp) > 0)) return false;
-    if (snapshot.raidInstanceId && snapshot.raidInstanceId !== invoke('GameServer/RaidBoss/RaidEncounterScope').instanceId(boss)) return false;
-    boss.setHp?.(Math.min(Number(boss.fetchHp?.() || snapshot.hp), Number(snapshot.hp)));
-    return true;
+function raidInstance(party) {
+    const objective = raidObjective(party);
+    return objective?.fullRoster?.raidInstanceId || objective?.raidInstanceId
+        || party.stats?.raidEncounter?.raidInstanceId || party.stats?.hotRaidBoss?.instanceId;
 }
 
 function captureHotRaidHp(party, timestamp = Date.now()) {
@@ -47,9 +42,11 @@ function captureHotRaidHp(party, timestamp = Date.now()) {
     const hp = Math.max(0, Number(boss?.fetchHp?.() || 0));
     const maxHp = Math.max(1, Number(boss?.fetchMaxHp?.() || previous.maxHp
         || party.stats?.hotRaidBoss?.maxHp || previous.encounter?.mob?.maxHp || hp || 1));
-    const defeated = !boss || boss.isDead?.() || boss.state?.fetchDead?.() || hp <= 0;
+    const instance = invoke('GameServer/RaidBoss/RaidEncounterScope').instanceId(boss) || raidInstance(party);
+    const outcome = require('../../Clan/ClanRaidControl').outcomeFor(bossTemplateId, party.startedAt, instance);
+    const defeated = !!outcome || !!boss && (boss.isDead?.() || boss.state?.fetchDead?.() || hp <= 0);
     const key = previous.key || `raid:${bossTemplateId}`;
-    const encounter = defeated ? null : {
+    const encounter = !boss || defeated ? null : {
         ...(previous.encounter || {}),
         version: 1,
         key,
@@ -62,15 +59,14 @@ function captureHotRaidHp(party, timestamp = Date.now()) {
         version: 1,
         key,
         bossTemplateId,
-        raidInstanceId: invoke('GameServer/RaidBoss/RaidEncounterScope').instanceId(boss)
-            || previous.raidInstanceId || party.stats?.hotRaidBoss?.instanceId || null,
-        status: defeated ? 'defeated' : 'active',
+        raidInstanceId: instance || outcome?.instance || null,
+        status: defeated ? 'defeated' : boss ? 'active' : 'unavailable',
         hp,
         maxHp,
         encounter,
         revision: Number(previous.revision || 0) + 1,
         updatedAt: timestamp,
-        winnerPartyId: defeated ? party.partyId : previous.winnerPartyId || null,
+        winnerPartyId: outcome?.partyId || null,
         defeatedAt: defeated ? timestamp : previous.defeatedAt || null
     } } };
 }
@@ -250,69 +246,6 @@ async function failRaidOnDeath(session, timestamp = Date.now(), options = {}) {
     }
 }
 
-// The ground a party hunts on: its grid spot or its raid's area (none: any ground).
-function groundOf(party) {
-    const spotId = party?.spotId;
-    if (!spotId) return null;
-    return /^raid:\d+$/.test(spotId) ? invoke('GameServer/RaidBoss/RaidBossSourceCatalog').findById(spotId)
-        : invoke('GameServer/Bot/AI/SpotService').findById(spotId);
-}
-
-// Why the cold party cannot turn hot now (null: it can). A party turns hot where its
-// members stand, so it must have gathered on its ground first (party_not_gathered): one
-// shown hot before that would have its members placed around its leader, a jump across
-// the world for a member still at its old place.
-function readinessReason(party, states, timestamp = Date.now()) {
-    if (party?.status !== 'active') return 'party_not_active';
-    if (!states) return 'invalid_membership';
-    const Roster = require('../../Clan/ClanRaidRoster');
-    if (Roster.markerFor(party) && !Roster.held(party)
-        && !Roster.exact(states.map(state => state.characterId), Roster.markerFor(party).memberIds)) return 'raid_roster_incomplete';
-    if (party.stats?.travel) return 'party_traveling';
-    const objective = party.stats?.objective;
-    if (require('./OpportunisticRaidPolicy').isObjective(objective)) {
-        const refused = require('./OpportunisticRaidPolicy').pullAdmission(states, objective);
-        if (refused) return refused;
-    }
-    const unsafeRaidMember = states.find((state) => (
-        !require('./ClanEquipmentPartyPolicy').raidLevelAllowed(state, objective)
-    ));
-    if (unsafeRaidMember) return `member_${unsafeRaidMember.characterId}_raid_level`;
-    const continuingRaid = raidObjective(party) && party.stats?.raidEncounter?.status === 'active'
-        && !!party.stats.raidEncounter.encounter;
-    const casualties = states.filter(s => !(s.vitals.hp > 0));
-    const canContinue = continuingRaid && casualties.every(s => require('./RaidCasualtyPolicy').disposition(s, {
-        previousDamageCasualties: Math.max(0, casualties.length - 1),
-        remainingHpRatio: Number(party.stats.raidEncounter.hp) / Math.max(1, Number(party.stats.raidEncounter.maxHp))
-    }) === 'continue');
-    const toleratedCorpse = s => canContinue && !(s.vitals.hp > 0);
-    const member = states.find(s => s.phase !== 'cold'
-        || !s.accountName
-        || (!['grouped', 'hunting', 'resting'].includes(s.activity) && !toleratedCorpse(s))
-        || (s.stats?.coldCompetition?.wait?.combat && s.stats.coldCompetition.wait.until > timestamp)
-        || s.stats?.travel
-        || s.stats?.supplyErrand
-        || s.stats?.warehouseWorkflow
-        || (!(s.vitals.hp > 0) && !toleratedCorpse(s)));
-    if (!member) return require('./PartyHuntingAssembly').gathered(states, groundOf(party)) ? null : 'party_not_gathered';
-    if (member.phase !== 'cold') return `member_${member.characterId}_not_cold`;
-    if (!member.accountName) return `member_${member.characterId}_missing_account`;
-    if (!['grouped', 'hunting', 'resting'].includes(member.activity)) {
-        return `member_${member.characterId}_activity_${member.activity || 'missing'}`;
-    }
-    if (member.stats?.coldCompetition?.wait?.combat && member.stats.coldCompetition.wait.until > timestamp) {
-        return `member_${member.characterId}_competition_wait`;
-    }
-    if (member.stats?.travel) return `member_${member.characterId}_traveling`;
-    if (member.stats?.supplyErrand) return `member_${member.characterId}_supply_errand`;
-    if (member.stats?.warehouseWorkflow) return `member_${member.characterId}_warehouse`;
-    return `member_${member.characterId}_dead`;
-}
-
-function ready(party, states) {
-    return readinessReason(party, states) === null;
-}
-
 function members(party) {
     const ids = party?.memberIds || [];
     if (ids.length < 2 || ids.length > require('../../Clan/ClanRaidExpedition').capacity(party)
@@ -321,57 +254,77 @@ function members(party) {
     return states.every(s => s?.party?.partyId === party.partyId) ? states : null;
 }
 
+function persistencePatch(state = {}, timestamp = Date.now(),
+    inventorySummary = InventorySummary.saved(InventorySummary.canonicalize(state.inventory))) {
+    return {
+        level: Number(state.level || 1),
+        exp: Number(state.exp || 0),
+        sp: Number(state.sp || 0),
+        adena: Number(state.adena || 0),
+        homeRegion: state.homeRegion || null,
+        currentRegion: state.currentRegion || null,
+        spotId: state.spotId || null,
+        activity: state.activity || 'hunting',
+        phase: 'hot',
+        activityStartedAt: state.timing?.activityStartedAt || null,
+        lastResolvedAt: state.timing?.lastResolvedAt || null,
+        lastHotAt: state.timing?.lastHotAt || null,
+        locX: Number(state.loc?.locX || 0),
+        locY: Number(state.loc?.locY || 0),
+        locZ: Number(state.loc?.locZ || 0),
+        hp: Number(state.vitals?.hp || 0),
+        maxHp: Number(state.vitals?.maxHp || 0),
+        mp: Number(state.vitals?.mp || 0),
+        maxMp: Number(state.vitals?.maxMp || 0),
+        targetLevelBand: state.levelBand || null,
+        deathCount: Number(state.stats?.deaths || 0),
+        partyId: state.party?.partyId || null,
+        inventorySummary,
+        ...SavedStats.statsColumns(state.stats),
+        updatedAt: Number(state.updatedAt || timestamp)
+    };
+}
+
 async function transition(party, states, next, phase, reason, raidMemory = null) {
     const at = Date.now();
-    const nextResolveAt = phase === 'hot' ? null : at + 30000;
     const stats = { ...party.stats, hotLifecycle: phase === 'hot'
         ? { startedAt: party.stats?.hotLifecycle?.startedAt || at, reason }
         : null };
-    // Hot time has already been played. It is never another cold reward window,
-    // and a cold round's time already credited past it is not credited again.
     const nextStates = next.map(s => ({ ...s, phase, activity: 'grouped',
-        timing: { ...s.timing, nextResolveAt, lastResolvedAt: ColdClock.handedAt(s, at) }, updatedAt: at }));
+        timing: { ...s.timing, lastResolvedAt: at }, updatedAt: at }));
     const result = await Database.transitionBackgroundParty({ partyId: party.partyId,
         expectedStatus: party.status, expectedPartyRevision: party.revision, expectedPhase: states[0].phase,
-        phase, nextResolveAt, statsJson: JSON.stringify(stats), ...(raidMemory ? { raidMemory } : {}),
+        phase, statsJson: JSON.stringify(stats), ...(raidMemory ? { raidMemory } : {}),
         members: nextStates.map((s, index) => ({ characterId: s.characterId,
             expectedRevision: Number(states[index].simulation?.revision || 0),
-            expectedUpdatedAt: states[index].updatedAt, patch: Owner.persistencePatch(s, at) })) });
+            expectedUpdatedAt: states[index].updatedAt, patch: persistencePatch(s, at) })) });
     if (!result.ok) throw Error(result.reason);
     return { party: Parties.acceptRow(result.party), states: result.rows.map(row => Life.acceptLifecycleRow(row)) };
 }
 
-function discard(sessions) {
-    const Manager = invoke('GameServer/Bot/BotManager');
-    const AI = invoke('GameServer/Bot/BotAI');
-    for (const session of sessions) {
-        AI.stop(session);
-        if (!session.populationStaging) invoke('GameServer/Bot/Population/Cooldown').removeFromClientWorld(session);
-        session.populationStaging = true;
-        session.actor?.destructor();
-        World.removeUser(session);
-        Manager.sessions = Manager.sessions.filter(s => s !== session);
-        session.actor = null;
-    }
-}
 
 // Release an incapable material roster in place. Its native actors, wallet,
 // HP and XP remain authoritative; only the fenced party membership changes.
-async function releaseUnsafeHunt(partyId) {
+async function releaseUnsafeHunt(partyId, finishReason = null, departure = null) {
     if (pending.has(partyId)) return { ok: false, reason: 'party_transition_pending' };
     const Material = require('./CraftMaterialParty');
     const party = Parties.find(partyId);
-    if (party?.status !== 'hot' || !Material.isObjective(party.stats?.objective)
-        || party.stats?.warOperation || party.stats?.raidAdmission) return { ok: false, reason: 'not_material_hunt' };
+    if (departure && (party?.revision !== departure.revision || !party?.memberIds.includes(departure.id))) {
+        return { ok: false, reason: 'party_roster_changed' };
+    }
+    const retained = departure?.retained;
+    if (party?.status !== 'hot' || !finishReason && (!Material.isObjective(party.stats?.objective)
+        || party.stats?.warOperation || party.stats?.raidAdmission)) return { ok: false, reason: 'not_material_hunt' };
     const sessions = party.memberIds.map(memberId => World.registeredActorById(memberId)?.session);
     const Awareness = invoke('GameServer/Bot/AI/PartyAwareness');
+    const reclaim = ['clan_priority', 'clan_operation_reclaimed', 'player_clan_order_reclaimed'].includes(finishReason);
     const ready = () => Parties.find(partyId)?.status === 'hot'
         && Parties.find(partyId)?.revision === party.revision && sessions.every(s => s?.actor
-        && s.hotBackgroundPartyId === partyId && !s.partyCompanion && s.plan === 'hunting'
+        && s.hotBackgroundPartyId === partyId && !s.partyCompanion && (finishReason && !reclaim || s.plan === 'hunting'
         && Math.hypot(s.actor.fetchLocX() - sessions[0].actor.fetchLocX(), s.actor.fetchLocY() - sessions[0].actor.fetchLocY()) <= 700
         && !s.actor.state.fetchDead?.() && !s.actor.state.fetchHits?.() && !s.actor.state.fetchCasts?.()
         && !LiveCasts.pending(s.actor, Date.now()) && !s.spotRelocation && !s.pvpDefense && !s.pvpEncounter
-        && !s.trade && !s.activeTrade && !s.activeNegotiation && !Awareness.npcThreateningActor(s));
+        && !s.trade && !s.activeTrade && !s.activeNegotiation && !Awareness.npcThreateningActor(s)));
     if (!ready()) return { ok: false, reason: 'party_member_busy' };
     pending.add(partyId);
     sessions.forEach(s => { s.hotHuntReview = true; invoke('GameServer/Bot/AI/BotPvpTactics').stop(s, s.actor); });
@@ -380,43 +333,60 @@ async function releaseUnsafeHunt(partyId) {
         if (!ready()) return { ok: false, reason: 'party_member_changed' };
         const states = members(party);
         if (!states) return { ok: false, reason: 'party_membership_changed' };
-        const spot = invoke('GameServer/Bot/Population/SpotProfiles').findById(party.spotId);
-        const profiles = invoke('GameServer/Bot/AI/BotTargetMatchup').actorProfiles(sessions.map(s => s.actor));
-        const npcIds = [...new Set([party.stats.objective.npcId,
-            ...(party.stats.agreement?.materialNeeds || []).map(need => need.npcId)].map(Number).filter(Boolean))];
-        if (!spot || Material.canHunt(states, spot, profiles, npcIds)) return { ok: false, reason: 'party_hunt_capable' };
-        const timestamp = Date.now(), reason = 'party_material_route_unavailable';
+        if (!finishReason) {
+            const spot = invoke('GameServer/Bot/Population/SpotProfiles').findById(party.spotId);
+            const profiles = invoke('GameServer/Bot/AI/BotTargetMatchup').actorProfiles(sessions.map(s => s.actor));
+            const npcIds = [...new Set([party.stats.objective.npcId,
+                ...(party.stats.agreement?.materialNeeds || []).map(need => need.npcId)].map(Number).filter(Boolean))];
+            if (!spot || Material.canHunt(states, spot, profiles, npcIds)) return { ok: false, reason: 'party_hunt_capable' };
+        }
+        const timestamp = Date.now(), reason = finishReason || 'party_material_route_unavailable';
         const Rule = require('./BackgroundPartyLifecycle');
         const releases = sessions.map(s => {
             const state = states.find(row => row.characterId === id(s));
             const live = Life.partySessionSnapshot(s, state, 'hot', reason);
-            const next = Rule.releaseMember(live, timestamp, reason, Material.departureRequest(party, live));
+            if (retained && id(s) !== departure.id) {
+                const entry = Life.preparePartyAssignment(live, partyId, state.party.role, retained.leaderId);
+                entry.expectedUpdatedAt = state.updatedAt;
+                entry.expectedSimulationRevision = Number(state.simulation?.revision || 0);
+                return entry;
+            }
+            const next = Rule.releaseMember(live, timestamp, reason, finishReason ? null : Material.departureRequest(party, live));
             next.spotId = s.currentSpot?.id || next.spotId;
-            return Life.preparePartyReview(state, next);
+            const review = Life.preparePartyReview(state, next);
+            if (review) review.expectedSimulationRevision = Number(state.simulation?.revision || 0);
+            return review;
         });
-        const dissolved = Parties.prepareCommit({ ...party, status: 'dissolved', memberIds: [], nextResolveAt: null,
-            stats: { ...party.stats, hotLifecycle: null, partyBreakReason: reason } });
-        if (!dissolved || releases.some(row => !row)) return { ok: false, reason: 'invalid_party_review' };
-        const result = await Database.commitBackgroundPartyMembership({ party: dissolved.row, members: releases,
-            review: true, expectedPhase: 'hot', expectedPartyRevision: party.revision, canCommitHot: ready,
+        const roster = Parties.prepareCommit(retained || { ...party, status: 'dissolved', memberIds: [],
+            stats: { ...party.stats, hotLifecycle: null, raidAdmission: null, partyBreakReason: reason } });
+        if (!roster || releases.some(row => !row)) return { ok: false, reason: 'invalid_party_review' };
+        const result = await Database.commitBackgroundPartyMembership({ party: roster.row, members: releases,
+            departingId: retained ? departure.id : null,
+            review: true, finishReason, expectedPhase: 'hot', expectedPartyRevision: party.revision, canCommitHot: ready,
             event: { characterId: party.leaderId, eventType: 'party', createdAt: timestamp,
-                summary: 'Material party released an unsafe hunting contract', meta: { partyId, reason } } });
+                summary: retained ? 'Member left the party' : 'Party disbanded in the field', meta: { partyId, reason } } });
         if (!result.ok) return result;
         Parties.acceptRow(result.partyRow);
         const saved = Life.acceptPartyAssignments(releases, result.lifeRows);
         for (const s of sessions) {
             s.coldLifeState = saved.find(state => state.characterId === id(s));
+            if (retained && id(s) !== departure.id) continue;
             s.hotBackgroundPartyId = null;
+            delete s.backgroundPartyReturn;
             s.backgroundHuntTarget = null;
             s.backgroundSearchDestination = null;
             s.currentTargetId = undefined;
             s.actor.unselect?.();
-            s.lastDecision = { action: 'leave_unsafe_party', reason, at: timestamp };
+            s.lastDecision = { action: 'party_left', reason, at: timestamp };
             require('../AI/DecisionEvents').raiseDecision(s, 'party_left');
+            s.raidPreparationComplete = undefined;
+            s.hotRaidFailureAt = undefined;
+            invoke('GameServer/Bot/BotAI').wakeup(s);
         }
         require('../../World/PartyMembershipPublication')(sessions, invoke);
-        invoke('GameServer/Bot/Population/PopulationMetrics').recordPartyDissolution();
-        return { ok: true, partyId, released: sessions.length };
+        if (!retained) invoke('GameServer/Bot/Population/PopulationMetrics').recordPartyDissolution();
+        if (reason === 'raid_failed') await invoke('GameServer/Clan/ClanEquipmentService').recordRaidFailure(party);
+        return { ok: true, partyId, released: retained ? 1 : sessions.length };
     } catch (error) {
         utils.infoWarn('BotParty', 'unsafe hunt review %s: %s', partyId, error.message);
         return { ok: false, reason: error.message };
@@ -426,198 +396,19 @@ async function releaseUnsafeHunt(partyId) {
     }
 }
 
-function publish(sessions, states, party) {
-    const Manager = invoke('GameServer/Bot/BotManager');
-    const Response = invoke('GameServer/Network/Response');
-    // No await here: no AI tick or observer can see a partially published roster.
-    for (const session of sessions) {
-        session.coldLifeState = states.find(s => s.characterId === id(session));
-        session.hotBackgroundPartyId = party.partyId;
-        session.populationHotAt = Date.now();
-        session.populationStaging = false;
-        World.insertUser(session);
-        Manager.sessions.push(session);
-    }
-    for (const session of sessions) {
-        session.actor.automation.replenishVitals(session.actor);
-        session.dataSendToOthers(Response.charInfo(session.actor), session.actor);
-        session.dataSendToOthers(Response.relationChanged(session.actor), session.actor);
-        invoke('GameServer/Bot/BotAI').init(session);
-    }
+async function activate(partyId) {
+    const party = Parties.find(partyId);
+    if (party?.status !== 'hot') return { ok: false, reason: 'party_unavailable' };
+    const sessions = party.memberIds.map(n => World.registeredActorById(n)?.session);
+    if (sessions.some(s => s?.hotBackgroundPartyId !== partyId)) return { ok: false, reason: 'party_starting' };
+    return { ok: true, party, sessions, count: sessions.length };
 }
 
-async function activate(partyId, reason = 'near_player', options = {}) {
-    const transitionStartedAt = Date.now();
-    const encounter = members(Parties.find(partyId))?.map(s => s.stats?.pvpEncounter).find(Boolean);
-    if (encounter) return invoke('GameServer/Bot/Population/PvpEncounterLifecycle').activate(encounter, reason, options);
-    if (pending.has(partyId)) return { ok: false, reason: 'party_transition_pending' };
-    pending.add(partyId);
-    let party, states, reserved = false, activated = false;
-    const sessions = [], fenced = [];
-    try {
-        party = Parties.find(partyId);
-        states = members(party);
-        if (!ready(party, states)) {
-            return { ok: false, reason: 'party_not_ready', detail: readinessReason(party, states) };
-        }
-        fenced.push(...states.map(s => s.characterId));
-        const fences = await Promise.all(fenced.map(memberId => Coordinator.fenceBot(memberId)));
-        if (fences.some(f => !f.ok)) throw Error('party_fence_failed');
-        await Life.settleWrites(party.memberIds);
-        party = Parties.find(partyId);
-        states = members(party);
-        if (!ready(party, states)) throw Error('party_changed');
-        const floor = invoke('GameServer/Bot/Population/FloorAwareActivationPolicy');
-        if (options.playerLoc && floor.filterCandidates(states, { playerLoc: options.playerLoc, reason }).accepted.length !== states.length) {
-            throw Error('party_floor_mismatch');
-        }
-        const leaderIndex = states.findIndex(s => s.characterId === party.leaderId);
-        const placements = Placement.resolveGroup(states, leaderIndex, options, 1800);
-        if (!placements) throw Error('party_no_safe_placement');
-        const raidBoss = raidBossForParty(party);
-        if (raidBoss) party = { ...party, stats: { ...party.stats, hotRaidBoss: {
-            instanceId: invoke('GameServer/RaidBoss/RaidEncounterScope').instanceId(raidBoss),
-            maxHp: Number(raidBoss.fetchMaxHp?.() || 0)
-        } } };
-        ({ party, states } = await transition(party, states, states, 'hot', reason));
-        reserved = true;
-        syncColdRaidHp(party);
-        const Manager = invoke('GameServer/Bot/BotManager');
-        for (let i = 0; i < states.length; i++) {
-            const s = states[i], placement = placements[i];
-            const continuingRaid = raidObjective(party) && party.stats?.raidEncounter?.status === 'active'
-                && !!party.stats.raidEncounter.encounter;
-            const session = await Manager.loadAndSpawnBot(s.accountName, { name: s.name, homeRegion: s.homeRegion,
-                prepareOnly: true, spawnReady: !continuingRaid, readyOnActivation: !continuingRaid, plan: 'hunting', backgroundActivity: 'grouped',
-                currentSpot: placement.spot, coldLifeState: s, populationLocationPolicy: 'physical', ...placement.loc });
-            if (!session || id(session) !== s.characterId) throw Error('party_spawn_failed');
-            if (continuingRaid) {
-                const actor = session.actor;
-                actor.setHp?.(actor.fetchMaxHp() * Math.max(0, Math.min(1, s.vitals.hp / Math.max(1, s.vitals.maxHp))));
-                actor.setMp?.(actor.fetchMaxMp() * Math.max(0, Math.min(1, s.vitals.mp / Math.max(1, s.vitals.maxMp))));
-                actor.state.setDead?.(!(s.vitals.hp > 0));
-                session.raidPreparationComplete = true;
-                if (!(s.vitals.hp > 0)) {
-                    session.hotRaidCasualtyAt = Date.now();
-                    session.deathTimerStart = Date.now();
-                }
-            }
-            sessions.push(session);
-        }
-        await Life.settleWrites(party.memberIds);
-        states = members(Parties.find(partyId));
-        const prepared = sessions.map(session => Life.partySessionSnapshot(session, states.find(s => s.characterId === id(session)), 'hot', reason));
-        ({ party, states } = await transition(Parties.find(partyId), states, prepared, 'hot', reason));
-        publish(sessions, states, party);
-        for (const state of states) invoke('GameServer/Bot/Population/PopulationMetrics').recordActivation(Date.now() - transitionStartedAt);
-        if (invoke('GameServer/Bot/Population/PopulationConfig').developerDiagnostics === true) console.info('BotPopulation :: activated party %s members=%d reason=%s', partyId, states.length, reason);
-        if (raidObjective(party) && options.raidFanout !== false) {
-            const competitors = Parties.raidCompetitors(Parties.raidBossKey(party), 'active', party.partyId, 'raid_fanout_activate');
-            for (const competitor of competitors) {
-                await activate(competitor.partyId, reason, { ...options, raidFanout: false });
-            }
-        }
-        activated = true;
-        return { ok: true, party, states, count: states.length, reason };
-    } catch (error) {
-        discard(sessions);
-        if (reserved) {
-            // The fences are released in finally, after this rollback settles.
-            // A failed DB rollback leaves an explicit hot reservation for restart.
-            try {
-                party = Parties.find(partyId);
-                states = members(party);
-                await transition(party, states, states, 'cold', 'party_activation_rollback');
-            } catch (rollback) {
-                utils.infoWarn('BotPopulation', 'party activation rollback failed %s: %s', partyId, rollback.message);
-                return { ok: false, reason: 'party_rollback_failed' };
-            }
-        }
-        return { ok: false, reason: error.message };
-    } finally {
-        pending.delete(partyId);
-        // A failed activation hands back every bot it fenced, by id: a member
-        // that left the party meanwhile is no longer in its roster, and a bot
-        // left fenced is out of the worker (commands refused, the safety sweep
-        // skips it). A failed rollback's hot rows need no fence: cold writers
-        // check the phase.
-        if (!activated) for (const memberId of fenced) Coordinator.releaseFence(memberId);
+function finish(partyId, reason, expectedRevision = null) {
+    if (expectedRevision != null && Parties.find(partyId)?.revision !== expectedRevision) {
+        return Promise.resolve({ ok: false, reason: 'party_roster_changed' });
     }
-}
-
-async function cooldown(partyId, reason = 'policy', options = {}) {
-    const transitionStartedAt = Date.now();
-    const encounter = members(Parties.find(partyId))?.map(s => s.stats?.pvpEncounter).find(Boolean);
-    if (encounter) return invoke('GameServer/Bot/Population/PvpEncounterLifecycle').cooldown(encounter, reason, options);
-    if (pending.has(partyId)) return { ok: false, reason: 'party_transition_pending' };
-    pending.add(partyId);
-    let sessions = [], stopped = false, committed = false;
-    try {
-        let party = Parties.find(partyId);
-        const states = members(party);
-        if (party?.status !== 'hot' || !states) return { ok: false, reason: 'not_hot_party' };
-        if (!options.ignoreVisibility && require('./GrandBossRaidLifecycle').keepHot(party))
-            return { ok: false, reason: 'grand_boss_native_encounter' };
-        const Manager = invoke('GameServer/Bot/BotManager');
-        sessions = party.memberIds.map(memberId => Manager.sessions.find(s => id(s) === memberId));
-        const Cooldown = invoke('GameServer/Bot/Population/Cooldown');
-        const eligible = () => {
-            if (!options.ignoreVisibility && Guests.members(Parties.find(partyId)).length) return false;
-            const players = invoke('GameServer/Bot/Population/PopulationService').realPlayerSessions();
-            return !sessions.some(s => !s || s.populationStaging || !Cooldown.canCooldown(s, options).ok
-            || s.actor.state.fetchHits?.() || s.actor.state.fetchCasts?.()
-            || invoke('GameServer/Bot/AI/PartyAwareness').npcThreateningActor(s)
-            || (!options.ignoreVisibility && (Date.now() - Number(s.populationHotAt || 0) < Config.cooldownGraceMs
-                || players.some(p => Math.hypot(p.actor.fetchLocX() - s.actor.fetchLocX(), p.actor.fetchLocY() - s.actor.fetchLocY()) <= Config.keepHotRadius()))));
-        };
-        if (!eligible()) {
-            return { ok: false, reason: 'party_member_busy_or_visible' };
-        }
-        for (const s of sessions) {
-            invoke('GameServer/Bot/BotAI').stop(s);
-            invoke('GameServer/Bot/AI/BotPvpTactics').stop(s, s.actor);
-            s.actor.automation.stopReplenish();
-        }
-        stopped = true;
-        await Life.settleWrites(party.memberIds);
-        if (!eligible()) throw Error('party_member_busy_or_visible');
-        party = captureHotRaidHp(Parties.find(partyId));
-        const current = members(party);
-        const next = sessions.map(s => Life.partySessionSnapshot(s, current.find(c => c.characterId === id(s)), 'cold', reason));
-        const result = await transition(party, current, next, 'cold', reason);
-        committed = true;
-        discard(sessions);
-        if (result.party?.stats?.raidEncounter?.status === 'failed') {
-            const dissolved = await Parties.createOrUpdate({
-                ...result.party,
-                status: 'dissolved',
-                nextResolveAt: null,
-                stats: { ...(result.party.stats || {}), partyBreakReason: 'raid_failed' }
-            });
-            if (dissolved) {
-                await invoke('GameServer/Clan/ClanEquipmentService').recordRaidFailure(dissolved);
-                await Life.clearParty(dissolved.partyId, 'raid_failed');
-                result.party = dissolved;
-                result.states = result.states.map((state) => Life.cachedState(state.characterId) || state);
-            }
-        }
-        if (raidObjective(party) && options.raidFanout !== false) {
-            const competitors = Parties.raidCompetitors(Parties.raidBossKey(party), 'hot', party.partyId, 'raid_fanout_cooldown');
-            for (const competitor of competitors) {
-                await cooldown(competitor.partyId, reason, { ...options, raidFanout: false });
-            }
-        }
-        result.states.forEach(state => Coordinator.notifyState(state));
-        for (const state of result.states) invoke('GameServer/Bot/Population/PopulationMetrics').recordCooldown(Date.now() - transitionStartedAt);
-        if (invoke('GameServer/Bot/Population/PopulationConfig').developerDiagnostics === true) console.info('BotPopulation :: cooled party %s members=%d reason=%s', partyId, next.length, reason);
-        return { ok: true, ...result, count: next.length };
-    } catch (error) {
-        if (stopped && !committed) sessions.filter(s => s?.actor).forEach(s => {
-            s.actor.automation.replenishVitals(s.actor);
-            invoke('GameServer/Bot/BotAI').init(s);
-        });
-        return { ok: false, reason: error.message };
-    } finally { pending.delete(partyId); }
+    return releaseUnsafeHunt(partyId, reason || 'party_finished');
 }
 
 function markedHotStates(party, sessions) {
@@ -700,8 +491,7 @@ async function openMarkedRaid(party, sessions, timestamp = Date.now()) {
     finally {
         pending.delete(party.partyId);
         if (['raid_roster_owner_changed', 'raid_roster_source_changed', 'raid_failure_blocked'].includes(cancellation)) {
-            const result = await cooldown(party.partyId, cancellation, { ignoreVisibility: true });
-            if (result.ok) await require('../../Clan/ClanRaidRoster').cancelUnopened(result.party || Parties.find(party.partyId), cancellation);
+            await finish(party.partyId, cancellation);
         }
     }
 }
@@ -764,7 +554,10 @@ module.exports = {
     confirmMarkedRaidStart,
     RAID_FAILURE_RETREAT_MS,
     activate,
-    cooldown,
+    finish,
+    releaseMember(party, id, reason, retained) {
+        return releaseUnsafeHunt(party.partyId, reason, { id, revision: party.revision, retained });
+    },
     releaseUnsafeHunt,
     pending,
     members,

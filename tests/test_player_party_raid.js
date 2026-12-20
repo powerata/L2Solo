@@ -68,7 +68,7 @@ function fixture(playerClass = 12) {
     const owner = session(actor(1, playerClass));
     const tank = session(actor(2, 5), owner);
     const damage = session(actor(3, 1), owner);
-    const healer = session(actor(4, 15), owner);
+    const healer = session(actor(4, 30), owner);
     const boss = actor(900); boss.boss = true; boss.npc = true; boss.x = 100;
     const add = actor(901); add.npc = true; add.minionBossObjectId = 900; add.x = 120;
     const second = actor(902); second.npc = true; second.minionBossObjectId = 900; second.x = 140;
@@ -93,7 +93,7 @@ function commandParty(f) {
     patch(invoke('GameServer/Clan/ClanService'), 'findById', id => id === 77 ? { leaderId: f.owner.actor.fetchId() } : null);
     const extra = session(actor(21, 5));
     const mage = session(actor(22, 12), extra);
-    const healer = session(actor(23, 15), extra);
+    const healer = session(actor(23, 30), extra);
     Object.assign(extra, { partyCompanion: true, followPlayerSession: extra });
     const group = { active: true, number: 1, commander: f.owner, commanderActor: f.owner.actor,
         owner: extra, leaderAssigned: true, movement: 'follow', members: new Set([extra, mage, healer]) };
@@ -506,6 +506,10 @@ try {
     for (const multiParty of [false, true]) {
         const f = fixture();
         const damage = multiParty ? commandParty(f).mage : f.damage;
+        // Check an attacker who could keep dealing damage. A mage without
+        // an offensive spell must instead retreat under direct pressure.
+        if (multiParty) damage.actor.skills = [new Skill({ selfId: 1230, level: 1, passive: false, spell: true,
+            mp: 50, power: 80, distance: 900 })];
         const now = Date.now();
         f.boss.destId = f.owner.actor.fetchId();
         f.add.dead = true;
@@ -1019,6 +1023,7 @@ try {
         const f = fixture();
         const p = commandParty(f);
         const recharge = new Skill({ selfId: 1013, level: 1, passive: false, mp: 100, distance: 400, power: 49 });
+        p.extra.actor.fetchClassId = () => 43;
         p.extra.actor.skills = [recharge];
         p.healer.actor.mp = 100;
         p.mage.actor.mp = 50;
@@ -1149,8 +1154,11 @@ try {
         f.owner.actor.fetchClanId = () => 77;
         patch(invoke('GameServer/Clan/ClanService'), 'findById', id => id === 77 ? { leaderId: f.owner.actor.fetchId() } : null);
         const transit = invoke('GameServer/Bot/AI/CompanionTownTransit');
-        patch(transit, 'tick', () => ({ handled: false }));
-        patch(transit, 'sameTown', () => false);
+        const routes = [];
+        patch(transit, 'tick', (session, bot, destination) => {
+            routes.push({ session, destination });
+            return { handled: false };
+        });
         const teleports = [];
         invoke('GameServer/Actor/Generics/TeleportTo');
         patch(require.cache[require.resolve('../src/GameServer/Actor/Generics/TeleportTo')], 'exports',
@@ -1160,14 +1168,15 @@ try {
         const ctx = { session: p.extra, bot: p.extra.actor, player: p.extra.actor,
             role: 'tank', distance: 0, leaderSeated: false, restFormationDistance: 0,
             pulling: { enabled: false }, partyThreat: null, leaderTargetId: null, impairments: {} };
-        assert.equal(Following.tickTravel(ctx), true);
-        assert(teleports[0].locX > 9000, 'the additional party leader catches up to the real commander, not to its own body');
+        assert.equal(Following.tickTravel(ctx), false, 'no gatekeeper route so continue normal following');
+        assert.equal(routes[0].destination, f.owner.actor, 'the additional leader seeks a route to the commander');
         p.extra.botStay = true;
         assert.equal(Following.tickTravel(ctx), false, 'Hold keeps an additional leader in place when the commander travels away');
-        assert.equal(teleports.length, 1);
+        assert.equal(routes.length, 1);
         const memberContext = { ...ctx, session: p.mage, bot: p.mage.actor };
-        assert.equal(Following.tickTravel(memberContext), true);
-        assert(teleports[1].locX > 9000, 'members also catch up to the commander while their bot leader is away');
+        assert.equal(Following.tickTravel(memberContext), false);
+        assert.equal(routes[1].destination, f.owner.actor, 'members route to the commander while their bot leader is away');
+        assert.equal(teleports.length, 0, 'command parties cannot teleport to a distant commander');
     }
     {
         const f = fixture();

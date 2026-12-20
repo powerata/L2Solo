@@ -30,7 +30,7 @@ async function seed() {
         VALUES (1,'bot_gear','Mage',7,10,0,20,500,250,0,0,0,0,0,0,0),
                (2,'player_gear','Knight',7,4,0,78,500,250,0,0,0,0,0,0,0)`);
     await sql(`INSERT INTO bot_life_state(characterId,accountName,characterName,level,activity,phase,inventorySummary,statsJson,updatedAt)
-        VALUES (1,'bot_gear','Mage',20,'hunting','cold','{}','{"classId":10}',1)`);
+        VALUES (1,'bot_gear','Mage',20,'hunting','hot','{}','{"classId":10}',1)`);
     await sql(`INSERT INTO clan_simulation_clans(clanId,mode,stateJson,createdAt,updatedAt)
         VALUES (7,'autonomous','{"mode":"autonomous","updatedAt":1}',1,1)`);
     await invoke('GameServer/Bot/Population/BotLifeState').init();

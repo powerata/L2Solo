@@ -29,6 +29,7 @@ function bot(id, x) {
     session.actor = {
         session, x, z: 0, backpack: {}, automation: new Automation(),
         fetchId: () => id, fetchLevel: () => 40, fetchHead: () => 0,
+        fetchDestId() { return this.destId; }, setDestId(value) { this.destId = value; },
         fetchLocX() { return this.x; }, fetchLocY: () => 0, fetchLocZ() { return this.z; },
         setLocXYZ(loc) { this.x = loc.locX; this.z = loc.locZ; },
         fetchCollectiveRunSpd: () => 200, fetchIsOnline: () => true, isDead: () => false,
@@ -91,9 +92,10 @@ function bot(id, x) {
             assert.deepStrictEqual(purchases, [], 'neither solo nor party receives an instant inventory award');
             assert.strictEqual(leader.partyGroundPickupInProgress, undefined, 'loot cannot interrupt a support cast');
             leader.actor.state.casts = false;
-            leader.pendingSupportCast = { expiresAt: Date.now() + 10000 };
-            assert.strictEqual(Loot.startQueuedGroundPickup(leader), false, 'a pending support approach also owns movement');
-            leader.pendingSupportCast = null;
+            const casts = invoke('GameServer/Bot/CombatAI/input/LiveCasts');
+            casts.record(leader.actor, leader.actor, {}, { ability: 'heal', targetId: leader.actor.fetchId() }, Date.now());
+            assert.strictEqual(Loot.startQueuedGroundPickup(leader), false, 'a pending support cast also owns movement');
+            casts.latest(leader.actor, Date.now()).started = true;
             leader.pvpDefense = {};
             assert.strictEqual(Loot.startQueuedGroundPickup(leader), false, 'PvP takes priority over collecting loot');
             leader.pvpDefense = null;
@@ -273,7 +275,11 @@ function bot(id, x) {
             World.npc.spawns.push(mob);
             Index.add(World, mob);
             purchases.length = 0;
-            hunter.actor.attack.meleeHit(hunter, mob); // 333 attack speed: lands at 0.9 s, ends at 1.4 s
+            hunter.actor.classId = 2;
+            const strike = target => invoke('GameServer/Bot/CombatAI/execution/LiveExecutor').execute(hunter, hunter.actor,
+                { attackExec() { hunter.actor.attack.meleeHit(hunter, target); } },
+                { action: 'basic_attack', targetId: target.fetchId() });
+            assert(strike(mob)); // 333 attack speed: lands at 0.9 s, ends at 1.4 s
             await wait(1150);
             assert.strictEqual(World.items.spawns.length, 1, 'the killing hit drops a ground object');
             assert.strictEqual(hunter.actor.x, 0, 'the hunter finishes its swing before it moves to the drop');
@@ -304,8 +310,9 @@ function bot(id, x) {
             victim.setHp(1000);
             World.npc.spawns.push(victim);
             Index.add(World, victim);
-            hunter.actor.attack.meleeHit(hunter, victim);
+            assert(strike(victim));
             await wait(300);
+            victim.setHp(0);
             victim.state.setDead(true);
             Rewards.call(World, hunter, { ...npc, fetchLocX: () => 50 });
             let waiting = false;

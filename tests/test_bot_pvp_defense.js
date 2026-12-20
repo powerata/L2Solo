@@ -9,15 +9,12 @@ const World = invoke('GameServer/World/World');
 const Defense = invoke('GameServer/Bot/AI/BotPvpDefense');
 const Threats = invoke('GameServer/Bot/AI/BotPvpThreats');
 const Risk = invoke('GameServer/Bot/AI/BotPvpRisk');
-const Tactics = invoke('GameServer/Bot/AI/BotPvpTactics');
 const BotAI = invoke('GameServer/Bot/BotAI');
 const ReceivedHit = invoke('GameServer/Actor/Generics/ReceivedHit');
 const GlobalChat = invoke('GameServer/Bot/Population/BotGlobalChat');
 const Response = invoke('GameServer/Network/Response');
-const Potions = invoke('GameServer/Bot/AI/HealingPotionStock');
 const GearValue = invoke('GameServer/Item/EquipmentValue');
 const Observer = invoke('WorldObserver/WorldObserverServer');
-const Rules = invoke('GameServer/Skills/C4SkillRules');
 
 const originalPeace = utils.isInPeaceZone;
 utils.isInPeaceZone = (x) => x === 99999;
@@ -33,7 +30,7 @@ GlobalChat.announceAttack = (session, attacker) => { globals.push(attacker.fetch
 function actor(id, options = {}) {
     const value = { id, hp: 100, mp: 100, cp: 0, level: 40, gear: 100000, x: 0, y: 0,
         flag: 0, dead: false, online: true, seated: false, hits: false, casts: false, moving: false,
-        skills: [], effects: {}, ...options };
+        skills: [], effects: {}, moveTo({ to }) { return { routedTo: to, route: [to], routeUsable: true }; }, ...options };
     return Object.assign(value, {
         fetchId() { return this.id; }, fetchName() { return `fighter_${this.id}`; },
         fetchLocX() { return this.x; }, fetchLocY() { return this.y; }, fetchLocZ: () => 0,
@@ -42,12 +39,13 @@ function actor(id, options = {}) {
         fetchCp() { return this.cp; }, setCp(n) { this.cp = n; }, fetchMaxCp: () => 100,
         fetchLevel() { return this.level; }, fetchClassId() { return this.classId || 0; },
         fetchKarma() { return this.karma || 0; }, fetchPvpFlag() { return this.flag; }, fetchDestId() { return this.target; },
+        setDestId(id) { this.target = id; },
         fetchIsOnline() { return this.online; }, isDead() { return this.dead; }, canUseSkill: () => true,
         select(data) { this.target = data.id; }, unselect() { this.target = undefined; }, statusUpdateVitals() {},
         state: { fetchDead: () => value.dead, fetchSeated: () => value.seated, setSeated: n => { value.seated = n; },
             fetchHits: () => value.hits, setHits: n => { value.hits = n; }, fetchCasts: () => value.casts,
             setCasts: n => { value.casts = n; }, fetchTowards: () => value.moving,
-            fetchCombats: () => true, fetchAnimated: () => value.animated, setAnimated: n => { value.animated = n; } },
+            fetchCombats: () => true, fetchPickinUp: () => false, fetchAnimated: () => value.animated, setAnimated: n => { value.animated = n; } },
         automation: { abortAll() { value.moving = false; }, replenishVitals() {} },
         skillset: { fetchSkills: () => value.skills, get skills() { return value.skills; }, fetchSkill: id => value.skills.find(skill => skill.fetchSelfId() === id) },
         backpack: { fetchItems: () => [{ fetchSelfId: () => 999999, fetchPrice: () => value.gear, fetchEquipped: () => true,
@@ -57,7 +55,7 @@ function actor(id, options = {}) {
 }
 
 function session(actor, options = {}) {
-    const session = { actor, accountId: `bot_${actor.id}`, aiActive: true, plan: 'hunting', packets: [],
+    const session = { actor, accountId: `bot_${actor.id}`, aiActive: true, botSession: options.accountId !== 'player', plan: 'hunting', packets: [],
         persona: { traits: { caution: 0.3, assertiveness: 0.8, empathy: 0.4, resilience: 0.8 } }, ...options,
         fetchAccountId() { return this.accountId; },
         dataSendToOthers(packet) { this.packets.push(packet); },
@@ -84,10 +82,9 @@ function setup(options = {}, mode = 'hunting') {
 
 const attacks = [];
 const casts = [];
-const ai = { executePvPCombat(s, _b, target, _generics, options) { attacks.push(target.fetchId()); s.testCombatOptions = options; } };
-const generics = { skillExec(_s, _b, data) { casts.push(data); } };
+const generics = { skillExec(_s, _b, data) { casts.push(data); }, attackExec(_s, _b, data) { attacks.push(data.id); } };
 function tick(own, rng = () => 0.99) {
-    return Defense.tick(own, own.actor, generics, ai, { now, rng });
+    return Defense.tick(own, own.actor, generics, BotAI, { now, rng });
 }
 
 // The same price sum powers both the Observer and the decision model.
@@ -129,6 +126,10 @@ for (const plan of ['hunting', 'resting', 'shopping', 'getting_buffed', 'followi
     assert.strictEqual(own.pvpDefense.action, 'fight');
     assert.strictEqual(own.plan, plan, 'transient PvP must not change the persisted activity');
     assert.strictEqual(bot.seated, false);
+    // Standing consumes a turn and the native posture lock. Finish the
+    // animation in the fixture before asking for the next combat action.
+    clearTimeout(bot.postureTimer); bot.state.setAnimated(false);
+    tick(own);
     assert.strictEqual(own.currentTargetId, enemy.id);
     assert.strictEqual(attacks.at(-1), enemy.id);
     bot.hp = 20; // the original fight decision must survive worsening odds
@@ -171,7 +172,7 @@ for (const hp of [100, 20]) {
 {
     const { own, bot, enemy } = setup({ hp: 20 }, 'resting');
     const moves = [];
-    bot.moveTo = value => { if (!value.previewOnly) moves.push(value); return { usable: true }; };
+    bot.moveTo = value => { if (!value.previewOnly) moves.push(value); return { routeUsable: true, routedTo: value.to, route: [value.to] }; };
     Threats.record(bot, enemy, now);
     tick(own);
     assert.strictEqual(own.pvpDefense.action, 'flee');
@@ -211,11 +212,11 @@ for (const hp of [100, 20]) {
     assert.strictEqual(companion.pvpDefense.action, 'fight', 'party loyalty overrides solo aversion');
     assert.strictEqual(companion.currentTargetId, enemy.id);
     assert.strictEqual(own.currentTargetId, enemy.id);
-    enemy.x = 1150;
+    enemy.x = 1600; // Beyond both the leader's 1500 and companion's 1200 pursuit limit.
     tick(companion); tick(own);
     assert.strictEqual(companion.currentTargetId, weak.id);
     assert.strictEqual(own.currentTargetId, weak.id);
-    assert.strictEqual(own.testCombatOptions.party, true, 'party leader uses the resolved group combat context');
+    assert.strictEqual(own.lastCombatDecision.mode, 'party_pvp', 'party leader uses the resolved group combat context');
     assert(!own.lastPvpDecision.targets.includes(bystander.id));
     assert.strictEqual(Threats.record(bot, companion.actor, now), false);
     weak.dead = true; enemy.x = 0; tick(companion);
@@ -226,112 +227,198 @@ for (const hp of [100, 20]) {
     assert.strictEqual(companion.pvpDefense, undefined, 'stop before PKing a now-white opponent');
 }
 
-function skill(id, type, target, effect, power = 100) {
-    return { fetchSelfId: () => id, fetchSkillType: () => type, fetchTargetKind: () => target,
-        fetchSemantic: () => ({ effect, effectType: target === 'enemy' ? 'debuff' : 'buff', sourceTarget: 'one' }),
-        fetchDistance: () => 900, fetchConsumedMp: () => 10, fetchPower: () => power };
+const LiveCombat = invoke('GameServer/Bot/CombatAI/LiveCombat');
+const Snapshot = invoke('GameServer/Bot/CombatAI/input/LiveSnapshot');
+const Profiles = invoke('GameServer/Bot/Population/ColdCombatProfile');
+const Skillset = invoke('GameServer/Actor/Skillset');
+function learn(bot, ...ids) {
+    bot.skillset = new Skillset();
+    bot.skillset.populateSnapshot(ids.map(selfId => ({ selfId, level: 1 })));
+}
+function pvp(session, target, options = {}) {
+    LiveCombat.act(session, generics, { pvp: true, target, now, avoidAreaDamage: true, ...options });
+    return session.lastCombatDecision;
+}
+
+// Entering defense interrupts a repeating swing. Escape follows an actual
+// attack, not a second hostile player's selection or the group focus.
+{
+    const { own, bot, enemy } = setup({ classId: 40, hits: true, storedAttack: { ctrl: true } });
+    learn(bot, 1239);
+    const danger = actor(nextId++, { x: 550, classId: 13, flag: 1, hits: true, target: bot.id });
+    World.insertUser(session(danger, { aiActive: false }));
+    enemy.x = -1200;
+    const moves = [];
+    bot.moveTo = ({ to, previewOnly }) => {
+        if (!previewOnly) moves.push(to);
+        return { routeUsable: true, routedTo: to, route: [to] };
+    };
+    const before = [attacks.length, casts.length];
+    bot.effects.silence = { key: 'silence', type: 'debuff' };
+    Threats.record(bot, danger, now);
+    tick(own);
+    assert(!bot.hits);
+    assert(!bot.storedAttack);
+    assert.strictEqual(own.lastCombatDecision.action, 'retreat');
+    assert.strictEqual(own.lastCombatDecision.reason, 'under_fire');
+    assert.strictEqual(own.lastCombatDecision.targetId, danger.id);
+    assert(moves[0].locX < 0, 'move away from the caster targeting us');
+    Threats.record(bot, enemy, now);
+    tick(own);
+    assert.strictEqual(moves.length, 1, 'do not recalculate the same escape every tick');
+    now += 1600;
+    bot.effects.root = { key: 'root', type: 'debuff' };
+    tick(own);
+    assert.strictEqual(moves.length, 1, 'root prevents an escape and cannot enable melee');
+    delete bot.effects.root;
+    delete bot.effects.silence;
+    bot.mp = 0;
+    own.botStay = true;
+    tick(own);
+    assert.strictEqual(moves.length, 1);
+    own.botStay = false;
+    tick(own);
+    assert.strictEqual(own.lastCombatDecision.targetId, danger.id);
+    assert.strictEqual(moves.length, 2, 'no mana or nuke also triggers escape');
+    assert.deepStrictEqual([attacks.length, casts.length], before, 'a silenced or exhausted caster does not swing');
 }
 {
-    const { own, bot, enemy } = setup();
-    const healer = session(actor(nextId++, { classId: 15, skills: [skill(1011, Rules.HEAL, 'friendly', 'heal')] }), {
-        partyCompanion: true, followPlayerSession: own
-    });
+    const { own, bot, enemy } = setup({ classId: 40, level: 55, mp: 1000 });
+    enemy.x = 400;
+    bot.fetchMaxMp = () => 1000;
+    learn(bot, 1239);
+    bot.skillReuseUntil = new Map([[1239, now + 150]]);
+    bot.moveTo = () => assert.fail('no movement for a brief cooldown');
+    const before = [attacks.length, casts.length];
+    assert.strictEqual(pvp(own, enemy).action, 'wait');
+    now += 149;
+    assert.strictEqual(pvp(own, enemy).action, 'wait');
+    assert.deepStrictEqual([attacks.length, casts.length], before, 'do not hit while waiting for Hurricane');
+    now++;
+    assert.strictEqual(pvp(own, enemy).action, 'cast');
+    assert.deepStrictEqual(casts.at(-1), { id: enemy.id, selfId: 1239, ctrl: true });
+}
+{
+    const { own, bot, enemy } = setup({ hp: 25 });
+    const healer = session(actor(nextId++, { classId: 30 }), { partyCompanion: true, followPlayerSession: own });
+    learn(healer.actor, 1011, 1069, 1206);
     World.insertUser(healer);
-    bot.hp = 25;
     Threats.record(bot, enemy, now); tick(healer);
-    const { raidHealRequestId, ...heal } = casts.at(-1);
-    assert.deepStrictEqual(heal, { id: bot.id, selfId: 1011, ctrl: false });
-    assert(invoke('GameServer/Bot/AI/RaidHealQueue').beginRequest(healer, raidHealRequestId, now));
+    assert.deepStrictEqual(casts.at(-1), { id: bot.id, selfId: 1011, ctrl: false });
+    now += 500;
     bot.hp = 100;
-    const extra = actor(nextId++, { level: 60, flag: 1 });
+    const extra = actor(nextId++, { level: 60, flag: 1, hits: true, target: bot.id });
     World.insertUser(session(extra, { aiActive: false }));
     Threats.record(bot, extra, now);
-    healer.actor.skills = [skill(1069, Rules.EFFECT, 'enemy', 'sleep')];
     tick(healer);
     assert.deepStrictEqual(casts.at(-1), { id: extra.id, selfId: 1069, ctrl: true });
     const count = casts.length;
     tick(healer);
-    assert.strictEqual(casts.length, count, 'do not spam a resisted/pending control every tick');
-    healer.actor.skills = [skill(1097, Rules.EFFECT, 'enemy', 'weakness')];
-    assert(Tactics.control(healer, healer.actor, { ...Threats.context(healer, now), threats: [{ actor: enemy }] }, enemy, generics, now));
-    assert.strictEqual(casts.at(-1).id, enemy.id, 'soft debuffs can weaken the primary target');
+    assert.strictEqual(casts.length, count, 'do not spam a pending control every tick');
+    now += 300;
+    extra.effects.sleep = { key: 'sleep', type: 'debuff' };
+    tick(healer);
+    assert.deepStrictEqual(casts.at(-1), { id: enemy.id, selfId: 1206, ctrl: true }, 'Wind Shackle weakens the primary target');
 }
 
-// Changing assist during async lookup, during the native cast, or at the
-// end of a fight must not cancel a heal. A second healer sees both stages.
+// Both the asynchronous lookup and the native cast reserve the heal.
+// Changing assist or ending PvP must preserve it.
 {
     const { own, bot, enemy } = setup({ hp: 25 });
-    const heal = skill(1011, Rules.HEAL, 'friendly', 'heal');
-    const queue = invoke('GameServer/Bot/AI/RaidHealQueue');
-    const healers = [16, 30].map(classId => session(actor(nextId++, { classId, skills: [heal] }),
+    const healers = [16, 30].map(classId => session(actor(nextId++, { classId }),
         { partyCompanion: true, followPlayerSession: own }));
     const [first, second] = healers;
-    for (const healer of healers) World.insertUser(healer);
+    for (const healer of healers) {
+        learn(healer.actor, 1011);
+        World.insertUser(healer);
+    }
+    const claims = () => Snapshot.claims(healers.map(s => s.actor), now);
     Threats.record(bot, enemy, now);
     const start = casts.length;
     tick(first);
-    const request = casts.at(-1).raidHealRequestId;
     const closer = actor(nextId++, { flag: 1 });
     World.insertUser(session(closer, { aiActive: false }));
-    enemy.x = 1150;
+    enemy.flag = 0;
     Threats.record(bot, closer, now);
     tick(first); tick(second);
+    assert.strictEqual(first.lastPvpDecision.threatId, closer.id);
     assert.strictEqual(casts.length, start + 1);
-    assert(queue.beginRequest(first, request, now), 'changing focus did not discard the request');
+    assert.deepStrictEqual(claims().map(c => [c.ability, c.targetId]), [['heal', bot.id]], 'changing focus preserves the request');
     first.actor.casts = true;
-    const cast = { skill: heal, target: bot, landsAt: now + 2000 };
+    const cast = { skill: first.actor.skillset.fetchSkill(1011), target: bot, landsAt: now + 2000 };
     first.actor.attack = { activeCast: cast, abortCast() { delete this.activeCast; } };
     now += 350;
     tick(first); tick(second);
-    assert.strictEqual(first.lastPvpDecision.threatId, closer.id);
     assert.strictEqual(first.actor.attack.activeCast, cast);
+    assert.deepStrictEqual(claims().map(c => [c.ability, c.targetId]), [['heal', bot.id]]);
     assert.strictEqual(casts.length, start + 1, 'accepted cast replaces the request reservation');
-    enemy.flag = closer.flag = 0;
+    closer.flag = 0;
     tick(first);
     assert.strictEqual(first.actor.attack.activeCast, cast, 'end of PvP preserves friendly cast');
     first.actor.casts = false;
     delete first.actor.attack.activeCast;
-    assert.deepStrictEqual(queue.incoming(healers, bot, now), [], 'interrupted heals release immediately');
+    assert.deepStrictEqual(claims(), [], 'interrupted heals release immediately');
 }
 
-// Being in weapon range and being able to cast from here are separate
-// questions. A rooted melee fighter can still use its ranged attack.
-{
-    const profile = invoke('GameServer/Bot/Population/ColdCombatProfile');
-    for (const [classId, weapon, ranged] of [
-        [2, 'Weapon.Dual', [6]], [48, 'Weapon.DualFist', [54]],
-        [5, 'Weapon.Sword', [70]], [34, 'Weapon.Dual', [70, 105]]
-    ]) {
-        const { own, bot, enemy } = setup({ classId, level: 56, mp: 1000, charges: 5 });
-        bot.fetchMaxMp = () => 1000;
-        bot.skillset = new (invoke('GameServer/Actor/Skillset'))();
-        bot.skillset.populateSnapshot(profile.skillRecordsFromTree(classId, 56));
+// A root prevents walking, not a usable ranged attack. The musician
+// profile keeps dances, Ultimate Defense and its ordinary weapon swing.
+for (const [classId, weapon, ranged] of [
+    [2, 'Weapon.Dual', 6], [48, 'Weapon.DualFist', 54],
+    [5, 'Weapon.Sword', 70], [34, 'Weapon.Dual', null]
+]) {
+    const { own, bot, enemy } = setup({ classId, level: 56, mp: 1000, charges: 5 });
+    bot.fetchMaxMp = () => 1000;
+    bot.skillset = new Skillset();
+    bot.skillset.populateSnapshot(Profiles.skillRecordsFromTree(classId, 56));
+    bot.backpack.fetchTotalWeaponKind = () => weapon;
+    bot.effects.root = { key: 'root', type: 'debuff', stats: { immobile: true } };
+    // This turn follows preparation, with buffs and dances still on reuse.
+    bot.skillReuseUntil = new Map(Snapshot.kitFor(bot).skills.buff.map(skill => [skill.id, now + 60000]));
+    const moves = [];
+    bot.moveTo = ({ to }) => { moves.push(to); return { routeUsable: true }; };
+    const act = () => { now += 500; return pvp(own, enemy); };
+    enemy.x = 350;
+    if (ranged) {
+        assert.strictEqual(act().action, 'cast', 'ranged counterattack for class ' + classId);
+        assert.deepStrictEqual(casts.at(-1), { id: enemy.id, selfId: ranged, ctrl: true });
+    } else assert.strictEqual(act().action, 'wait');
+    if (classId === 2) {
+        bot.charges = 0;
+        assert.strictEqual(act().action, 'wait', 'Sonic Blaster requires a charge');
+        bot.charges = 5; bot.mp = 0;
+        assert.strictEqual(act().action, 'wait', 'no attack without MP');
+        bot.mp = 1000; bot.backpack.fetchTotalWeaponKind = () => 'Weapon.Dagger';
+        assert.strictEqual(act().action, 'wait', 'Sonic Blaster requires a compatible weapon');
         bot.backpack.fetchTotalWeaponKind = () => weapon;
-        bot.effects.root = { key: 'root', type: 'debuff' };
-        const sent = [];
-        const dispatch = () => BotAI.executePvPCombat(own, bot, enemy, {
-            skillExec: (_s, _b, data) => sent.push(data.selfId), attackExec: () => sent.push('attack')
-        }, { tacticalControl: true, party: true, avoidAreaDamage: true });
-        enemy.x = 350;
-        dispatch();
-        assert(ranged.includes(sent[0]), `class ${classId} chose ${sent[0]} outside melee range`);
-        enemy.x = 950;
-        dispatch();
-        assert.strictEqual(sent.length, 1, 'no unreachable swing or spell while rooted');
-        enemy.x = 25;
-        dispatch();
-        assert(bot.skillset.fetchSkill(sent[1])?.fetchDistance() <= 50, 'keep melee priority up close');
-        delete bot.effects.root;
-        enemy.x = 950;
-        dispatch();
-        assert.strictEqual(sent.length, 3, 'a mobile fighter can approach');
+        bot.skillReuseUntil.set(6, now + 1000);
+        assert.strictEqual(act().action, 'wait', 'cooldown prevents a ranged counterattack');
     }
+    enemy.x = 950;
+    const before = [attacks.length, casts.length];
+    assert.strictEqual(act().action, 'wait', 'no unreachable swing or spell while rooted');
+    assert.deepStrictEqual([attacks.length, casts.length], before);
+    enemy.x = 25;
+    const close = act();
+    if (ranged) {
+        assert.strictEqual(close.action, 'cast');
+        assert(bot.skillset.fetchSkill(casts.at(-1).selfId).fetchDistance() <= 50, 'keep melee priority up close');
+    } else {
+        assert.strictEqual(close.action, 'basic_attack');
+        assert.strictEqual(attacks.at(-1), enemy.id);
+    }
+    assert.strictEqual(moves.length, 0);
+    delete bot.effects.root;
+    enemy.x = 950;
+    assert.strictEqual(act().action, 'reposition', 'a mobile fighter can approach before attacking');
+    assert.strictEqual(moves.length, 1);
+    assert(moves[0].locX > 0 && moves[0].locX <= enemy.x);
 }
 
 {
     const { own, bot, enemy } = setup();
-    const bishop = session(actor(nextId++, { classId: 16, level: 56, party: { partyId: 1 },
-        skills: [skill(1177, Rules.DAMAGE, 'enemy', 'damage')] }), { partyCompanion: true, followPlayerSession: own });
+    const bishop = session(actor(nextId++, { classId: 16, level: 56, party: { partyId: 1 } }),
+        { partyCompanion: true, followPlayerSession: own });
+    learn(bishop.actor, 1177);
     World.insertUser(bishop);
     Threats.record(bot, enemy, now);
     const sent = [];
@@ -339,82 +426,95 @@ function skill(id, type, target, effect, power = 100) {
         skillExec: (_s, _b, data) => sent.push(data.selfId), attackExec: () => sent.push('attack')
     }, BotAI, { now, rng: () => 0.99 });
     act();
-    assert.strictEqual(bishop.lastCombatDecision.action, 'hold_support_line');
+    assert.strictEqual(bishop.lastCombatDecision.action, 'wait');
     bot.dead = true;
     act();
     assert.deepStrictEqual(sent, [1177], 'the only survivor may use solo attacks');
-    assert(bishop.lastCombatDecision.reasons.includes('class_mode:solo_pvp'));
-    bishop.actor.hits = true;
+    assert.strictEqual(bishop.lastCombatDecision.mode, 'solo_pvp');
     bot.dead = false;
+    now += 500;
     act();
     assert.strictEqual(sent.length, 1, 'stop attacking when the leader returns');
-    assert(!bishop.actor.hits, 'stop an already repeating weapon swing too');
-    assert.strictEqual(bishop.lastCombatDecision.action, 'hold_support_line');
+    assert.strictEqual(bishop.lastCombatDecision.mode, 'party_pvp');
+    assert.strictEqual(bishop.lastCombatDecision.action, 'wait');
+    bishop.actor.effects.silence = { key: 'silence', type: 'debuff' };
+    Object.assign(enemy, { hits: true, target: bishop.actor.id, classId: 13, x: 550 });
+    const escape = [];
+    bishop.actor.moveTo = ({ to, previewOnly }) => {
+        if (!previewOnly) escape.push(to);
+        return { routeUsable: true, routedTo: to, route: [to] };
+    };
+    act();
+    assert.strictEqual(bishop.lastCombatDecision.action, 'retreat');
+    assert(escape[0].locX < 0 && escape[0].locX >= -550, 'retreat from ranged pressure inside the support leash');
+    assert.deepStrictEqual(sent, [1177]);
 }
 
-// Exercise the real skill tree in both orders, with the usual 600-unit limit.
-{
-    const Profiles = invoke('GameServer/Bot/Population/ColdCombatProfile');
-    const Policy = invoke('GameServer/Bot/AI/BotPvpPolicy');
-    for (const reverse of [false, true]) {
-        const { own, bot, enemy } = setup({ classId: 17, level: 56, mp: 1000 });
-        bot.fetchMaxMp = () => 1000;
-        bot.skillset = new (invoke('GameServer/Actor/Skillset'))();
-        const records = Profiles.skillRecordsFromTree(17, 56);
-        bot.skillset.populateSnapshot(reverse ? records.reverse() : records);
-        assert(!Policy.kit(bot).controls.some(row => [1164, 1168].includes(row.skill.fetchSelfId())));
-        Object.assign(enemy, { classId: 20, x: 650, moving: true, target: bot.id });
-        const ctx = { owner: own, members: [own], threats: [{ actor: enemy }] };
-        const control = () => Tactics.control(own, bot, ctx, enemy, generics, now);
-        assert(!control(), 'no chase to apply a root');
-        enemy.x = 600;
-        enemy.effects.lionheart = { key: 'lionheart', level: 3, type: 'buff' };
-        assert(!control(), 'skip root into Lionheart III and never sleep focus');
-        enemy.effects = {};
-        enemy.moving = false;
-        assert(!control(), 'no root on stationary melee');
-        enemy.moving = true;
-        assert(control());
-        assert.strictEqual(casts.at(-1).selfId, 1201);
-        assert(!control(), 'no repeated root each tick');
-        const archer = session(actor(nextId++, { classId: 9, skills: [skill(101, Rules.DAMAGE_EFFECT, 'enemy', 'stun')] }));
-        ctx.members.push(archer);
-        const stun = time => Tactics.control(archer, archer.actor, ctx, enemy, generics, time);
-        assert(!stun(now), 'do not double up Stun Shot and pending Dryad Root');
-        enemy.effects.resist_shock = { key: 'resist_shock', type: 'buff', level: 4 };
-        enemy.target = archer.actor.id;
-        assert(!stun(now + 300), 'skip a routine stun into high Resist Shock');
-        enemy.casts = true;
-        assert(stun(now + 301), 'an important interrupt can outweigh partial resistance');
-        assert.strictEqual(casts.at(-1).selfId, 101);
-    }
+// Exercise the real skill tree in both orders. Damage skills can justify
+// movement, but a root on its own cannot trigger a chase.
+for (const reverse of [false, true]) {
+    const { own, bot, enemy } = setup({ classId: 17, level: 56, mp: 1000 });
+    bot.fetchMaxMp = () => 1000;
+    bot.skillset = new Skillset();
+    const records = Profiles.skillRecordsFromTree(17, 56);
+    bot.skillset.populateSnapshot(reverse ? records.reverse() : records);
+    Object.assign(enemy, { classId: 20, x: 650, moving: true, target: bot.id });
+    const plan = () => LiveCombat.plan(own, { pvp: true, target: enemy, now }).command;
+    assert.notStrictEqual(plan().ability, 'control', 'no chase to apply a root');
+    enemy.x = 600;
+    enemy.effects.root = { key: 'root', type: 'debuff' };
+    assert.notStrictEqual(plan().ability, 'control', 'skip existing root and never sleep focus');
+    enemy.effects = {};
+    enemy.moving = false;
+    assert.notStrictEqual(plan().ability, 'control', 'no root on stationary melee or irrelevant curse');
+    enemy.moving = true;
+    assert.strictEqual(pvp(own, enemy).skillId, 1201);
+    assert.strictEqual(casts.at(-1).selfId, 1201);
+    const archer = session(actor(nextId++, { classId: 9 }));
+    learn(archer.actor, 101);
+    archer.actor.backpack.fetchTotalWeaponKind = () => 'Weapon.Bow';
+    const shot = () => LiveCombat.plan(archer, { pvp: true, target: enemy, now, members: [own, archer] }).command;
+    assert.notStrictEqual(shot().reason, 'interrupt_cast', 'no routine interrupt during pending Dryad Root');
+    now += 300;
+    assert.notStrictEqual(plan().skillId, 1201, 'no repeated root after lookup');
+    enemy.effects.resist_shock = { key: 'resist_shock', type: 'buff', level: 4 };
+    enemy.target = archer.actor.id;
+    assert.notStrictEqual(shot().reason, 'interrupt_cast');
+    enemy.casts = true;
+    assert.strictEqual(pvp(archer, enemy, { members: [own, archer] }).reason, 'interrupt_cast');
+    assert.strictEqual(casts.at(-1).selfId, 101);
 }
 
 {
-    const { own, bot, enemy } = setup({ classId: 13, skills: [
-        skill(1069, Rules.EFFECT, 'enemy', 'sleep'), skill(1064, Rules.EFFECT, 'enemy', 'silence')
-    ] });
-    const extra = actor(nextId++, { classId: 16, casts: true });
-    const ctx = { owner: own, members: [own], threats: [{ actor: enemy }, { actor: extra }] };
-    assert(Tactics.control(own, bot, ctx, enemy, generics, now));
+    const { own, bot, enemy } = setup({ classId: 13 });
+    learn(bot, 1069, 1064);
+    const extra = actor(nextId++, { classId: 16, casts: true, x: 600, target: bot.id });
+    const act = () => pvp(own, enemy, { enemies: [extra] });
+    assert.strictEqual(act().reason, 'interrupt_cast');
     assert.deepStrictEqual(casts.at(-1), { id: extra.id, selfId: 1064, ctrl: true });
-    extra.casts = false;
-    bot.skills = [skill(1069, Rules.EFFECT, 'enemy', 'sleep')];
-    assert(Tactics.control(own, bot, ctx, enemy, generics, now));
-    assert(Threats.protectedTarget(own, extra, now));
+    now += 300;
+    extra.casts = false; extra.hits = true;
+    assert.strictEqual(act().skillId, 1069);
+    assert.deepStrictEqual(casts.at(-1), { id: extra.id, selfId: 1069, ctrl: true });
+    const peer = session(actor(nextId++, { x: 600 }));
+    const peerAttack = () => LiveCombat.plan(peer, { pvp: true, members: [own, peer], target: extra, now }).command;
+    assert.strictEqual(peerAttack().action, 'wait', 'pending sleep protects the target from a party swing');
     bot.casts = true;
-    bot.attack = { activeCast: { skill: bot.skills[0], target: extra } };
-    assert(Threats.protectedTarget(own, extra, now + 900), 'cast protects beyond lookup');
+    bot.attack = { activeCast: { skill: bot.skillset.fetchSkill(1069), target: extra, landsAt: now + 2000 } };
+    now += 900;
+    assert(Threats.protectedTarget(own, extra, now), 'cast protects beyond lookup');
+    assert.strictEqual(peerAttack().action, 'wait');
     bot.casts = false;
     delete bot.attack.activeCast;
-    assert(!Threats.protectedTarget(own, extra, now + 901), 'resist does not reserve the target for eight seconds');
-    assert(!Tactics.control(own, bot, ctx, enemy, generics, now + 901), 'caster still backs off');
+    assert(!Threats.protectedTarget(own, extra, now), 'resist releases the target');
+    assert.strictEqual(peerAttack().action, 'basic_attack');
+    assert.strictEqual(act().action, 'wait', 'caster still backs off');
 }
 
 {
     const Retreat = invoke('GameServer/Bot/AI/BotRetreatPlanner');
     const saved = Retreat.retreat;
-    Retreat.retreat = () => {};
+    Retreat.retreat = () => ({ safe: false });
     try {
         for (const count of [2, 8]) {
             const { own, bot, enemy } = setup({ classId: 9 });
@@ -447,21 +547,36 @@ function skill(id, type, target, effect, power = 100) {
 // limit it (E70).
 {
     const { own, bot, enemy } = setup({ hp: 20 });
-    let amount = 4;
-    bot.backpack.fetchItems = () => [{ fetchSelfId: () => 1060, fetchAmount: () => amount, fetchId: () => 888 }];
-    bot.backpack.buildItemSkill = () => ({ fetchSelfId: () => 2031 });
-    bot.backpack.useItem = () => { amount--; };
-    assert(Potions.tryUseInCombat(own, bot, enemy));
-    assert(Potions.tryUseInCombat(own, bot, enemy), 'no per-target cap on a second bottle (E70)');
-    assert(Potions.tryUseInCombat(own, bot, enemy, { pvp: true }));
-    bot.canUseSkill = () => false;
-    assert.strictEqual(Potions.tryUseInCombat(own, bot, enemy, { pvp: true }), null);
-    bot.canUseSkill = () => true;
-    assert(Potions.tryUseInCombat(own, bot, enemy, { pvp: true }));
-    assert.strictEqual(Potions.tryUseInCombat(own, bot, enemy, { pvp: true }), null);
-    bot.effects.healing_potion = { key: 'healing_potion', expiresAt: Date.now() + 10000 };
-    assert.strictEqual(Potions.selectPotion([{ selfId: 1060, amount: 2 }], 20, 100, bot, { pvp: true, activeHot: true }), null);
-    assert.strictEqual(Potions.selectPotion([{ selfId: 1540, amount: 2 }], 20, 100, bot, { pvp: true, activeHot: true }).selfId, 1540);
+    const amount = new Map([[1060, 4]]);
+    const bottles = [];
+    bot.backpack.fetchItemFromSelfId = id => amount.has(id) && {
+        fetchAmount: () => amount.get(id), fetchId: () => 10000 + id
+    };
+    bot.backpack.buildItemSkill = row => ({ fetchSelfId: () => row.skillId, fetchSemantic: () => ({}) });
+    bot.backpack.useItem = (session, itemId) => {
+        assert.strictEqual(session, own);
+        const id = itemId - 10000;
+        assert(amount.get(id) > 0);
+        amount.set(id, amount.get(id) - 1);
+        bottles.push(id);
+    };
+    const potion = () => pvp(own, enemy).itemId;
+    assert.strictEqual(potion(), 1060);
+    assert.strictEqual(potion(), 1060, 'no per-target cap on a second bottle');
+    assert.strictEqual(potion(), 1060);
+    const skillId = invoke('GameServer/Items/C4ItemSkills').resolve(1060).skillId;
+    bot.skillReuseUntil = new Map([[skillId, now + 500]]);
+    assert.strictEqual(potion(), undefined);
+    assert.strictEqual(amount.get(1060), 1);
+    now += 500;
+    assert.strictEqual(potion(), 1060);
+    assert.strictEqual(potion(), undefined, 'empty inventory');
+    amount.set(1060, 2);
+    bot.effects.healing_potion = { key: 'healing_potion', expiresAt: now + 10000 };
+    assert.strictEqual(potion(), undefined, 'do not refresh an active healing potion');
+    amount.set(1540, 2);
+    assert.strictEqual(potion(), 1540);
+    assert.deepStrictEqual(bottles, [1060, 1060, 1060, 1060, 1540]);
 }
 
 {
@@ -517,7 +632,8 @@ function skill(id, type, target, effect, power = 100) {
     assert.strictEqual(attack.blockedPvpDefense(own, bot, enemy), false);
     enemy.flag = 0;
     assert.strictEqual(attack.blockedPvpDefense(own, bot, enemy), true, 'cancel already queued damage when the enemy goes white');
-    assert.strictEqual(attack.blockedPvpDefense(own, bot, enemy, skill(1011, Rules.HEAL, 'friendly', 'heal')), false,
+    learn(bot, 1011);
+    assert.strictEqual(attack.blockedPvpDefense(own, bot, enemy, bot.skillset.fetchSkill(1011)), false,
         'a friendly support cast is not subject to hostile target checks');
     enemy.flag = 1; enemy.x = 99999;
     assert.strictEqual(attack.blockedPvpDefense(own, bot, enemy), true);
@@ -532,16 +648,19 @@ function skill(id, type, target, effect, power = 100) {
     Threats.record(bot, enemy);
     const lod = invoke('GameServer/Bot/AI/HotActorLodPolicy');
     const refresh = lod.shouldRefreshStatus;
-    const combat = BotAI.executePvPCombat;
+    const executor = invoke('GameServer/Bot/CombatAI/execution/LiveExecutor');
+    const combat = executor.execute;
     lod.shouldRefreshStatus = () => false;
-    BotAI.executePvPCombat = ai.executePvPCombat;
+    executor.execute = (s, a, _generics, command, context) => combat(s, a, generics, command, context);
     BotAI.tick(own);
     assert.strictEqual(own.pvpDefense.action, 'fight');
-    assert.strictEqual(own.currentTargetId, enemy.id);
     assert.strictEqual(bot.seated, false);
-    assert.strictEqual(invoke('GameServer/Bot/Population/Cooldown').canCooldown(own).reason, 'pvp_active');
+    clearTimeout(bot.postureTimer); bot.state.setAnimated(false);
+    BotAI.tick(own);
+    assert.strictEqual(own.currentTargetId, enemy.id);
+    assert.strictEqual(own.pvpDefense.action, 'fight');
     lod.shouldRefreshStatus = refresh;
-    BotAI.executePvPCombat = combat;
+    executor.execute = combat;
 }
 // A state that throws on every hot tick gets the cold step's answer (BotFaultHold): each fault
 // is counted (the first logged with its stack) and holds the state off longer, 1 s, 5 s, 30 s,

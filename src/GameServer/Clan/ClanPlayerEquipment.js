@@ -32,7 +32,7 @@ function delegate(clan, selection, previousGoal) {
     const keep = sameTarget && previous.recipientId === memberId(recipient) && previous.memberId;
     const free = clan.members.filter(member => {
         const stats = member.stats || {};
-        if (member.isPlayer || member.phase !== 'cold' || member.partyId || memberId(member) === memberId(recipient)
+        if (member.isPlayer || member.phase !== 'hot' || member.partyId || memberId(member) === memberId(recipient)
             || member.inventory?.[itemId]?.amount || stats.tradeReservation || stats.tradeMeeting
             || stats.playerPartyTakeover || member.recruitmentReserved) return false;
         if (memberId(member) !== keep && (stats.marketErrand || stats.clanPartyObjective
@@ -68,16 +68,6 @@ const pending = clanId => Database.isReady() ? Database.pendingClanGear(clanId) 
 async function tick(at = Date.now()) {
     if (!Database.isReady()) return;
     const warehouse = require('./ClanWarehouseEquipmentService');
-    // Cold loot may still be in the simulation's bag. Materialize the targeted
-    // template only, under the same revision check as other clan supplies.
-    const queued = await Database.execute([`SELECT q.characterId,q.itemId,l.simulationRevision
-        FROM clan_gear_commissions q JOIN bot_life_state l ON l.characterId=q.characterId
-        WHERE q.receivedId IS NULL AND l.phase='cold'
-        AND json_extract(l.statsJson,'$.equipmentPlan.clanGoal.goalKey')=q.goalKey
-        AND json_extract(l.inventorySummary,'$."'||q.itemId||'".amount')>0
-        AND NOT EXISTS (SELECT 1 FROM items i WHERE i.characterId=q.characterId AND i.selfId=q.itemId)`, []],
-    'clan-gear:deliveries');
-    for (const row of queued) await Database.materializeClanSupplies(row.characterId, row.simulationRevision, [row.itemId]);
     const due = await Database.execute([`SELECT clanId FROM clan_gear_commissions WHERE receivedId IS NOT NULL
         UNION SELECT clanId FROM clan_gear_offers WHERE expiresAt>0 AND expiresAt<=?`, [at]], 'clan-gear:due');
     for (const { clanId } of due) await warehouse.resolveClan(clanId);

@@ -86,7 +86,7 @@ async function run() {
         const expelledAt = at - elapsed, banUntil = expelledAt + 7 * DAY;
         await query('UPDATE characters SET clanJoinExpiryTime=? WHERE id=?', [banUntil, id]);
         await query(`INSERT INTO bot_life_state(characterId,accountName,characterName,phase,activity,statsJson,updatedAt)
-            VALUES(?,'penalty_player',?,'cold','hunting',?,?)`, [id, `Penalty${id}`, JSON.stringify({ clanId: 0,
+            VALUES(?,'penalty_player',?,'hot','hunting',?,?)`, [id, `Penalty${id}`, JSON.stringify({ clanId: 0,
                 clanDiscipline: { clanId: 10, expelledAt, banUntil, reason: 'repeated_aggression' } }), at]);
         relations.push({ kind: 'character', targetId: id, hostility: 12, trust: -6,
             discipline: { stage: 'expelled', stageAt: expelledAt, banUntil } });

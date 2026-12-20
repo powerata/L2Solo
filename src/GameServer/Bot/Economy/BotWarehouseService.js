@@ -86,7 +86,7 @@ async function learnActorRecipes(actor, state = null, session = null, { recipeId
     if (craftLevel <= 0) return [];
     const accepted = LifeState.cachedState(Number(actor.fetchId())) || state;
     if (!recipeIds) {
-        const leaf = invoke('GameServer/Bot/Population/ColdSimulationCoordinator').economyDecisions.decided(accepted)?.activity;
+        const leaf = invoke('GameServer/Bot/Population/EconomyCoordinator').economyDecisions.decided(accepted)?.activity;
         recipeIds = leaf?.activity === 'crafting' && Number(leaf.recipeId) > 0 ? [Number(leaf.recipeId)] : [];
     }
     if (!recipeIds.length) return [];

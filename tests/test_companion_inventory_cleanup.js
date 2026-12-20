@@ -4,6 +4,7 @@ const fs = require('node:fs');
 require('./helpers/databaseIsolation');
 const fixture = require('./helpers/isolatedSocialDatabase')('companion-unload');
 require('../src/Global');
+invoke('GameServer/Bot/Population/PopulationConfig').speechLanguage = 'en';
 fixture.assertConfigured(options.default);
 
 const Data = invoke('GameServer/DataCache');

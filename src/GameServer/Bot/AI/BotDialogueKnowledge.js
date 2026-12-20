@@ -83,6 +83,8 @@ async function inspectClan(session, id) {
             position: Number(clan.leaderId) === id ? 'leader' : 'member',
             title: session.actor?.fetchTitle?.() ?? member.title ?? null },
         strategy: state?.strategy?.status === 'active' ? state.strategy.objective : null,
+        ...(state?.strategy?.status === 'active' && state.strategy.announcement && state.strategy.leaderId === clan.leaderId
+            ? { leaderPlan: state.strategy.announcement, progressPercent: state.strategy.percent, reason: state.strategy.reason } : {}),
         goals: goals.map(goal => {
             const ownPartyTask = goal.goalKey && objective?.clanGoalKey === goal.goalKey
                 && Number(objective.clanId) === clanId && objective.status === 'open';
@@ -426,10 +428,20 @@ function combatQuery(query) {
     return words.join(' ');
 }
 
-function readForQuestion(message = '') {
+function readForQuestion(message = '', channel = '') {
     const text = String(message).trim().replace(/^[\p{L}\d_'-]{1,24},\s+/u, '');
     // Let the normal model path handle a question combined with a game command.
     if (worldCommand.test(text)) return null;
+    if (/^(?:как тебе (?:наш |твой )?клан|какие (?:у нас )?планы (?:у клана|по развитию клана|на клан)|какие у клана планы|какая (?:сейчас )?(?:цель клана|цель у клана|у клана цель)|что (?:нужно клану|собираем для клана)|куда движется клан)[?!.]*$/iu.test(text)
+        || channel === 'clan_chat' && /^(?:какие (?:у нас )?планы(?: по развитию)?|какая у нас цель|что собираем)[?!.]*$/iu.test(text)) {
+        return { action: 'inspect_self', topic: 'clan', answerOnly: true };
+    }
+    if (/^(?:на что (?:ты )?копишь|что (?:ты )?(?:крафтишь|собираешь)|какая у тебя цель)[?!.]*$/iu.test(text)) {
+        return { action: 'inspect_self', topic: 'goals', directAnswer: true };
+    }
+    if (/^(?:осмотрись|кто (?:тут|рядом|рядом с тобой)|какие мобы рядом)[?!.]*$/iu.test(text)) {
+        return { action: 'look_around', directAnswer: true };
+    }
     if (/\b(?:what do you think (?:about|of)|how do you (?:feel about|like)|do you like)\s+your clan\b/i.test(text)) {
         return { action: 'inspect_self', topic: 'clan', answerOnly: true };
     }

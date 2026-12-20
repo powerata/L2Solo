@@ -5,8 +5,8 @@ require('../src/Global');
 
 const Config = invoke('GameServer/Bot/Population/PopulationConfig');
 const Metrics = invoke('GameServer/Bot/Population/PopulationMetrics');
-const Protocol = require('../src/GameServer/Bot/Population/ColdSimulationProtocol');
-const { ColdSimulationCoordinator } = require('../src/GameServer/Bot/Population/ColdSimulationCoordinator');
+const Protocol = require('../src/GameServer/Bot/Population/EconomyProtocol');
+const { EconomyCoordinator } = require('../src/GameServer/Bot/Population/EconomyCoordinator');
 
 const originalConfig = {
     coldWorkerMaxInFlight: Config.coldWorkerMaxInFlight,
@@ -33,7 +33,7 @@ try {
     Metrics.schedulerState = { realPlayers: 1, mode: 'player', lagMs: 0 };
     readings(0, 0, 0);
 
-    const coordinator = new ColdSimulationCoordinator();
+    const coordinator = new EconomyCoordinator();
     coordinator.worker = {};
     coordinator.ready = true;
     coordinator.snapshotsLoaded = true;

@@ -243,4 +243,4 @@ async function craft(session, crafterId, recipeId, random = Math.random, order =
     }
 }
 
-module.exports = { MANUFACTURE, MANUFACTURE_MANAGE, shop, open, title, publish, makeInfo, previous, craft };
+module.exports = { MANUFACTURE, MANUFACTURE_MANAGE, applyAdena, shop, open, title, publish, makeInfo, previous, craft };

@@ -7,7 +7,7 @@ const DataCache = invoke('GameServer/DataCache');
 const Database = invoke('Database');
 const BotRoles = invoke('GameServer/Bot/AI/BotRoles');
 const CraftShopService = invoke('GameServer/Bot/Economy/CraftShopService');
-const GeneratedColdSeeder = invoke('GameServer/Bot/Population/GeneratedColdSeeder');
+const PopulationSeeder = invoke('GameServer/Bot/Population/PopulationSeeder');
 const C4RecipeItems = invoke('GameServer/Items/C4RecipeItems');
 const ShopPlaces = invoke('GameServer/Bot/Economy/ShopPlaces');
 
@@ -246,7 +246,7 @@ async function run() {
         activity: 'crafting',
         stats: { classId: 56, craftShop: profile }
     };
-    const seedSelection = GeneratedColdSeeder.craftServiceSeedState(activeCraftState, {
+    const seedSelection = PopulationSeeder.craftServiceSeedState(activeCraftState, {
         characterId: artisan.characterId,
         level: 70,
         exp: 123,

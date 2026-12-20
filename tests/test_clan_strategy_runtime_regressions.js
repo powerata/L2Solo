@@ -30,7 +30,7 @@ async function member(id, classId, clanId, records = [], level = 50, equipment =
     await query(`INSERT INTO characters(id,username,name,classId,race,level,maxHp,maxMp,sex,face,hair,hairColor,locX,locY,locZ,clanId)
         VALUES(?,'bot_pop_strategy_runtime',?,?,0,?,500,300,0,0,0,0,83000,148000,-3400,?)`, [id, `Runtime${id}`, classId, level, clanId]);
     await query(`INSERT INTO bot_life_state(characterId,accountName,characterName,level,hp,maxHp,mp,maxMp,activity,phase,inventorySummary,statsJson,updatedAt)
-        VALUES(?,'bot_pop_strategy_runtime',?,?,500,500,300,300,'hunting','cold',?,?,1)`, [id, `Runtime${id}`, level, JSON.stringify(inventory), JSON.stringify(stats)]);
+        VALUES(?,'bot_pop_strategy_runtime',?,?,500,500,300,300,'hunting','hot',?,?,1)`, [id, `Runtime${id}`, level, JSON.stringify(inventory), JSON.stringify(stats)]);
     await query(`INSERT INTO bot_personas(characterId,seed,primaryDrive,archetype,traitsJson)
         VALUES(?,'runtime','progression','steady_achiever',?)`, [id, JSON.stringify(traits)]);
     for (const skill of records) await query('INSERT INTO skills(characterId,selfId,name,level,passive) VALUES(?,?,?,?,0)',

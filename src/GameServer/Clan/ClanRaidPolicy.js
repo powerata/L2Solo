@@ -46,7 +46,7 @@ function availableMember(member, profile, retained = new Set()) {
     const id = memberId(member);
     const level = number(member?.level);
     const bossLevel = number(profile?.avgLevel);
-    if (!id || member?.phase !== 'cold') return false;
+    if (!id || member?.phase !== 'hot') return false;
     if (member?.partyId && !retained.has(id)) {
         const objective = member?.stats?.clanPartyObjective;
         const reclaimableEquipmentParty = objective?.reason === 'clan_equipment'

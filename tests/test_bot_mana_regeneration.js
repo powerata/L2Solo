@@ -14,6 +14,7 @@ const manaRegeneration = {
     fetchSelfId: () => 1047
 };
 const bot = {
+    classId: 27,
     effects: {},
     fetchId: () => 17,
     fetchHp: () => 800,

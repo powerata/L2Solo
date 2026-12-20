@@ -115,7 +115,7 @@ const event = type => {
         Runtime.forget(attackBotId);
     }
     legacy = { trust: 0, familiarity: 0, recentlyAbandonedAt: at };
-    assert(assessBoth().every(r => r.available), 'a recent departure alone is not a hostile relationship');
+    assert(assessBoth().every(r => r.reason === 'recently_abandoned'), 'a temporary refusal is separate from hostility');
     const hostileClan = Bridge.combine({ trust: 20 }, { ready: true, personal: null,
         effective: { trust: -8, hostility: 20, familiarity: 1 } });
     assert.strictEqual(hostileClan.reason, 'relationship_hostile', 'shared clan reputation reaches player party admission too');

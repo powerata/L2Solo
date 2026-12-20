@@ -186,7 +186,11 @@ async function main() {
                     }) } }]
                 });
             });
-            const arrival = await BotRemoteChat.replyForState(playerSession, state, 'come to me');
+            // The chat arrival fixture needs a bot willing to meet a stranger.
+            state.persona = { traits: { sociability: 0.9 } };
+            populationConfig.speechLanguage = 'ru';
+            const arrival = await BotRemoteChat.replyForState(playerSession, state, 'Подойди ко мне!');
+            populationConfig.speechLanguage = originalLanguage;
             assert.strictEqual(arrival.action, 'come_to_player');
             assert.strictEqual(arrival.actionResult.ok, true);
             assert.strictEqual(hotSession.chatArrivalActive, true, 'confirmed cold arrival should enter deterministic hold state');

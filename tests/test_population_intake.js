@@ -62,7 +62,7 @@ assert.deepStrictEqual(Intake.classCounts([
 
 require('../src/Global');
 const Persona = invoke('GameServer/Bot/AI/BotPersona');
-const Seeder = invoke('GameServer/Bot/Population/GeneratedColdSeeder');
+const Seeder = invoke('GameServer/Bot/Population/PopulationSeeder');
 const Planner = invoke('GameServer/Bot/Population/PopulationSeedPlanner');
 const Database = invoke('Database');
 
@@ -89,12 +89,12 @@ async function main() {
         assert.strictEqual(dwarf.primaryDrive, 'wealth', 'a requested type cannot bypass dwarf constraints');
         const profiles = Planner.STARTER_REGIONS.map((region) => ({ id: region.id, minLevel: 1,
             avgLevel: 1, center: region.center }));
-        const plan = Planner.plan(profiles, [], 1700, 30);
-        assert.strictEqual(plan.missing.length, 150);
-        assert.strictEqual(plan.wave, 1);
-        assert.deepStrictEqual(plan.regionalTargets, { human: 33, elf: 33, dark_elf: 35, orc: 31, dwarf: 18 },
-            'a wave splits across the regions by their races\' share of the class mix');
-        console.log('Population intake: class mix, class-first deficits, type circles, canonical persona, wave cap and race constraints passed');
+        const plan = Planner.plan(profiles, [], 1700);
+        assert.strictEqual(plan.missing.length, 1000);
+        assert.deepStrictEqual(plan.regionalTargets, Planner.regionalTargetCounts(1000));
+        assert.deepStrictEqual(Planner.plan(profiles, [], 150).regionalTargets,
+            { human: 33, elf: 33, dark_elf: 35, orc: 31, dwarf: 18 });
+        console.log('Population intake: class mix, class-first deficits, type circles, canonical persona, population cap and race constraints passed');
     } finally {
         Database.execute = execute;
         Persona.reset();

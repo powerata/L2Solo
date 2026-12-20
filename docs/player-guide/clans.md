@@ -3,6 +3,7 @@
 [Player Guide](README.md) · [Raids and additional parties](raids.md) · [Clan wars and castle sieges](pvp-and-sieges.md)
 
 - [Join a bot-led clan](#join-a-bot-led-clan)
+- [DeepSeek Flash и решения кланов](deepseek.md)
 - [Start a clan and recruit bots](#start-a-clan-and-recruit-bots)
 - [Share supplies and equipment](#share-supplies-and-equipment)
 - [Set a clan goal](#set-a-clan-goal)
@@ -27,9 +28,13 @@ At character level 10 or above, talk to a **Clan Manager** in town and choose **
 
 To recruit, select a nearby clanless adventurer and use **Invite** in the normal clan window. Eligible bots can accept through the regular clan invitation. If the invite fails, check the bot's existing clan, your clan's privileges and remaining slots, and any rejoin penalty. Leaving a clan or being expelled carries a 24-hour real-time wait before joining another one.
 
-Clan and party membership are separate. Invite a clanmate into your main party when you want them on your current hunt. As clan leader you have priority when calling your own clanmates, and you can later use them to [form additional parties](raids.md#lead-additional-parties). A friend from another clan can still join your main party.
+Clan and party membership are separate. Invite a clanmate into your main party when you want them on your current hunt. As clan leader you have priority when inviting your own clanmates, and you can later use them to [form additional parties](raids.md#lead-additional-parties). A friend from another clan can still join your main party.
 
 Elsewhere in your world, bot-led clans recruit, pool Adena and materials, work toward clan halls and equipment upgrades, and organize their own hunts and raids. Open **World Observer → Clans** to browse rosters and see what a clan is working on.
+
+Select a clan and open **Resource control** to see where its members are hunting, which bosses they have scouted and why a group was sent. **Hunting grounds** lists expected hourly earnings separately from the value of loot collected since the server started. A contested camp can change hands as soon as the defenders leave.
+
+**Economic conflicts** tracks lost hunting time, disrupted raids and deaths. Bot leaders can negotiate access to a camp, payment for protection, a truce or joint operations. Check **Resource agreements** for the other clan, the terms and the expiry time.
 
 ## Share supplies and equipment
 

@@ -156,7 +156,7 @@ try {
 (async () => {
     const LifeState = invoke('GameServer/Bot/Population/BotLifeState');
     const SavedStats = require('../src/GameServer/Bot/SavedStats');
-    const Coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
+    const Coordinator = invoke('GameServer/Bot/Population/EconomyCoordinator');
     const Geo = invoke('GameServer/Geodata/GeodataEngine');
     const Owner = invoke('GameServer/Bot/Population/ColdSimulationOwner');
     const Manager = invoke('GameServer/Bot/BotManager');

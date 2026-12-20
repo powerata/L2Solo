@@ -5,17 +5,16 @@ const DataCache = invoke('GameServer/DataCache');
 DataCache.init();
 const C4SkillRules = invoke('GameServer/Skills/C4SkillRules');
 const HuntCycle = invoke('GameServer/Bot/AI/HuntCycle');
-const BotCombatUtility = invoke('GameServer/Bot/AI/BotCombatUtility');
+const Choices = require('./helpers/attackDecision');
 const ColdCombatProfile = invoke('GameServer/Bot/Population/ColdCombatProfile');
-const ColdClassPolicy = invoke('GameServer/Bot/Population/ColdClassPolicy');
 const BotTargetMatchup = invoke('GameServer/Bot/AI/BotTargetMatchup');
 
 // MP is priced in rest time (our choice).
 const TS = 1_791_060_000_000;
 const mob = { maxHp: 5000, pDef: 400, mDef: 300, undead: false, vulnerabilities: {} };
 const profileOf = (classId, level) => ColdCombatProfile.fightProfile(HuntCycle.referenceState(classId, level), TS);
-const pick = (profile, mpShare, extra = {}) => ColdClassPolicy.select(profile, { hp: profile.maxHp, mp: profile.maxMp * mpShare,
-    cooldowns: {}, time: 0, mob, mobHp: mob.maxHp, ...extra })?.skill.selfId ?? null;
+const pick = (profile, mpShare, extra = {}) => Choices.cold(profile, { hp: profile.maxHp, mp: profile.maxMp * mpShare,
+    cooldowns: {}, time: 0, mob, mobHp: mob.maxHp, ...extra }).skill?.selfId ?? null;
 
 const hawkeye = profileOf(9, 55), sorcerer = profileOf(12, 55), gladiator = profileOf(2, 55), bishop = profileOf(16, 55);
 
@@ -24,13 +23,11 @@ const hawkeye = profileOf(9, 55), sorcerer = profileOf(12, 55), gladiator = prof
 assert.strictEqual(pick(hawkeye, 1), 19, 'a full-MP Hawkeye fires Double Shot');
 assert.strictEqual(pick(hawkeye, 0.3), null, 'a Hawkeye at 30% MP keeps shooting normal arrows');
 
-// Among the paying skills the best damage per ms of cast plus rest is cast:
-// the fast Aura Flare at full MP, the cheap Aura Bolt once rest is dear
-// (T117: Prominence pays its C4 initial MP too).
-assert.strictEqual(pick(sorcerer, 1), 1231, 'a full-MP Sorcerer casts the fastest paying nuke');
-assert.strictEqual(pick(sorcerer, 0.3), 1275, 'a Sorcerer low on MP casts the nuke with the best damage per rest');
-// A staff caster's weapon only finishes (BotRoles.usesCasterWeaponCombat):
-// its alternative to a nuke is nothing, so it keeps casting as MP falls.
+// The main nuke stays the same while it can be paid for. A cheaper opener
+// must not replace it simply because a later rest would cost less time.
+assert.strictEqual(pick(sorcerer, 1), 1230, 'a full-MP Sorcerer casts Prominence');
+assert.strictEqual(pick(sorcerer, 0.3), 1230, 'a Sorcerer at 30% MP still casts Prominence');
+// A caster's weapon cannot replace an affordable spell.
 assert.strictEqual(pick(bishop, 0.3), 1177, 'a Bishop at 30% MP still casts Wind Strike');
 
 // A bot that never sits for MP (it rests for HP, its MP refills meanwhile)
@@ -61,12 +58,11 @@ const ratio = (profile, attacksOf) => BotTargetMatchup.soloSurvival([profile], m
 const normalOnly = (profile, view) => strongSkill(profile, view).slice(0, 1);
 assert.strictEqual(ratio(hawkeye, strongSkill), ratio(hawkeye, normalOnly), 'an archer is admitted on its normal attack');
 assert(ratio(gladiator, strongSkill) > ratio(gladiator, normalOnly), 'a Gladiator is admitted on its skills too');
-// A mage's gate channel is the skill it keeps casting: a long reuse bounds a
-// nuke's rate, so a Sorcerer is judged on Aura Flare, not on a one-off opener.
+// The gate prices the same primary the mage uses throughout the fight.
 const sorcerer74 = ColdCombatProfile.profileFor(HuntCycle.referenceState(12, 74), TS);
 const scores = BotTargetMatchup.coldProfiles({ ...sorcerer74, role: 'mage' }, {}, TS)[0].soloAttackScores;
-const best = Object.entries(scores).sort((a, b) => b[1] - a[1])[0][0];
-assert.strictEqual(Number(best), 1231, `a Sorcerer's solo channel is Aura Flare (scores ${JSON.stringify(scores)})`);
+const best = scores.primaryId;
+assert.strictEqual(Number(best), 1230, `a Sorcerer's solo channel is Prominence (scores ${JSON.stringify(scores)})`);
 
 // The hot pick reads the same price from a live actor: the hot attack timing
 // and the seated regeneration of its Automation.
@@ -86,15 +82,15 @@ function hotArcher(mp) {
 }
 const target = { fetchId: () => 1, fetchHp: () => 5000, fetchCollectivePDef: () => 400, fetchCollectiveMDef: () => 300,
     fetchLocX: () => 500, fetchLocY: () => 0 };
-assert.strictEqual(BotCombatUtility.select(hotArcher(736), target, 'archer')?.skill.fetchSelfId(), 19,
+assert.strictEqual(Choices.live(hotArcher(736), target, 'archer').skillId, 19,
     'a full-MP hot archer fires its shot');
-assert.strictEqual(BotCombatUtility.select(hotArcher(200), target, 'archer'), null,
+assert.strictEqual(Choices.live(hotArcher(200), target, 'archer').action, 'basic_attack',
     'a hot archer low on MP shoots normal arrows');
 // A raid boss (BotRaidSafety) and a companion's player-set priorities keep
 // the old pick.
-assert.notStrictEqual(BotCombatUtility.select(hotArcher(200), { ...target, fetchIsRaidBoss: () => true }, 'archer'), null,
+assert.strictEqual(Choices.live(hotArcher(200), { ...target, fetchIsRaidBoss: () => true }, 'archer').action, 'cast',
     'a hot raid pick is not priced');
-assert.notStrictEqual(BotCombatUtility.select(hotArcher(200), target, 'archer', { skillPriorities: { 19: 10 } }), null,
+assert.strictEqual(Choices.live(hotArcher(200), target, 'archer', { skillPriorities: { 19: 10 } }).action, 'cast',
     'a player-set skill priority is not overruled by the price');
 
 console.log('test_bot_mana_price passed');

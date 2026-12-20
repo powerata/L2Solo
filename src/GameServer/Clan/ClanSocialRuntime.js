@@ -33,7 +33,7 @@ async function announce(snapshot, previous) {
     }
 }
 async function enforceOne(coordinator) {
-    if (expelling || coordinator.stopping || !coordinator.competitionActions?.canRun()) return;
+    if (expelling || coordinator.stopping) return;
     const candidate = [...view.clans.values()].flatMap(s => s.relations
         .filter(r => r.discipline && Policy.relation(r, Date.now()).discipline.stage === 'expulsion_pending').map(r => ({ s, id: r.targetId })))
         .find(({ s, id }) => Date.now() >= (disciplineRetryAt.get(id) || 0)
@@ -44,11 +44,13 @@ async function enforceOne(coordinator) {
     disciplineRetryAt.set(id, Date.now() + 60000);
     while (disciplineRetryAt.size > 256) disciplineRetryAt.delete(disciplineRetryAt.keys().next().value);
     const Life = invoke('GameServer/Bot/Population/BotLifeState');
+    let reserved = false;
     try {
         if (!await invoke('Database').isAutonomousClan(s.clanId)) return;
         if (await invoke('Database').isAutonomousBotMember(id, s.clanId)) {
             const fenced = await coordinator.fenceBot(id);
             if (!fenced.ok) return;
+            reserved = true;
             await Life.settleWrites([id]);
         }
         const result = await invoke('Database').expelDisciplinedClanMember(s.clanId, id, s.revision);
@@ -59,8 +61,7 @@ async function enforceOne(coordinator) {
         ClanService.applyDisciplineRemoval(result);
         utils.infoWarn('ClanSocial', 'clan %d expelled member %d after warning and probation', s.clanId, id);
     } finally {
-        const state = Life.cachedState(id);
-        if (state) coordinator.notifyState(state);
+        if (reserved) coordinator.releaseFence(id);
         expelling = false;
     }
 }

@@ -1,6 +1,6 @@
 const assert = require('assert');
 require('../src/Global');
-const Utility = invoke('GameServer/Bot/AI/BotCombatUtility');
+const Choices = require('./helpers/attackDecision');
 const AI = invoke('GameServer/Bot/BotAI');
 const Skill = invoke('GameServer/Model/Skill');
 const Charges = invoke('GameServer/Skills/ChargeLifecycle');
@@ -26,13 +26,13 @@ function actor(skills) {
 }
 const target={fetchId:()=>1000001,fetchHp:()=>100000,fetchLocX:()=>200,fetchLocY:()=>0};
 const incompatible = actor([focus,hurricane]);
-assert.strictEqual(Utility.selectChargeSkill(incompatible,'dps',{},target),null,
+assert.strictEqual(Choices.live(incompatible,target,'dps',{}).charge,null,
     'Focus Force rank 1 cannot prepare a two-charge spender: repeating it at cap never progresses');
 const poor = actor([focus,force]); poor.mp=30;
-assert.strictEqual(Utility.selectChargeSkill(poor,'dps',{},target),null,
+assert.strictEqual(Choices.live(poor,target,'dps',{}).charge,null,
     'reserve enough MP for both preparation and its intended attack');
 const unsafe = actor([focus,area]);
-assert.strictEqual(Utility.selectChargeSkill(unsafe,'dps',{avoidAreaDamage:true},target),null,
+assert.strictEqual(Choices.live(unsafe,target,'dps',{avoidAreaDamage:true}).charge,null,
     'a forbidden area attack must not create a charge plan');
 
 // Exercise the actual BotAI dispatch repeatedly. A deterministic clock and
@@ -50,7 +50,7 @@ const generics={
             assert.ok(Charges.consume(null,bot,s.fetchSemantic().requires.charges).ok);
             bot.reuse.set(data.selfId,bot.tick+3);
         }
-        events.push({tick:bot.tick,action:session.lastCombatDecision.action,skill:data.selfId});
+        events.push({tick:bot.tick,skill:data.selfId});
     },
     attackExec(){events.push({tick:bot.tick,action:'basic_attack'});}
 };
@@ -58,6 +58,8 @@ for(bot.tick=0;bot.tick<40;bot.tick++){
     // Deliberate resource recovery models a new affordable opportunity.
     if(bot.tick%8===0)bot.mp=100;
     AI.executeCombat(session,bot,target,generics);
+    assert.strictEqual(session.lastCombatDecision.action, events.at(-1).skill === 50 ? 'charge_skill'
+        : events.at(-1).skill ? 'cast_skill' : 'basic_attack');
 }
 assert.ok(events.filter(e=>e.skill===54).length>=5,'repeated fights must spend prepared charges');
 assert.ok(events.some(e=>e.action==='basic_attack'),'cooldown/MP gaps retain ordinary combat');
@@ -69,9 +71,9 @@ assert.strictEqual(events.length,eventCount,'a dead target must not restart prep
 assert.strictEqual(session.lastCombatDecision.reason,'target_dead_or_missing');
 const changed=actor([focus,force,area]);
 changed.charges=1;
-assert.strictEqual(Utility.selectChargeSkill(changed,'dps',{avoidAreaDamage:true},target),null,
+assert.strictEqual(Choices.live(changed,target,'dps',{avoidAreaDamage:true}).charge,null,
     'an already usable single-target attack does not need another charge');
 changed.reuse.set(54,100);
-assert.strictEqual(Utility.selectChargeSkill(changed,'dps',{avoidAreaDamage:true},target),null,
+assert.strictEqual(Choices.live(changed,target,'dps',{avoidAreaDamage:true}).charge,null,
     'cooldown change must not divert preparation into a forbidden area attack');
 console.log('Charge sequences passed: cap, full MP budget, area safety, and 40 combat dispatches');

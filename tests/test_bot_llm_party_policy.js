@@ -1,6 +1,7 @@
 const assert = require('assert');
 
 require('../src/Global');
+invoke('GameServer/Bot/Population/PopulationConfig').speechLanguage = 'en';
 
 const BotBrain = invoke('GameServer/Bot/AI/BotBrain');
 const Memory = invoke('GameServer/Social/InteractionMemoryRuntime');
@@ -50,9 +51,9 @@ function main() {
     };
     const solo = BotBrain.applyPartyPolicy(soloSession, decision(), { playerSession }, 'wanna party?');
     assert.strictEqual(solo.action, 'say');
-    assert.match(solo.reply, /open to grouping right now/i, 'a solitary persona cannot veto an eligible player invite');
+    assert.match(solo.reply, /solo run/i, 'a solitary persona can decline an invitation');
     assert.notStrictEqual(solo.reply, decision().reply, 'current willingness must replace the model promise');
-    assert.strictEqual(solo.reason, 'party_policy:available');
+    assert.strictEqual(solo.reason, 'party_policy:prefers_solo');
     const groupedSolo = BotBrain.applyPartyPolicy({ ...soloSession, hotBackgroundPartyId: 'solo-party' },
         decision(), { playerSession }, 'wanna party?');
     assert.match(groupedSolo.reply, /cannot join right now/i, 'existing membership still overrides the model promise');
@@ -79,7 +80,7 @@ function main() {
         'can I join your party?'
     );
     assert.strictEqual(takeover.action, 'request_player_join_party', 'player-to-party wording must invoke the takeover tool');
-    assert.strictEqual(takeover.reason, 'party_policy:player_requests_takeover');
+    assert.strictEqual(takeover.reason, 'party_policy:player_requests_join');
 
     const companionSession = {
         ...socialSession,

@@ -63,7 +63,7 @@ async function main() {
     Config.partyMinSize = 2; Config.partyMaxSize = 2;
     // Cold members' party goals come from the cold worker (absent here); answer
     // as the worker does so formation runs its real path to the commit.
-    const Coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
+    const Coordinator = invoke('GameServer/Bot/Population/EconomyCoordinator');
     const GoalPolicy = require('../src/GameServer/Bot/Population/PartyGoalPolicy');
     const GoalCalculation = require('../src/GameServer/Bot/Population/PartyGoalCalculation');
     const originalPartyGoals = Coordinator.requestPartyGoals;

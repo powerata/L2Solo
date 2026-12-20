@@ -97,7 +97,7 @@ async function seed(index) {
     })).insertId);
     await Database.execute([
         `INSERT INTO bot_life_state(characterId,accountName,characterName,phase,activity,statsJson)
-            VALUES(?,?,?,'cold','hunting',?)`,
+            VALUES(?,?,?,'hot','hunting',?)`,
         [id, username, `TransactionDiag${index}`, JSON.stringify({ pvpEncounter: { key: ENCOUNTER } })]
     ]);
     seeded.push(id);

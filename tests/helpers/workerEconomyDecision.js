@@ -4,37 +4,46 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
 const root = path.resolve(__dirname, '../..');
-const Protocol = require('../../src/GameServer/Bot/Population/ColdSimulationProtocol');
+const Protocol = require('../../src/GameServer/Bot/Population/EconomyProtocol');
 const Geodata = require('../../src/GameServer/Geodata/GeodataEngine');
 
-// A test-only observer of the actual cold worker's native economy and capture.
+// A test-only observer of the economy worker's native economy and capture.
 // No supplied activity/wish/material leaf and no main-thread full model.
 const observer = String.raw`
-// The town visit's plan (showcase), where a crafter selects its craft. stepEconomy: with
-// the step's own economy build and the bot's shot stock.
+function probeOrders(state, timestamp, economy) {
+    const book = recipeKnowledgeOf(state);
+    const iterator = liveOrderPlan({ state, timestamp, economy, board: boardReady(),
+        knownRecipes: RecipeBookCodec.unpack(book.recipeBook) || state.stats?.workshop?.entries || [],
+        knownShotRecipes: book.knownShotRecipes || [], stock: economy?.stock('shots'),
+        buyOrderEscrow: escrowFor(state.characterId) });
+    let next;
+    do { next = iterator.next(); } while (!next.done);
+    return next.value;
+}
 module.exports.nativeRecipeEarning = async (id, timestamp, stepEconomy = false) => {
-    const entry = kernel.states.get(Number(id));
+    const entry = projection.states.get(Number(id));
     const economy = stepEconomy ? invoke('GameServer/Bot/Economy/EconomyContext').forState(entry.state, { timestamp }) : null;
-    const result = await occupationFor(entry.state, timestamp, economy ? { stock: economy.stock('shots'), economy } : {}, 'showcase');
+    const result = probeOrders(entry.state, timestamp, economy);
     return { ...result, forbiddenLoaded: Object.keys(require.cache).filter(key => /\/(?:Database|Network)\/|\/src\/Database\.js$|\/World\/World\.js$|\/Bot\/BotManager\.js$/.test(key)) };
 };
 module.exports.nativeTownVisit = async (id, timestamp) => {
-    const entry = kernel.states.get(Number(id));
-    const lifecycle = await kernel.planLifecycle({ state: entry.state, timestamp });
+    const entry = projection.states.get(Number(id));
+    const economy = invoke('GameServer/Bot/Economy/EconomyContext').forState(entry.state, { timestamp });
+    const lifecycle = probeOrders(entry.state, timestamp, economy);
     // The plan as main receives it: the step's economy stays in the worker.
     const plan = lifecycle && { ...lifecycle };
     if (plan) delete plan.economy;
     return { plan, forbiddenLoaded: Object.keys(require.cache).filter(key => /\/(?:Database|Network)\/|\/src\/Database\.js$|\/World\/World\.js$|\/Bot\/BotManager\.js$/.test(key)) };
 };
 module.exports.nativeMarketPlan = async (id, timestamp) => {
-    const entry = kernel.states.get(Number(id));
+    const entry = projection.states.get(Number(id));
     let state = entry.state;
     const Economy = invoke('GameServer/Bot/Economy/EconomyContext'), warmCache = [];
     if (workerData.marketWarm) {
         let previous = workerData.marketWarm;
         for (let pass = 0; pass < 3; pass++) {
-            kernel.states.set(Number(id), { ...entry, state: previous });
-            const routes = await occupationFor(previous, timestamp, {}, 'wish');
+            projection.states.set(Number(id), { ...entry, state: previous });
+            const routes = await partyRoute(previous, timestamp);
             const warmed = Economy.forState(previous, { timestamp, routeRows: routes, caller: 'step' });
             warmCache.push([...Economy.buildDoors().step]);
             previous = { ...previous, stats: { ...previous.stats, ...warmed.statsPacket } };
@@ -45,23 +54,23 @@ module.exports.nativeMarketPlan = async (id, timestamp) => {
         state = { ...state, stats: { ...state.stats, ...previous.stats,
             shotRecipeDemand: state.stats.shotRecipeDemand, wishDirty: Number(state.stats.wishDirty) || 0,
             decisionSeq: Number(previous.stats.decisionSeq || 0) + delta } };
-        kernel.states.set(Number(id), { ...entry, state });
+        projection.states.set(Number(id), { ...entry, state });
     }
-    const routeRows = await occupationFor(state, timestamp, {}, 'wish');
+    const routeRows = await partyRoute(state, timestamp);
     const economy = Economy.forState(state, { timestamp, routeRows, caller: 'step' });
     const planState = { ...state, stats: { ...state.stats, ...economy.statsPacket } };
-    const plan = await occupationFor(planState, timestamp, { economy, stock: economy.stock('shots') }, 'action');
+    const plan = probeOrders(planState, timestamp, economy);
     return { ...plan, statsPacket: economy.statsPacket, warmCache,
         forbiddenLoaded: Object.keys(require.cache).filter(key => /\/(?:Database|Network)\/|\/src\/Database\.js$|\/World\/World\.js$|\/Bot\/BotManager\.js$/.test(key)) };
 };
 module.exports.nativeFundingReview = async (id, timestamp, terms) => {
-    const entry = kernel.states.get(Number(id)), E = invoke('GameServer/Bot/Economy/EconomyContext');
+    const entry = projection.states.get(Number(id)), E = invoke('GameServer/Bot/Economy/EconomyContext');
     const D = require('./ColdEconomyDecision'), T = require('../Economy/TradeIntent');
     const P = require('../Economy/MarketPricing'), B = require('../Economy/BuyAdPolicy');
     let state = entry.state, economy, routes;
     for (let pass = 0; pass < 3; pass++) {
-        kernel.states.set(Number(id), { ...entry, state });
-        routes = await occupationFor(state, timestamp, {}, 'wish');
+        projection.states.set(Number(id), { ...entry, state });
+        routes = await partyRoute(state, timestamp);
         economy = E.forState(state, { timestamp, routeRows: routes, caller: 'step' });
         state = { ...state, stats: { ...state.stats, ...economy.statsPacket } };
     }
@@ -73,7 +82,7 @@ module.exports.nativeFundingReview = async (id, timestamp, terms) => {
     const before = [...(E.buildDoors().meeting_prepare || [0, 0, 0, 0, 0])], oldMoneyPrice = economy.moneyPrice;
     state = { ...state, adena: terms.adena, inventory: { ...state.inventory,
         ...(state.inventory[57] ? { 57: { ...state.inventory[57], amount: terms.adena } } : {}) } };
-    kernel.states.set(Number(id), { ...entry, state });
+    projection.states.set(Number(id), { ...entry, state });
     economy = E.forState(state, { timestamp, routeRows: routes, caller: 'meeting_prepare' });
     state = { ...state, stats: { ...state.stats, ...economy.statsPacket } };
     const current = economy.watchList.find(row => row.itemId === itemId);
@@ -95,7 +104,7 @@ module.exports.nativeFundingReview = async (id, timestamp, terms) => {
         forbiddenLoaded: Object.keys(require.cache).filter(key => /\/(?:Database|Network)\/|\/src\/Database\.js$|\/World\/World\.js$|\/Bot\/BotManager\.js$/.test(key)) };
 };
 module.exports.nativeMeetingPreparation = async (id, timestamp, request) => {
-    const state = kernel.states.get(Number(id)).state;
+    const state = projection.states.get(Number(id)).state;
     const own = request.actorA === Number(id) ? 0 : 1;
     Object.assign(request.parties[own], require('../Economy/EconomyCommit').authority(state));
     request.parties[own].needRevision = request.parties[own].revision;
@@ -110,11 +119,11 @@ module.exports.nativeMeetingPreparation = async (id, timestamp, request) => {
         const captured = meeting?.work === work && work.stage === WORK_STAGES.indexOf('candidate') + 1;
         if (captured && workerData.duringMeetingRefresh && !refreshInjected) {
             refreshInjected = true;
-            const current = kernel.states.get(Number(id)).state;
+            const current = projection.states.get(Number(id)).state;
             const near = current.phase === 'hot' ? { nearSeq: Number(current.nearSeq || 0) + 1 } : {};
-            kernel.upsert({ state: { ...current, updatedAt: current.updatedAt + 1,
+            projection.upsertMany([{ state: { ...current, updatedAt: current.updatedAt + 1,
                 ...near,
-                stats: { ...current.stats, lastReason: 'fixture_refresh' } } });
+                stats: { ...current.stats, lastReason: 'fixture_refresh' } } }]);
         }
         if (captured && workerData.duringMeetingMarket?.length && !flowInjected) {
             flowInjected = true;
@@ -132,8 +141,8 @@ module.exports.nativeMeetingPreparation = async (id, timestamp, request) => {
         return original(...args);
     };
     try {
-        const prepared = await kernel.prepareMeeting(Number(id), request);
-        return { request: prepared, frames: kernel.meetingResultPages(prepared, Number(id), request.token), trace,
+        const prepared = await projection.prepareMeeting(Number(id), request);
+        return { request: prepared, frames: projection.meetingResultPages(prepared, Number(id), request.token), trace,
             refreshInjected, flowInjected, flowInvalidated, forbiddenLoaded: Object.keys(require.cache)
             .filter(key => /\/(?:Database|Network)\/|\/src\/Database\.js$|\/World\/World\.js$|\/Bot\/BotManager\.js$/.test(key)) };
     } catch (error) { error.meetingTrace = trace; throw error; }
@@ -142,45 +151,9 @@ module.exports.nativeMeetingPreparation = async (id, timestamp, request) => {
 // The planner's answers per mode across main's resend of the same row and an ask of
 // another mode: builds counted by mode, answers as values, each kept answer beside the
 // first one on the same state.
-module.exports.nativePlannerReuse = async (id, timestamp) => {
-    const builds = {}, create = occupationPlanner.create;
-    occupationPlanner.create = captured => { builds[captured.mode] = (builds[captured.mode] || 0) + 1; return create(captured); };
-    const counted = () => ({ ...builds });
-    const set = state => { kernel.states.set(id, { ...kernel.states.get(id), state }); return state; };
-    const resend = (state, at) => set({ ...structuredClone(state), updatedAt: at, simulation: { revision: at },
-        timing: { nextResolveAt: at + 60000 } });
-    const plain = value => JSON.parse(JSON.stringify(value));
-    const ask = async (state, at, mode) => plain(await occupationFor(state, at, {}, mode));
-    try {
-        const start = kernel.states.get(id).state;
-        const out = { rows: await ask(start, timestamp, 'wish'),
-            action: await ask(start, timestamp, 'showcase'), actionAgain: await ask(start, timestamp, 'showcase') };
-        out.first = counted();
-        const resent = resend(start, timestamp + 1000);
-        out.keptRows = await ask(resent, timestamp + 1000, 'wish');
-        out.keptAction = await ask(resent, timestamp, 'showcase');
-        out.kept = counted();
-        // A job in flight goes on across main's resend of the same row.
-        const at = timestamp + 2000, current = resent;
-        occupationPlanner.cancel(id, 'showcase');
-        const before = counted().showcase || 0;
-        const flying = occupationFor(current, at, {}, 'showcase');
-        const echoed = resend(current, at + 1000);
-        out.flown = plain(await flying);
-        out.flight = (counted().showcase || 0) - before;
-        out.echoed = await ask(echoed, at, 'showcase');
-        // The route rows move with the bot's point.
-        const walked = set({ ...echoed, activity: 'hunting', loc: { locX: 82000, locY: 148000, locZ: -3400 }, updatedAt: at + 2000 });
-        const wishBefore = counted().wish || 0;
-        out.walkedRows = await ask(walked, at + 2000, 'wish');
-        out.walkedBuilt = (counted().wish || 0) - wishBefore;
-        out.forbiddenLoaded = Object.keys(require.cache).filter(key => /\/(?:Database|Network)\/|\/src\/Database\.js$|\/World\/World\.js$|\/Bot\/BotManager\.js$/.test(key));
-        return out;
-    } finally { occupationPlanner.create = create; }
-};
 module.exports.nativeEconomyDecision = async (id, timestamp, nativeRoutes = false) => {
-    const state = kernel.states.get(Number(id)).state;
-    const routeRows = nativeRoutes ? await occupationFor(state, timestamp, {}, 'wish') : undefined;
+    const state = projection.states.get(Number(id)).state;
+    const routeRows = nativeRoutes ? await partyRoute(state, timestamp) : undefined;
     const economy = invoke('GameServer/Bot/Economy/EconomyContext').forState(state, { timestamp, ...(nativeRoutes ? { routeRows } : {}) });
     const decision = require('./ColdEconomyDecision').capture(economy, state);
     // Inputs from this worker's own native catalogue and price counters. A
@@ -209,7 +182,7 @@ loaded._compile(fs.readFileSync(workerData.workerPath, 'utf8') + workerData.obse
 parentPort.on('message', async message => {
     if (!message.nativeEconomyDecision) return;
     try { parentPort.postMessage({ probeId: message.msgId,
-        value: await loaded.exports[message.fundingReview ? 'nativeFundingReview' : message.plannerReuse ? 'nativePlannerReuse' : message.meetingRequest ? 'nativeMeetingPreparation' : message.marketPlan ? 'nativeMarketPlan' : message.townVisit ? 'nativeTownVisit' : message.recipeEarning ? 'nativeRecipeEarning' : 'nativeEconomyDecision'](message.characterId, message.timestamp, message.fundingReview || message.plannerReuse || message.meetingRequest || (message.recipeEarning ? message.stepEconomy : message.nativeRoutes)) }); }
+        value: await loaded.exports[message.fundingReview ? 'nativeFundingReview' : message.meetingRequest ? 'nativeMeetingPreparation' : message.marketPlan ? 'nativeMarketPlan' : message.townVisit ? 'nativeTownVisit' : message.recipeEarning ? 'nativeRecipeEarning' : 'nativeEconomyDecision'](message.characterId, message.timestamp, message.fundingReview || message.meetingRequest || (message.recipeEarning ? message.stepEconomy : message.nativeRoutes)) }); }
     catch (error) { parentPort.postMessage({ probeId: message.msgId, error: error.stack, meetingTrace: error.meetingTrace }); }
 });`;
 
@@ -219,7 +192,7 @@ module.exports = async function workerEconomyDecision(state, { recipes = null, t
     const epoch = `native:economy-decision:${state.characterId}`;
     const messages = [];
     const worker = new Worker(wrapper, { eval: true, workerData: { sharedGeodata: Geodata.sharedDescriptor(), workerEpoch: epoch, duringMeetingMarket, duringMeetingRefresh, marketWarm,
-        workerPath: path.join(root, 'src/GameServer/Bot/Population/ColdSimulationWorker.js'), observer } });
+        workerPath: path.join(root, 'src/GameServer/Bot/Population/EconomyWorker.js'), observer } });
     let fault;
     worker.on('message', message => messages.push(message)); worker.on('error', error => { fault = error; });
     const wait = async predicate => {
@@ -236,7 +209,7 @@ module.exports = async function workerEconomyDecision(state, { recipes = null, t
     const send = (type, payload, id) => worker.postMessage(Protocol.envelope(type, epoch, payload, id));
     try {
         await wait(message => message.type === 'ready' && message.payload.phase === 'loaded');
-        const catalog = invoke('GameServer/Bot/Population/ColdSimulationCoordinator').npcPlanningCatalogRows();
+        const catalog = invoke('GameServer/Bot/Population/EconomyCoordinator').npcPlanningCatalogRows();
         for (let at = 0; at < catalog.length; at += Protocol.MAX_BATCH) send('catalog_page', { catalog: 'npc_offers',
             rows: catalog.slice(at, at + Protocol.MAX_BATCH), done: at + Protocol.MAX_BATCH >= catalog.length });
         const spots = invoke('GameServer/Bot/Population/SpotProfiles').ensure();
@@ -245,7 +218,7 @@ module.exports = async function workerEconomyDecision(state, { recipes = null, t
         send('init', { config: { loopIntervalMs: 1000 },
             recomputeGeneration: invoke('GameServer/Bot/Population/RecomputeGeneration').metadata() }, 'init');
         await wait(message => message.type === 'ready' && message.payload.phase === 'running');
-        send('pause', {}, 'pause');
+
         // Pre-paged payloads take precedence; legacy full tables use the
         // native channel's bounded pagination. boardRows remains supported.
         const pages = tablePages.length ? tablePages : tables.length
@@ -254,9 +227,9 @@ module.exports = async function workerEconomyDecision(state, { recipes = null, t
         for (const page of pages) send('table_page', page);
         if (recipes) send('table_page', { tables: [{ name: 'recipes', from: null, to: 0, full: true, removed: [], last: true,
             rows: [[Number(state.characterId), { characterId: Number(state.characterId), ...recipes }]] }] });
-        send('snapshot_page', { rows: [{ state }, ...extraStates], ack: true }, 'state');
+        send('snapshot_page', { rows: [{ state }, ...extraStates].map(row => ({ ...row, state: { ...row.state, phase: 'hot' } })), ack: true }, 'state');
         await wait(message => message.type === 'ready' && message.msgId === 'state');
-        worker.postMessage({ ...Protocol.envelope('pause', epoch, {}, 'native-economy'), nativeEconomyDecision: true,
+        worker.postMessage({ ...Protocol.envelope('diagnostics_resync', epoch, {}, 'native-economy'), nativeEconomyDecision: true,
             characterId: state.characterId, timestamp, recipeEarning, stepEconomy, nativeRoutes, marketPlan, fundingReview, townVisit, meetingRequest, plannerReuse });
         const response = await wait(message => message.probeId === 'native-economy');
         if (response.error) {

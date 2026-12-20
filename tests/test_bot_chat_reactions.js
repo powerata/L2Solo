@@ -90,20 +90,27 @@ try {
     assert(!Reactions.offerLocal(second, now + 3000), 'lifecycle cancellation releases pending scenes');
 
     reset();
-    const cold = { characterId: 10, name: 'Aria', phase: 'cold', activity: 'dead', vitals: { hp: 0 } };
-    const listener = { characterId: 11, name: 'Belen', phase: 'cold', activity: 'hunting', vitals: { hp: 100 } };
-    assert(GlobalChat.maybeAnnounce(cold, [{ type: 'death' }], now));
-    assert(!GlobalChat.maybeAnnounce(cold, [], now + 3000), 'the author cannot answer himself');
-    assert(!GlobalChat.maybeAnnounce({ ...listener, phase: 'hot' }, [], now + 3000), 'stale cold state cannot speak for an activated bot');
-    assert(GlobalChat.maybeAnnounce(listener, [], now + 3000), 'fresh ordinary cold work can supply a responder');
-    for (let n = 12; n < 1012; n++) assert(!GlobalChat.maybeAnnounce({ ...listener, characterId: n }, [], now + 3000));
-    assert(!GlobalChat.maybeAnnounce(cold, [], now + 6000), 'a dead opener must not be forced into a follow-up');
-    assert(GlobalChat.maybeAnnounce({ ...cold, activity: 'resting', vitals: { hp: 100 } }, [], now + 12000));
+    const opener = bot(10), listener = bot(11);
+    assert(GlobalChat.maybeAmbient(opener, now));
+    assert(!GlobalChat.offerReply(opener, now + 3000), 'the author cannot answer himself');
+    assert(!GlobalChat.offerReply({ characterId: 11, name: 'Belen' }, now + 3000), 'a saved row cannot speak');
+    assert(GlobalChat.offerReply(listener, now + 3000), 'a live bot can reply');
+    const extra = bot(12);
+    for (let n = 0; n < 1000; n++) assert(!GlobalChat.offerReply(extra, now + 3000));
+    assert(GlobalChat.offerReply(opener, now + 6000), 'the opener closes the exchange');
     assert.strictEqual(packets.length, 3);
     assert.deepStrictEqual(packets.map(packet => packet.id), [10, 11, 10]);
     assert(packets.every(packet => packet.kind === 1));
     assert(!GlobalChat.maybeAmbient(bot(99), now + 180000), 'a three-line exchange must extend the global quiet period');
     assert(GlobalChat.maybeAmbient(bot(99), now + 540000));
+
+    reset();
+    const fallen = bot(21), respondent = bot(22);
+    assert(GlobalChat.maybeAmbient(fallen, now));
+    assert(GlobalChat.offerReply(respondent, now + 3000));
+    fallen.actor.isDead = () => true;
+    assert(!GlobalChat.offerReply(fallen, now + 6000), 'a dead speaker cannot complete the exchange');
+    assert.equal(Reactions.snapshot(now + 6000).global, false);
 
     reset(); Config.chatReactionsEnabled = false;
     first = bot(1); second = bot(2); Manager.sessions = [first, second];

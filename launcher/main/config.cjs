@@ -14,10 +14,11 @@ const featured = {
     GameServer: ['hostname', 'advertisedHostname', 'port']
 };
 const extras = {
-    BotPopulation: { speechLanguage: 'en' },
+    BotPopulation: { speechLanguage: 'ru' },
     General: { spRate: '1', spoilRate: '1' },
     GameServer: { advertisedHostname: '' },
-    AI: { enabled: 'false', apiUrl: '', apiKey: '', model: '', partyRouterModel: '', temperature: '', reasoningEffort: 'off', completionLimitParam: 'max_tokens', strictSchema: 'false', maxConcurrentRequests: '32' }
+    AI: { enabled: 'false', apiUrl: '', apiKey: '', model: '', partyRouterModel: '', temperature: '', reasoningEffort: 'off', completionLimitParam: 'max_tokens', strictSchema: 'false', maxConcurrentRequests: '32',
+        monthlyUsd: '25', diplomacyUsd: '6', chatUsd: '4', strategyThinking: 'false' }
 };
 const siegeSwitches = { enabled: value => !/^false$/i.test(value), botSieges: value => /^true$/i.test(value) };
 // Keep the server's INI units so overrides work with older installations.
@@ -31,7 +32,7 @@ const clanAiKeys = new Set([...Object.keys(clanAiDefaults), 'localCrestGeneratio
 const sourceSection = (section, key) => section === 'AI' && clanAiKeys.has(key) ? 'ClanSimulation' : section;
 // Keep enum choices in the settings schema so rendering and validation agree.
 const enumOptions = {
-    'BotPopulation.speechLanguage': ['en', 'pt', 'fr', 'es'],
+    'BotPopulation.speechLanguage': ['ru', 'en', 'pt', 'fr', 'es'],
     'General.progressionPreset': ['x1', 'x10', 'x50'],
     'General.newbieRewardPolicy': ['strict', 'grant', 'always']
 };
@@ -66,6 +67,7 @@ function readConfig(root) {
     let local = Object.create(null);
     try { local = parseIni(fs.readFileSync(path.join(root, 'config/local.ini'), 'utf8')); }
     catch (error) { if (error.code !== 'ENOENT') throw error; }
+    if (local.OpenRouter || local.AI?.apiUrl) delete base.AI;
     for (const [section, values] of Object.entries(local)) Object.assign(base[section] ||= Object.create(null), values);
     return base;
 }
@@ -122,9 +124,10 @@ function settings(root) {
 function validate(section, key, value, label) {
     if (typeof value !== 'string' || value.length > 8192 || /[\r\n\0]/.test(value)) throw new Error(`Invalid value for ${section}.${key}`);
     const numbers = {
+        'AI.monthlyUsd': [0, 100000], 'AI.diplomacyUsd': [0, 100000], 'AI.chatUsd': [0, 100000],
         'General.maxLevel': [1, 78, true], 'General.expRate': [0.01, 10000], 'General.spRate': [0.01, 10000],
         'General.adenaRate': [0.01, 10000], 'General.dropChanceRate': [0.01, 10000], 'General.spoilRate': [0.01, 10000],
-        'BotPopulation.maxPlayingPopulation': [0, 100000, true], 'BotPopulation.pvpAggression': [0, 1],
+        'BotPopulation.maxPlayingPopulation': [0, 1000, true], 'BotPopulation.pvpAggression': [0, 1],
         'GameServer.maxOnline': [1, 100000, true]
     };
     const range = key === 'port' ? [1, 65535, true] : numbers[`${section}.${key}`];
@@ -187,7 +190,7 @@ async function saveSettings(root, changes) {
     const config = readConfig(root);
     // Creating [AI] changes provider precedence. Carry the complete legacy
     // configuration across before applying edits, including hidden routing keys.
-    const writes = edits.some(change => change.section === 'AI') && !config.AI
+    const writes = edits.some(change => change.section === 'AI') && (!config.AI || edits.some(change => change.section === 'AI' && change.key === 'apiUrl'))
         ? [...new Map([...Object.entries(aiConfig(config)).map(([key, value]) => ({ section: 'AI', key, value })), ...edits]
             .map(change => [`${change.section}.${change.key}`, change])).values()]
         : edits;

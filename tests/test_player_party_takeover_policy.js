@@ -10,7 +10,6 @@ const BotSocialMemory = invoke('GameServer/Bot/AI/BotSocialMemory');
 const BotAvailability = invoke('GameServer/Bot/AI/BotAvailability');
 const Parties = invoke('GameServer/Bot/Population/BackgroundPartyState');
 const Life = invoke('GameServer/Bot/Population/BotLifeState');
-const Manager = invoke('GameServer/Bot/BotManager');
 const Database = invoke('Database');
 
 const saved = [];
@@ -78,7 +77,7 @@ async function run() {
     result = await Takeover.evaluate(player(20), party, members);
     assert.strictEqual(result.reason, 'relationship_hostile', 'one hostile member should veto a non-clan request');
 
-    // A recent departure alone is not a hostile relationship.
+    // Recent abandonment is temporary, unlike a hostile relationship.
     const refusalFor = async (memory) => {
         BotAvailability.evaluateState = (_player, candidate) => ({ relationshipReason: null,
             memory: candidate.characterId === 2 ? memory : { trust: 0, recentlyAbandonedAt: null } });
@@ -88,7 +87,7 @@ async function run() {
     assert.strictEqual(await refusalFor({ trust: -6, recentlyAbandonedAt: null }), 'relationship_hostile');
     assert.strictEqual(await refusalFor({ trust: -6, recentlyAbandonedAt: Date.now() }), 'relationship_hostile');
     assert.strictEqual(await refusalFor({ trust: -5, recentlyAbandonedAt: null }), 'ok');
-    assert.strictEqual(await refusalFor({ trust: 0, recentlyAbandonedAt: Date.now() - 5 * 60 * 1000 + 2000 }), 'ok');
+    assert.strictEqual(await refusalFor({ trust: 0, recentlyAbandonedAt: Date.now() - 5 * 60 * 1000 + 2000 }), 'recently_abandoned');
     assert.strictEqual(await refusalFor({ trust: 0, recentlyAbandonedAt: Date.now() - 5 * 60 * 1000 - 1 }), 'ok');
 
     ClanService.findById = id => Number(id) === 77
@@ -125,45 +124,15 @@ async function run() {
     result = await Takeover.evaluate(player(20), party, members);
     assert.strictEqual(result.reason, 'invalid_party_roster', 'nine bots cannot fit beside a player in a C4 party');
 
-    party = { partyId: 'party-test', memberIds: [1, 2], status: 'hot', stats: {}, updatedAt: 500, revision: 3 };
-    members = [state(1, 20, party.partyId, { phase: 'hot', simulation: { revision: 4 }, updatedAt: 400 }),
-        state(2, 20, party.partyId, { phase: 'hot', simulation: { revision: 7 }, updatedAt: 450 })];
-    const sessions = members.map((member) => ({ actor: { fetchId: () => member.characterId } }));
-    let commitRequest = null;
-    let attached = null;
-    replace(ClanService, 'findById', () => null);
-    replace(BotAvailability, 'evaluateState', () => ({ relationshipReason: null, memory: { trust: 0 } }));
-    replace(BotAvailability, 'evaluate', () => ({ relationshipReason: null, memory: { trust: 0 } }));
+    party = { partyId: 'party-test', leaderId: 1, memberIds: [1, 2], status: 'active', stats: {} };
     replace(Parties, 'find', () => party);
-    replace(Parties, 'acceptRow', () => ({ ...party, status: 'player_taken_over' }));
-    replace(Life, 'statesByIds', async () => members);
-    replace(Life, 'settleWrites', async () => true);
-    replace(Life, 'acceptLifecycleRow', (row) => row);
-    replace(Manager, 'findSessionById', (id) => sessions.find((entry) => entry.actor.fetchId() === Number(id)));
-    replace(Companion, 'canAttachRoster', () => ({ ok: true }));
-    replace(Companion, 'attachRoster', (_leader, roster, options) => {
-        attached = { roster, options };
-        return { ok: true, reason: 'party_taken_over', count: roster.length };
-    });
-    replace(Database, 'takeOverBackgroundParty', async (request) => {
-        commitRequest = request;
-        return { ok: true, party: {}, rows: members };
-    });
-    replace(BotSocialMemory, 'recordEvent', async () => true);
-    sessions.forEach((session) => { session.hotBackgroundPartyId = party.partyId; });
-    result = await Takeover.request({ playerSession: player(20), target: sessions[0], source: 'test_chat' });
-    assert(result.ok && result.applied, 'a hot compatible roster should transfer to the player');
-    assert.strictEqual(commitRequest.expectedPartyRevision, 3);
-    assert.deepStrictEqual(commitRequest.members.map((member) => member.expectedRevision), [4, 7]);
-    assert.strictEqual(attached.roster.length, 2);
-    assert.strictEqual(attached.options.expectedBackgroundPartyId, party.partyId);
-    for (let distribution = 0; distribution <= 4; distribution++) {
-        const leader = player(20);
-        assert(Companion.syncClientDistribution(leader, distribution));
-        result = await Takeover.request({ playerSession: leader, target: sessions[0], source: 'test_loot_setting' });
-        assert(result.ok, JSON.stringify(result));
-        assert.strictEqual(attached.options.distribution, distribution, 'taking over a party must not force Random');
-    }
+    replace(Life, 'cachedState', id => state(id));
+    replace(Database, 'takeOverBackgroundParty', () => { throw Error('cannot transfer ownership'); });
+    const admission = invoke('GameServer/Bot/Population/GuestPartyAdmission');
+    replace(admission, 'liveState', session => state(session.actor.fetchId()));
+    replace(admission, 'admit', () => false);
+    result = await Takeover.request({ playerSession: player(20), target: state(1) });
+    assert.equal(result.reason, 'composition', 'a remote party can veto a candidate before activation');
 }
 
 run().then(() => {

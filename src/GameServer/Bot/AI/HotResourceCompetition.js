@@ -105,6 +105,7 @@ function beforeAttack(session, mob, now = Date.now(), rng = Math.random) {
     const claimant = Claims.owner(mob, now);
     if (!claimant || claimant === session.actor
         || invoke('GameServer/Bot/AI/BotPvpRisk').sameParty(session, claimant.session)) return false;
+    if (require('../../Clan/ClanResourceDiplomacy').protects(session.actor, claimant, now)) return true;
     if (!autonomous(claimant.session)) return invoke('GameServer/Bot/AI/BotPvpRisk').sameClan(session.actor, claimant);
     const a = side(session), b = side(claimant.session);
     if (!a || !b || a.sessions.some(s => b.sessions.includes(s))) return false;

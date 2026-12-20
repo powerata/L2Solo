@@ -4,7 +4,7 @@ require('../src/Global');
 invoke('GameServer/DataCache').init();
 const Needs = invoke('GameServer/Bot/Goals/NeedsEvaluator');
 const Economy = invoke('GameServer/Bot/Economy/EconomyContext');
-const decisions = invoke('GameServer/Bot/Population/ColdSimulationCoordinator').economyDecisions;
+const decisions = invoke('GameServer/Bot/Population/EconomyCoordinator').economyDecisions;
 const originals = { decided: decisions.decided, forState: Economy.forState };
 const bot = { characterId: 2004384, name: 'Baran', phase: 'cold', activity: 'shopping', level: 31,
     adena: 33749393, currentRegion: 'Giran', inventory: {},

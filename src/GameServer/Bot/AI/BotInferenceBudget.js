@@ -42,8 +42,11 @@ function bucketFor(id) {
 
 function globalConfig() {
     const cfg = config();
+    const maxInFlight = Math.max(1, Math.floor(number(cfg.maxConcurrentRequests, 32)));
     return {
-        maxInFlight: Math.max(1, Math.floor(number(cfg.maxConcurrentRequests, 32))),
+        maxInFlight,
+        // Even a full chat queue leaves a slot for a strategic review.
+        chatSlots: cfg.provider === 'deepseek' ? Math.max(1, maxInFlight - 1) : maxInFlight,
         maxRequests: LIMITS.globalMaxRequests,
         promptBudget: LIMITS.globalPromptTokens,
         completionBudget: LIMITS.globalCompletionTokens
@@ -181,7 +184,7 @@ function queueInteractiveReservation(session, input, now) {
 
 function pumpGlobalWaiters() {
     const global = globalConfig();
-    while (globalWaiters.length > 0 && globalBucket.inFlight < global.maxInFlight) {
+    while (globalWaiters.length > 0 && globalBucket.inFlight < global.chatSlots) {
         const waiter = globalWaiters.shift();
         if (waiter.completed) continue;
         const result = reserve(waiter.session, {
@@ -208,25 +211,30 @@ function reserve(session, input = {}) {
     const promptTokens = nonNegative(input.estimatedPromptTokens);
     const completionTokens = nonNegative(input.maxCompletionTokens ?? cfg.maxTokens);
 
-    if (input.bypass !== true && budgetCount(bucket) >= maxRequests) {
+    // An alliance consultation by this leader cannot consume the single
+    // strategic review for the minute. Global caps still count both.
+    const quota = cfg.provider === 'deepseek' && input.event === 'clan_strategy'
+        ? { entries: bucket.entries.filter(entry => entry.event === 'clan_strategy') } : bucket;
+    if (input.bypass !== true && budgetCount(quota) >= maxRequests) {
         const oldest = bucket.entries[0];
         return rejection(bucket, 'inference_budget_requests', now, oldest ? WINDOW_MS - (now - oldest.startedAt) : WINDOW_MS);
     }
-    if (input.bypass !== true && budgetSum(bucket, 'promptTokens') + promptTokens > promptBudget) {
+    if (input.bypass !== true && budgetSum(quota, 'promptTokens') + promptTokens > promptBudget) {
         const oldest = bucket.entries[0];
         return rejection(bucket, 'inference_budget_prompt_tokens', now, oldest ? WINDOW_MS - (now - oldest.startedAt) : WINDOW_MS);
     }
-    if (input.bypass !== true && budgetSum(bucket, 'completionTokens') + completionTokens > completionBudget) {
+    if (input.bypass !== true && budgetSum(quota, 'completionTokens') + completionTokens > completionBudget) {
         const oldest = bucket.entries[0];
         return rejection(bucket, 'inference_budget_completion_tokens', now, oldest ? WINDOW_MS - (now - oldest.startedAt) : WINDOW_MS);
     }
 
     const global = globalConfig();
     prune(globalBucket, now);
-    if (globalBucket.inFlight >= global.maxInFlight && input.bypass === true && input._grantingQueued !== true) {
+    if (globalBucket.inFlight >= global.chatSlots && input.bypass === true && input._grantingQueued !== true) {
         return queueInteractiveReservation(session, input, now);
     }
-    if (globalBucket.inFlight >= global.maxInFlight && input._grantingQueued !== true) {
+    const slots = ['clan_strategy', 'clan_goal'].includes(input.event) ? global.maxInFlight : global.chatSlots;
+    if (globalBucket.inFlight >= slots && input._grantingQueued !== true) {
         return globalRejection('inference_budget_global_concurrency', now, 1000);
     }
     if (input.bypass !== true && budgetCount(globalBucket) >= global.maxRequests) {

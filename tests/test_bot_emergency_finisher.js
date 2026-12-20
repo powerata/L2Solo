@@ -75,13 +75,18 @@ bot.fetchCollectiveAtkSpd = () => 500;
 mob.fetchLocX = () => 600;
 assert.strictEqual(Finisher.evaluate(session, bot, mob), null, 'do not chase a dying target');
 bot.backpack.fetchTotalWeaponKind = () => 'Weapon.Bow';
-BotAI.executeCombat(session, bot, mob, output, { emergencyFinisher: true });
+Finisher.tryFinish(session, bot, mob, output, BotAI);
 assert.strictEqual(output.attacks.length, 3, 'a safe bow finisher must reach the attack executor');
 mob.fetchPassiveSkills = () => [{ fetchPassive: () => true, fetchSelfId: () => 4071, fetchLevel: () => 5 }];
 assert.strictEqual(Finisher.evaluate(session, bot, mob), null, '90% bow resistance turns one apparent hit into an unsafe long fight');
 mob.fetchPassiveSkills = () => [];
 bot.backpack.fetchTotalWeaponKind = () => 'Weapon.Sword';
 bot.fetchClassId = () => 10;
+mob.fetchLocX = () => 20;
+assert.equal(Finisher.evaluate(session, bot, mob), null, 'point-blank emergency finishing cannot authorize a mage swing');
+Finisher.tryFinish(session, bot, mob, output, BotAI);
+assert.equal(output.attacks.length, 3, 'an empty-mana mage cannot dispatch an emergency weapon hit');
+mob.fetchLocX = () => 600;
 bot.fetchMp = () => 10;
 const nuke = {
     fetchSelfId: () => 1234, fetchPassive: () => false, fetchSemantic: () => ({}),
@@ -90,7 +95,7 @@ const nuke = {
     fetchConsumedHp: () => 0, fetchHitTime: () => 1000
 };
 bot.skillset.skills = [nuke];
-BotAI.executeCombat(session, bot, mob, output, { emergencyFinisher: true });
+Finisher.tryFinish(session, bot, mob, output, BotAI);
 assert.strictEqual(output.skills[0]?.selfId, 1234, 'low-MP mage must use an affordable lethal nuke');
 nuke.fetchSemantic = () => ({ trait: 'fire' });
 mob.fetchHp = () => 100;

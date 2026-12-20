@@ -35,7 +35,7 @@ const ClanService = invoke('GameServer/Clan/ClanService');
 const ClanSimulationConfig = invoke('GameServer/Clan/ClanSimulationConfig');
 const Database = invoke('Database');
 const MarketTradeOverviewReader = invoke('MarketTradeOverviewReader');
-const ColdSimulationCoordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
+const EconomyCoordinator = invoke('GameServer/Bot/Population/EconomyCoordinator');
 const HotResourceCompetition = invoke('GameServer/Bot/AI/HotResourceCompetition');
 const ClanSocialRuntime = invoke('GameServer/Clan/ClanSocialRuntime');
 const HistoryDatabase = invoke('HistoryDatabase');
@@ -47,8 +47,7 @@ const { equipmentValue, liveEquipmentValue } = invoke('GameServer/Item/Equipment
 const WorldAreaCatalog = invoke('GameServer/World/WorldAreaCatalog');
 const WorldProjection = invoke('WorldObserver/WorldObserverProjection');
 // Main-thread cost of the open map: durations observer_dynamic (hot actors per
-// /world/changes poll), observer_changes, observer_status, observer_cold_change
-// (changed cold actors coalesced per poll), observer_json.
+// /world/changes poll), observer_changes, observer_status, observer_json.
 const Diagnostics = invoke('GameServer/Bot/Economy/EconomyDiagnostics');
 const MIME_TYPES = {
     '.html': 'text/html; charset=utf-8',
@@ -379,15 +378,7 @@ function compactHotBot(status, pkIds = new Set(), session = null) {
     };
 }
 
-let persistedPkIds = new Set();
-
-async function refreshPersistedPkIds() {
-    const rows = await Database.execute(['SELECT id FROM characters WHERE karma > 0', []], 'observer:pk-ids');
-    const previous = persistedPkIds;
-    persistedPkIds = new Set(rows.map(row => Number(row.id)));
-    return new Set([...previous, ...persistedPkIds]);
-}
-
+// Offline record formatters are separate from the live map and status stream.
 function compactStateBot(state, hotIds, leaderState = null) {
     if (hotIds.has(Number(state.characterId))) return null;
     const stats = state.stats || {};
@@ -399,7 +390,7 @@ function compactStateBot(state, hotIds, leaderState = null) {
     return {
         id: Number(state.characterId),
         name: state.name || 'Bot',
-        phase: state.phase || 'cold',
+        phase: state.phase || 'hot',
         level: Number(state.level || 1),
         classId,
         className: className(classId),
@@ -436,7 +427,7 @@ function compactStateBot(state, hotIds, leaderState = null) {
         updatedAt: state.updatedAt || 0,
         staticService: BotServiceIdentity.isStaticService(state),
         isPk: state.karma !== undefined ? Number(state.karma) > 0
-            : persistedPkIds.has(Number(state.characterId)) || state.activity === 'pk_hunting'
+            : Number(state.karma || 0) > 0 || state.activity === 'pk_hunting'
     };
 }
 
@@ -461,9 +452,6 @@ const projectionRuntime = {
     initialized: false,
     initializing: null,
     dynamicKeys: new Set(),
-    pendingColdIds: new Set(),
-    coldReset: false,
-    unsubscribe: null
 };
 // Read through worldStatus().runtime.developerDiagnostics.observer.
 const observerStats = { clanContributionBuilds: 0, clanContributionReuses: 0 };
@@ -614,8 +602,8 @@ function clanOverviewQuery() {
         WITH member_projection AS MATERIALIZED (
             SELECT c.id, c.clanId, c.level, c.isOnline,
                    CASE WHEN ${CLAN_BOT_MEMBER_SQL} THEN 1 ELSE 0 END AS isBot,
-                   CASE WHEN c.isOnline = 1 OR life.phase = 'hot' THEN 1 ELSE 0 END AS isOnlineNow,
-                   CASE WHEN life.phase = 'hot' THEN 1 ELSE 0 END AS isHot
+                   c.isOnline AS isOnlineNow,
+                   CASE WHEN c.isOnline = 1 AND life.phase = 'hot' THEN 1 ELSE 0 END AS isHot
             FROM characters c
             LEFT JOIN bot_life_state life ON life.characterId = c.id
             WHERE c.clanId != 0
@@ -726,6 +714,7 @@ function compactClanStrategy(value) {
         clan_hall: 'Acquire a residence and fund its maintenance', maintain: 'Continue personal progression and preserve clan resources'
     };
     return { objective: value.objective, label: Policy.LABELS[value.objective], description: descriptions[value.objective],
+        announcement: typeof value.announcement === 'string' ? value.announcement.slice(0, 152) : null,
         status: ['active', 'completed', 'blocked'].includes(value.status) ? value.status : 'active',
         progress: clanNumber(value.progress), required: clanNumber(value.required), unit: String(value.unit || 'milestone').slice(0, 32),
         percent: Math.max(0, Math.min(100, clanNumber(value.percent))),
@@ -836,7 +825,8 @@ async function clanSnapshot() {
         summary.levels[clan.level] = (summary.levels[clan.level] || 0) + 1;
         return summary;
     }, { members: 0, bots: 0, players: 0, online: 0, autonomous: 0, playerManaged: 0, levels: {} });
-    return { generatedAt: Date.now(), total: clans.length, totals, clans };
+    const aiBudget = invoke('GameServer/Bot/AI/OpenRouterGateway').budgetStatus();
+    return { generatedAt: Date.now(), total: clans.length, totals, clans, aiBudget };
 }
 
 // The directory is shared by every open tab's 10 s poll and by each clan card
@@ -899,7 +889,7 @@ function compactClanMember(row, hotEntry = null, leaderId = 0) {
     const area = hot?.area || WorldAreaCatalog.publicArea(WorldAreaCatalog.resolve(loc));
     const inventory = InventorySummary.read(row.inventorySummary);
     const equipment = coldEquipmentValue({ inventory, stats });
-    const online = !!hot || Number(row.isOnline) === 1 || String(row.phase || '') === 'hot';
+    const online = !!hot || !isBot && Number(row.isOnline) === 1;
     return {
         id,
         name: hot?.name || String(row.name || ''),
@@ -908,7 +898,7 @@ function compactClanMember(row, hotEntry = null, leaderId = 0) {
         isBot,
         isLeader: id === Number(leaderId),
         online,
-        phase: hot ? 'hot' : isBot ? String(row.phase || 'cold') : online ? 'player' : 'offline',
+        phase: hot ? 'hot' : online ? 'player' : 'offline',
         level: clanNumber(hot?.level || row.level || row.lifeLevel, 1),
         classId,
         className: hot?.className || className(classId),
@@ -1085,6 +1075,7 @@ async function clanDetail(clanId) {
     return {
         generatedAt: Date.now(),
         clan: overview,
+        resources: require('../GameServer/Clan/ClanResources').inspect(id),
         crestGenerationEnabled: ClanCrestGeneration.enabled(),
         crestMonogramColors: monogramColors,
         automaticCraft: compactClanCraftPlan(clanState.goal, members, warehouse, craftKnowledge),
@@ -1782,7 +1773,7 @@ function actorEconomy(state, session = null) {
     // A near body's held decision (its stats packet and leaf), a far bot's card.
     const held = session ? DecisionEvents.held(session) : null;
     const stats = { ...state?.stats, ...session?.decisionStats, ...held?.statsPacket };
-    const decision = !session && state ? invoke('GameServer/Bot/Population/ColdSimulationCoordinator').economyDecisions.inspect(state) : null;
+    const decision = !session && state ? invoke('GameServer/Bot/Population/EconomyCoordinator').economyDecisions.inspect(state) : null;
     const activity = held ? held.network?.activity : decision?.activity;
     return ActorEconomy.project({ ...state, stats,
         adena: session?.actor?.backpack?.fetchTotalAdena?.() ?? state?.adena }, { itemFor: observerItem, wishName: observerWishName, activity });
@@ -1966,7 +1957,7 @@ function compactColdDetail(state, leaderState = null) {
         clan: compactActorClan(state),
         classId,
         className: className(classId),
-        phase: state.phase || 'cold',
+        phase: state.phase || 'hot',
         mode: state.activity || 'hunting',
         intent: coldIntent(state),
         region: compact.region,
@@ -2030,62 +2021,25 @@ function buildSyntheticEvents(bots) {
         });
 }
 
-function mapCooperatively(items, mapper, sliceBudgetMs = 4) {
-    const values = Array.isArray(items) ? items : [];
-    const result = [];
-    let index = 0;
-
-    return new Promise((resolve) => {
-        const runSlice = () => {
-            const deadline = Date.now() + Math.max(1, Number(sliceBudgetMs) || 1);
-            while (index < values.length && Date.now() < deadline) {
-                result.push(mapper(values[index], index));
-                index += 1;
-            }
-
-            if (index >= values.length) {
-                resolve(result);
-                return;
-            }
-
-            // Observer work is diagnostic and must yield to game/network
-            // callbacks between chunks. A full 1776-bot snapshot can otherwise
-            // occupy the main event loop long enough to look like player lag.
-            setImmediate(runSlice);
-        };
-
-        runSlice();
-    });
-}
-
+// Sample only registered actors. Work in short slices so the observer
+// cannot hold a full population's worth of status calculations on one turn.
 async function collectWorldActors() {
-    await refreshPersistedPkIds();
-    const BotManager = invoke('GameServer/Bot/BotManager');
-    const LifeState = invoke('GameServer/Bot/Population/BotLifeState');
-
-    const pkHotIds = new Set(BotManager.sessions
-        .filter((session) => isPkActor(session.actor))
-        .map((session) => Number(session.actor.fetchId())));
-    const hotBots = BotManager.getAllBotStatuses()
-        .filter((status) => status && status.available)
-        .map((status) => compactHotBot(
-            status,
-            pkHotIds,
-            BotManager.findSessionById(Number(status.id))
-        ));
-    const hotIds = new Set(hotBots.map((bot) => Number(bot.id)));
-    // Every cached state: a cut here silently hid the least recently written
-    // bots from the map while PopulationStatus counted them.
-    const states = LifeState.everyState();
-    const stateById = new Map(states.map((state) => [Number(state.characterId), state]));
-    const stateBots = (await mapCooperatively(states, (state) => compactStateBot(
-        state,
-        hotIds,
-        stateById.get(coldLeaderId(state))
-    ))).filter(Boolean);
-    const bots = [...hotBots, ...stateBots];
+    const manager = invoke('GameServer/Bot/BotManager');
+    const bots = [], pkIds = new Set();
+    let started = performance.now(), busyMs = 0;
+    for (const session of manager.sessions.slice()) {
+        if (!session.actor || session.populationStaging || session.actor.fetchIsOnline?.() === false) continue;
+        if (isPkActor(session.actor)) pkIds.add(Number(session.actor.fetchId()));
+        const status = manager.getBotStatus(session);
+        if (status?.available) bots.push(compactHotBot(status, pkIds, session));
+        if (performance.now() - started >= 4) {
+            busyMs += performance.now() - started;
+            await new Promise(resolve => setImmediate(resolve));
+            started = performance.now();
+        }
+    }
     const players = playerCharacterSessions().map(compactPlayer);
-    return { hotBots, bots, players, states, stateById };
+    return { hotBots: bots, bots, players, busyMs: busyMs + performance.now() - started };
 }
 
 function projectionActor(actor, kind) {
@@ -2121,58 +2075,11 @@ function projectionRow(actor) {
     return PROJECTION_FIELDS.map((field) => actor[field] ?? null);
 }
 
-function bindColdProjection() {
-    if (projectionRuntime.unsubscribe) return;
-    const LifeState = invoke('GameServer/Bot/Population/BotLifeState');
-    // Native worker receipts publish the cache directly; subscribeChanges is
-    // only the main-thread path that also sends changes back to the worker.
-    // Keep ids, not historical state objects, and compact the latest row once
-    // per poll even if several receipts arrive while the Observer is idle.
-    projectionRuntime.unsubscribe = LifeState.subscribePublications(({ characterId, kind }) => {
-        if (kind === 'reset') projectionRuntime.coldReset = true;
-        else if (Number(characterId) > 0) projectionRuntime.pendingColdIds.add(Number(characterId));
-    });
-    // A member's shown leader is the party row's (coldLeaderId): members write first,
-    // so a poll between the two writes would keep the old name without this.
-    BackgroundPartyState.subscribeChanges((party, previous) => {
-        if (Number(previous?.leaderId || 0) === Number(party.leaderId)) return;
-        for (const id of party.memberIds) projectionRuntime.pendingColdIds.add(Number(id));
-    });
-}
-
-function refreshColdProjection() {
-    if (projectionRuntime.coldReset) {
-        for (const actor of WorldProjection.snapshot().actors) {
-            if (actor.kind === 'bot') projectionRuntime.pendingColdIds.add(Number(actor.id));
-        }
-        projectionRuntime.coldReset = false;
-    }
-    if (!projectionRuntime.pendingColdIds.size) return;
-    const clock = Diagnostics.active() ? performance.now() : null;
-    const LifeState = invoke('GameServer/Bot/Population/BotLifeState');
-    const BotManager = invoke('GameServer/Bot/BotManager');
-    const upserts = [], removals = [], hotIds = new Set();
-    for (const id of projectionRuntime.pendingColdIds) {
-        if (BotManager.findSessionById(id)) continue;
-        const state = LifeState.cachedState(id);
-        if (!state) {
-            removals.push({ kind: 'bot', id });
-            continue;
-        }
-        const actor = compactStateBot(state, hotIds, LifeState.cachedState(coldLeaderId(state)));
-        if (actor) upserts.push(projectionActor(actor, 'bot'));
-    }
-    projectionRuntime.pendingColdIds.clear();
-    WorldProjection.apply({ upserts, removals });
-    if (clock !== null) Diagnostics.duration('observer_cold_change', performance.now() - clock);
-}
-
 async function ensureWorldProjection() {
     if (projectionRuntime.initialized) return WorldProjection.snapshot();
     if (projectionRuntime.initializing) return projectionRuntime.initializing;
     // Subscribe before the cooperative bootstrap captures its rows, so a
     // publication during collection is reconciled before returning the frame.
-    bindColdProjection();
     projectionRuntime.initializing = collectWorldActors().then(({ bots, players }) => {
         const actors = [
             ...bots.map((actor) => projectionActor(actor, 'bot')),
@@ -2193,54 +2100,22 @@ async function ensureWorldProjection() {
 
 async function refreshDynamicProjection() {
     await ensureWorldProjection();
-    // Main-thread time only: the persisted PK read between the two halves is
-    // its own Database operation (observer:pk-ids).
-    let clock = Diagnostics.active() ? performance.now() : null;
-    let busyMs = 0;
-    const BotManager = invoke('GameServer/Bot/BotManager');
-    const LifeState = invoke('GameServer/Bot/Population/BotLifeState');
-    const pkHotIds = new Set(BotManager.sessions
-        .filter((session) => isPkActor(session.actor))
-        .map((session) => Number(session.actor.fetchId())));
-    const hot = BotManager.getAllBotStatuses()
-        .filter((status) => status && status.available)
-        .map((status) => projectionActor(compactHotBot(
-            status,
-            pkHotIds,
-            BotManager.findSessionById(Number(status.id))
-        ), 'bot'));
-    const players = playerCharacterSessions().map((session) => projectionActor(compactPlayer(session), 'player'));
+    const { bots, players: people, busyMs } = await collectWorldActors();
+    const clock = Diagnostics.active() ? performance.now() : null;
+    const hot = bots.map(actor => projectionActor(actor, 'bot'));
+    const players = people.map(actor => projectionActor(actor, 'player'));
     const nextDynamicKeys = new Set([
         ...hot.map((actor) => `bot:${Number(actor.id)}`),
         ...players.map((actor) => `player:${Number(actor.id)}`)
     ]);
     const upserts = [...hot, ...players];
-    if (clock !== null) busyMs += performance.now() - clock;
-    const pkIds = await refreshPersistedPkIds();
-    if (clock !== null) clock = performance.now();
-    for (const id of pkIds) {
-        if (nextDynamicKeys.has(`bot:${id}`)) continue;
-        const state = LifeState.cachedState(id);
-        if (!state) continue;
-        const actor = compactStateBot(state, new Set(), LifeState.cachedState(coldLeaderId(state)));
-        if (actor) upserts.push(projectionActor(actor, 'bot'));
-    }
     const removals = [];
-    projectionRuntime.dynamicKeys.forEach((key) => {
-        if (nextDynamicKeys.has(key)) return;
-        const [kind, rawId] = key.split(':');
-        const id = Number(rawId);
-        if (kind === 'bot') {
-            const state = LifeState.cachedState(id);
-            if (state) {
-                const actor = compactStateBot(state, new Set(), LifeState.cachedState(coldLeaderId(state)));
-                if (actor) upserts.push(projectionActor(actor, 'bot'));
-                else removals.push({ kind, id });
-            } else removals.push({ kind, id });
-        } else removals.push({ kind, id });
-    });
+    for (const key of projectionRuntime.dynamicKeys) {
+        if (nextDynamicKeys.has(key)) continue;
+        const [kind, id] = key.split(':');
+        removals.push({ kind, id: Number(id) });
+    }
     projectionRuntime.dynamicKeys = nextDynamicKeys;
-    refreshColdProjection();
     const applied = WorldProjection.apply({ upserts, removals });
     if (clock !== null) Diagnostics.duration('observer_dynamic', busyMs + performance.now() - clock);
     return applied;
@@ -2273,64 +2148,30 @@ function worldStatus() {
     const diagnostics = PopulationConfig.developerDiagnostics === true;
     const clock = diagnostics ? performance.now() : null;
     const memory = diagnostics ? process.memoryUsage() : null;
-    const cold = diagnostics ? ColdSimulationCoordinator.snapshot() : null;
+    const economy = diagnostics ? EconomyCoordinator.snapshot() : null;
     // Coordinator retains the last worker packet across a restart. A new
     // ready/catalog handoff must finish before those stage fields are usable.
-    const worker = cold?.ready === true && cold.snapshotsLoaded === true ? cold.worker : null;
-    const commitQueue = worker ? cold.queue : null;
+    const worker = economy?.ready === true && economy.snapshotsLoaded === true ? economy.worker : null;
     const status = {
         epoch: WORLD_EPOCH,
         generatedAt: Date.now(),
         uptimeMs: Math.round(process.uptime() * 1000),
         raidBosses: raidBossSnapshot(),
         population: PopulationStatus.counts(),
-        coldCompetition: cold ? cold.worker?.competition || null : null,
-        coldCompetitionActions: cold ? cold.competitionActions || null : null,
         hotCompetitionActions: diagnostics ? HotResourceCompetition.report : null,
         clanSocial: diagnostics ? ClanSocialRuntime.summary() : null,
         runtime: memory ? {
             heapUsedMb: Math.round(memory.heapUsed / 1024 / 1024),
             rssMb: Math.round(memory.rss / 1024 / 1024),
-            // The existing heartbeat's heap head excludes claimed work;
-            // dirty proposals are already included in inFlight. Native age
-            // readings are retained; generatedAt also dates this cached view.
-            coldWorker: cold ? {
-                epoch: cold.epoch ?? null,
-                ready: cold.ready ?? null,
-                snapshotsLoaded: cold.snapshotsLoaded ?? null,
-                heartbeatAgeMs: cold.heartbeatAgeMs ?? null,
-                lastLoopAt: worker?.lastLoopAt ?? null,
-                states: worker?.states ?? null,
-                heap: worker?.heap ?? null,
-                queueHead: worker?.queueHead ? {
-                    kind: worker.queueHead.kind ?? null,
-                    alarmKind: worker.queueHead.alarmKind ?? null,
-                    dueAt: worker.queueHead.dueAt ?? null,
-                    overdue: worker.queueHead.overdue ?? null,
-                    ageMs: worker.queueHead.ageMs ?? null,
-                    current: worker.queueHead.current ?? null
-                } : null,
-                inFlight: worker?.inFlight ?? null,
-                inFlightAgeMs: worker?.inFlightAgeMs ?? null,
-                dirty: worker?.dirty ?? null,
-                dirtyAgeMs: worker?.dirtyAgeMs ?? null,
-                commanding: worker?.commanding ?? null,
-                commandingAgeMs: worker?.commandingAgeMs ?? null,
-                maxInFlight: worker?.maxInFlight ?? null,
-                paused: worker?.paused ?? null,
-                stopping: worker?.stopping ?? null,
-                commitQueue: commitQueue ? {
-                    depth: commitQueue.depth ?? null,
-                    oldestMs: commitQueue.oldestMs ?? null,
-                    p0: commitQueue.p0 ?? null,
-                    p1: commitQueue.p1 ?? null,
-                    p2: commitQueue.p2 ?? null
-                } : null
+            economyWorker: economy ? {
+                epoch: economy.epoch, ready: economy.ready, snapshotsLoaded: economy.snapshotsLoaded,
+                heartbeatAgeMs: economy.heartbeatAgeMs, states: worker?.states ?? null,
+                decisions: economy.nearDecisions || null
             } : null,
-            heap: PopulationStatus.heaps({ coldWorker: cold.worker }),
+            heap: PopulationStatus.heaps({ economyWorker: economy.worker }),
             developerDiagnostics: {
                 main: Diagnostics.metrics(),
-                worker: cold.worker?.developerDiagnostics || null,
+                worker: economy.worker?.developerDiagnostics || null,
                 transport: HistoryDatabase.stats().decisionTrace || { enabled: false },
                 observer: observerDiagnostics()
             },
@@ -2448,8 +2289,6 @@ async function snapshot() {
         classes: classCatalog(),
         raidBosses: raidBossSnapshot(),
         population: PopulationStatus.counts(),
-        coldCompetition: (invoke('GameServer/Bot/Population/PopulationConfig').developerDiagnostics === true) ? invoke('GameServer/Bot/Population/ColdSimulationCoordinator').snapshot().worker?.competition || null : null,
-        coldCompetitionActions: (invoke('GameServer/Bot/Population/PopulationConfig').developerDiagnostics === true) ? invoke('GameServer/Bot/Population/ColdSimulationCoordinator').snapshot().competitionActions || null : null,
         runtime: memory ? {
             heapUsedMb: Math.round(memory.heapUsed / 1024 / 1024),
             rssMb: Math.round(memory.rss / 1024 / 1024),
@@ -2514,31 +2353,7 @@ async function botDetail(characterId) {
         return status?.available ? compactHotDetail(status, hotSession) : null;
     }
 
-    const LifeState = invoke('GameServer/Bot/Population/BotLifeState');
-    const state = await LifeState.findByCharacterId(id);
-    if (!state) return null;
-    if (PopulationConfig.developerDiagnostics) await invoke('GameServer/Social/InteractionMemoryRuntime').ensureMany([id]);
-
-    const leaderId = coldLeaderId(state);
-    let leaderState = leaderId === id ? state : null;
-    if (leaderId && !leaderState) {
-        const leaderSession = BotManager.findSessionById(leaderId);
-        if (leaderSession?.actor) {
-            const leaderStatus = BotManager.getBotStatus(leaderSession);
-            leaderState = {
-                characterId: leaderId,
-                name: leaderSession.actor.fetchName(),
-                level: leaderSession.actor.fetchLevel(),
-                phase: 'hot',
-                party: { role: leaderStatus?.role || null },
-                stats: { classId: leaderSession.actor.fetchClassId?.(), role: leaderStatus?.role || null }
-            };
-        } else {
-            leaderState = await LifeState.findByCharacterId(leaderId);
-        }
-    }
-    const rows = await Database.execute(['SELECT karma, pvp, pk FROM characters WHERE id = ?', [id]]);
-    return compactColdDetail({ ...state, karma: Number(rows[0]?.karma || 0), pvp: rows[0]?.pvp, pk: rows[0]?.pk }, leaderState);
+    return null;
 }
 
 async function actorDetail(kind, characterId) {
@@ -2819,7 +2634,12 @@ function serveWorldReads(request, response, url) {
 
     if (url.pathname === '/observer/api/clans/wars') {
         if (request.method !== 'GET') { response.writeHead(405, { Allow: 'GET' }); response.end(); return true; }
-        cachedClanWarSnapshot().then(data => sendJson(response, data))
+        // The shared history stays cached. Only the open clan needs a fresh
+        // resource snapshot and it can be read entirely from live memory.
+        const resourceClanId = Number(url.searchParams.get('resources'));
+        cachedClanWarSnapshot().then(data => sendJson(response, Number.isSafeInteger(resourceClanId) && resourceClanId > 0
+            ? { ...data, resourceClanId, resources: require('../GameServer/Clan/ClanResources').inspect(resourceClanId) }
+            : data))
             .catch(err => sendJson(response, { error: err.message }, 500));
         return true;
     }

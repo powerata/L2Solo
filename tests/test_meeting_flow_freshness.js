@@ -74,7 +74,7 @@ const native = require('./helpers/workerEconomyDecision');
     assert.deepEqual(packed.dependencies, prepared.request.dependencies, 'flow revisions survive the bounded native transport');
     const board = new BoardIndex({ groupOf: Market.counterOf }); board.put(recordOf(boardRows[0][1]));
     const Life = invoke('GameServer/Bot/Population/BotLifeState'), Afk = invoke('GameServer/AfkTrade/AfkTradeService');
-    const Coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
+    const Coordinator = invoke('GameServer/Bot/Population/EconomyCoordinator');
     const before = { cachedState: Life.cachedState, boardIndex: Afk.boardIndex };
     const host = { workerEpoch: 'flow-proof', worker: {}, stopping: false };
     const proof = { characterId: state.characterId, epoch: host.workerEpoch, worker: host.worker,

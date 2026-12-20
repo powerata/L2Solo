@@ -46,6 +46,7 @@ const item = 'Sword of Revolution';
 const npc = 'Cave Servant Archer';
 const merchant = 'Trader $&';
 const fixtures = {
+    ru: ['Ты где?', 'Возьмете в пати?', 'за мной', 'не иди за мной', 'фармлю'],
     pt: ['Onde você está?', 'Posso entrar no seu grupo?', 'me siga', 'não me siga', 'caçando'],
     fr: ['Où es-tu ?', 'Puis-je rejoindre ton groupe ?', 'suis-moi', 'ne me suis pas', 'à la chasse'],
     es: ['¿Dónde estás?', '¿Puedo unirme a tu grupo?', 'sígueme', 'no me sigas', 'cazando']
@@ -55,7 +56,7 @@ const initial = config.speechLanguage;
 try {
     for (const [locale, [where, join, follow, negative, activity]] of Object.entries(fixtures)) {
         config.speechLanguage = locale;
-        const language = { pt: 'Brazilian Portuguese', fr: 'French', es: 'Spanish' }[locale];
+        const language = { ru: 'Russian', pt: 'Brazilian Portuguese', fr: 'French', es: 'Spanish' }[locale];
         assert.ok(dialogueStyle().includes('in natural ' + language + ','));
         const translations = require('../src/GameServer/Bot/AI/speech/' + locale + '.json');
         for (const english of authored) assert.ok(translations[english]?.trim(), locale + ' missing ' + english);
@@ -71,7 +72,7 @@ try {
         assert.ok(Takeover.isJoinRequest(join));
         assert.ok(Party.isRequest(join));
         assert.equal(Language.formatAlternatives(['Meriel', 'Luna']),
-            { pt: 'Meriel ou Luna', fr: 'Meriel ou Luna', es: 'Meriel o Luna' }[locale]);
+            { ru: 'Meriel или Luna', pt: 'Meriel ou Luna', fr: 'Meriel ou Luna', es: 'Meriel o Luna' }[locale]);
         assert.equal(Language.intentText('Meriel, ' + follow, state.name), 'follow');
         assert.equal(Language.intentText(negative, state.name), negative);
         const lines = Speech.lines('town.equipment-market-selected', { seller: merchant, item });
@@ -80,10 +81,40 @@ try {
         assert.ok(Voice.line('trade.sell', {}, { goods: item, town: 'Giran' }).includes(item));
         assert.ok(Language.speech('{0} is up on {1}.', 'Wind Walk', 'Meriel').includes('Wind Walk'));
     }
+    config.speechLanguage = 'ru';
+    assert.match(dialogueStyle(), /18\+.*троллинг/);
+    assert.equal(Language.intentText('Мерил, ХИЛЬ ПЛИЗ!', 'Bot_Мерил'), 'heal');
+    assert.equal(Language.intentText('бафни'), 'buff');
+    assert.equal(Language.intentText('возьмёте в пати?'), 'can I join your party');
+    assert.equal(Language.intentText('ты  где?'), 'where');
+    assert.equal(Language.intentText('покажи лавку'), 'update shop');
+    assert.equal(Language.intentText('по рукам'), 'accept');
+    assert.equal(Language.intentText('не беру'), 'decline');
+    assert.equal(Language.intentText('не хиль'), 'не хиль');
+    assert.equal(Language.intentText('стои'), 'стои');
+    assert.ok(Party.isArrivalRequest('Подойди ко мне!'));
+    const knowledge = invoke('GameServer/Bot/AI/BotDialogueKnowledge');
+    assert.equal(knowledge.readForQuestion('Мерил, какие у нас планы по развитию клана?').topic, 'clan');
+    assert.equal(knowledge.readForQuestion('КЛ, какие планы?', 'clan_chat').topic, 'clan');
+    assert.equal(knowledge.readForQuestion('Какие планы?'), null);
+    assert.equal(knowledge.readForQuestion('На что копишь?').topic, 'goals');
+    assert.equal(knowledge.readForQuestion('Кто рядом?').action, 'look_around');
+    assert.equal(knowledge.readForQuestion('Кто рядом? Бафни меня.'), null);
+    const lines = require('../src/GameServer/Bot/AI/speech/ru.voices.json');
+    for (const [topic, variants] of Object.entries(lines)) {
+        const allowed = new Set((Speech.voices[topic] || []).flatMap(([, template]) => tokens(template)));
+        assert.ok(topic === 'local.insult' || Speech.voices[topic], topic);
+        for (const [, phrase] of variants) {
+            assert.ok(tokens(phrase).every(token => allowed.has(token)), phrase);
+            assert.ok(phrase.replace(/\{\w+\}/g, 'LongExampleName').length <= 120, phrase);
+        }
+    }
+    assert.equal(Language.formatList(['А', 'Б', 'В']), 'А, Б и В');
+    assert.equal(Language.formatNumber(72863), '72\u00a0863');
     for (const value of ['en', 'unsupported']) {
         config.speechLanguage = value;
         assert.ok(dialogueStyle().includes('in natural English,'));
         assert.equal(Remote.fallbackReply(state, {}, 'where?'), "Bot_Meriel here. I'm hunting near Cruma Tower.");
     }
 } finally { config.speechLanguage = initial; }
-console.log('Bot speech languages passed for ' + authored.size + ' authored lines and all four server settings.');
+console.log('Bot speech languages passed for ' + authored.size + ' authored lines and all five server settings.');

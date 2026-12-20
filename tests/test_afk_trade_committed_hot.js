@@ -27,10 +27,7 @@ const fixtureDatabaseMethods = { ...fixtureDatabase };
                 [id, account, name, classId, level]]);
         }
 
-        // H1 follow-up: an AFK trade commits, but the bot went hot while the cold job
-        // awaited it, so no cold state is synced (the actor holds the result). The
-        // job counts the trade as done, writes nothing for the bot and stops selling
-        // from a bag that is the actor's now.
+        // Once the first trade commits, only the actor knows what remains in the bag.
         const DataCache = invoke('GameServer/DataCache');
         const Database = invoke('Database');
         const AfkTrade = invoke('GameServer/AfkTrade/AfkTradeService');
@@ -41,7 +38,7 @@ const fixtureDatabaseMethods = { ...fixtureDatabase };
         DataCache.init();
 
         const seller = {
-            characterId: 91, accountName: 'bot91', name: 'Seller91', level: 30, adena: 100, phase: 'cold', activity: 'shopping',
+            characterId: 91, accountName: 'bot91', name: 'Seller91', level: 30, adena: 100, phase: 'hot', activity: 'shopping',
             currentRegion: 'Giran', inventory: { 57: { selfId: 57, name: 'Adena', amount: 100 },
                 1864: { selfId: 1864, name: 'Stem', amount: 10 }, 1865: { selfId: 1865, name: 'Varnish', amount: 10 } },
             stats: {}, loc: { locX: 1, locY: 2, locZ: 3 }, vitals: {}, timing: {}
@@ -69,24 +66,17 @@ const fixtureDatabaseMethods = { ...fixtureDatabase };
 
             await BotLifeState.upsertState({ ...seller, phase: 'hot' }, 'hot_activation');
             const result = await BuyStore.sellToBestBuyer(seller, 'Giran');
-            assert.strictEqual(result.sold, true, 'a sale committed with a bot that went hot is a sale');
+            assert.strictEqual(result.sold, true, 'the actor owns the committed sale');
             assert.deepStrictEqual(sales, [1864], 'the job stops selling from the actor\'s bag');
-            assert.strictEqual(BotLifeState.snapshot(91).phase, 'hot', 'nothing cold is written over the hot row');
+            assert.strictEqual(BotLifeState.snapshot(91).phase, 'hot', 'the seller remains live');
             assert.strictEqual(result.state, seller, 'the job keeps its own state');
 
-            // Activated after the sync's own hot check: the sync hands back a pending
-            // cold state, the bot is hot all the same and the job stops.
-            const lateHot = { ...seller, characterId: 93, name: 'Seller9193' };
-            await BotLifeState.upsertState({ ...lateHot, phase: 'hot' }, 'hot_activation');
-            assert.deepStrictEqual(AfkTrade.committedTrade({ coldState: { ...lateHot, phase: 'cold' } }, 93),
-                { committed: true, hot: true, state: null }, 'a hot bot is hot even when a cold state came back');
-
-            // A cold seller whose sync is lost is a failed sale, as before.
-            await BotLifeState.upsertState({ ...seller, characterId: 92, phase: 'cold', name: 'Seller9192' }, 'seed');
-            sales.length = 0;
-            const lost = await BuyStore.sellToBestBuyer({ ...seller, characterId: 92, name: 'Seller9192' }, 'Giran');
-            assert.strictEqual(lost.sold, false, 'a lost sync of a cold seller is no sale');
-            assert.strictEqual(sales.length, 2);
+            const pending = AfkTrade.committedTrade({ pending: true }, 91);
+            assert.equal(pending.committed, false);
+            assert.equal(pending.pending, true);
+            assert.equal(pending.state, BotLifeState.cachedState(91));
+            assert.equal(AfkTrade.committedTrade(null, 91).committed, false, 'no receipt means no sale');
+            assert.equal(AfkTrade.committedTrade({ ok: false }, 91).committed, false, 'a refusal is not a sale');
             console.log('AFK trade committed with a hot bot checks passed');
         }
 

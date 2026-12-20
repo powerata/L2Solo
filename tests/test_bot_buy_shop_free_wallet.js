@@ -1,4 +1,5 @@
 'use strict';
+process.env.BOT_GLOBAL_MARKET = 'false'; // Conditional alternatives use the free wallet.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 require('./helpers/databaseIsolation');
@@ -16,7 +17,7 @@ const id = 9411, cash = 35013, reserved = 8690025;
 const line = (selfId, count, price, extra = {}) => ({ selfId, count, price, enchant: 0, ...extra });
 const intent = (itemId, amount, price) => ({ key: 'power:192:14', itemId, amount, price, valueHours: 100, valueRate: 1 });
 const bids = () => Afk.ownerRecords(id).filter(row => row.kind === 'buy_ad');
-const shop = () => Afk.findOwnerProjection(id)?.shop;
+const shop = () => Afk.findOwnerShop(id);
 const wallet = async () => Native.amount(await DB.fetchItems(id), 57);
 
 (async () => {

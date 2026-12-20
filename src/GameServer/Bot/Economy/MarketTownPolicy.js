@@ -216,7 +216,7 @@ function saleTown(state, timestamp = Date.now()) {
     if (Karma.closesTowns(state?.stats?.karma)) return { town: Karma.TOWN_NAME, shopTown: null };
     const buyerTown = invoke('GameServer/Bot/Economy/ColdMarketBuyStoreService').bestTownFor(state)?.town;
     if (buyerTown) return { town: buyerTown, shopTown: null };
-    const shop = invoke('GameServer/AfkTrade/AfkTradeService').findOwnerProjection(state?.characterId)?.shop;
+    const shop = invoke('GameServer/AfkTrade/AfkTradeService').findOwnerShop(state?.characterId);
     if (shop?.town) return { town: shop.town, shopTown: null };
     return openingTown(state, ItemDisposition.saleCandidates(state), timestamp);
 }

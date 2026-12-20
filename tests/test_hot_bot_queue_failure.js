@@ -1,6 +1,7 @@
 process.env.BOT_DEVELOPER_DIAGNOSTICS = 'true'; // This fixture inspects optional developer metrics.
 const assert = require('assert');
 require('../src/Global');
+invoke('GameServer/Bot/Population/PopulationConfig').speechLanguage = 'en';
 
 const BotAI = invoke('GameServer/Bot/BotAI');
 const BotBrain = invoke('GameServer/Bot/AI/BotBrain');

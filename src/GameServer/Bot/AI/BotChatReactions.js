@@ -24,10 +24,7 @@ function delay() { return 2500 + Math.floor(Math.random() * 3500); }
 
 function eligible(source) {
     if (!id(source) || !name(source)) return false;
-    if (!source.actor) {
-        return source.phase === 'cold' && ['hunting', 'resting', 'grouped'].includes(source.activity) &&
-            Number(source.vitals?.hp || 0) > 0 && !source.stats?.travel;
-    }
+    if (!source.actor) return false;
     const actor = source.actor;
     return (source.botSession === true || String(source.accountId || '').startsWith('bot_')) &&
         source.aiActive !== false && actor.fetchIsOnline?.() !== false &&

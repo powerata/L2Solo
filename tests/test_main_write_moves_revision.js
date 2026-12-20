@@ -13,8 +13,8 @@ const Data = invoke('GameServer/DataCache');
 const Population = invoke('GameServer/Bot/Population/PopulationService');
 const PkDeathDrop = invoke('GameServer/Actor/Generics/PkDeathDrop');
 const Config = invoke('GameServer/Bot/Population/PopulationConfig');
-const { ColdSimulationCoordinator } = require('../src/GameServer/Bot/Population/ColdSimulationCoordinator');
-const Protocol = require('../src/GameServer/Bot/Population/ColdSimulationProtocol');
+const { EconomyCoordinator } = require('../src/GameServer/Bot/Population/EconomyCoordinator');
+const Protocol = require('../src/GameServer/Bot/Population/EconomyProtocol');
 
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'l2solo-main-write-revision-'));
 const ACCOUNT = 'bot_main_write_revision';
@@ -35,7 +35,7 @@ async function row(id) {
     return (await Database.execute(['SELECT * FROM bot_life_state WHERE characterId=?', [id]]))[0];
 }
 function coordinatorProbe() {
-    const coordinator = new ColdSimulationCoordinator();
+    const coordinator = new EconomyCoordinator();
     const sent = [];
     coordinator.worker = { postMessage() {} };
     coordinator.workerEpoch = 'main-write-revision';

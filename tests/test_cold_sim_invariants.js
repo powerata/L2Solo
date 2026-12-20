@@ -5,7 +5,7 @@ const path = require('path');
 // The cold simulation's conservation laws on a fixed sample: ten cells of the
 // spot table (a spot's species, a class line, a level, shots), each one
 // fighting and one dying several times, hunted through the generator's own
-// hunt for two hours at three seeds. A dead bot restarts 90 s after its death,
+// hunt for two hours at three seeds, five for the respawn case. A dead bot restarts 90 s after its death,
 // never later, and no bot sits down at a whole HP and MP bar (the tenth cell
 // hunts with the model's lifted admission, which fights only at a whole bar
 // when the gate refuses). Every hunt tiles its
@@ -116,7 +116,7 @@ const profiles = new Map(fixture.profiles.map((profile) => [String(profile.id), 
 // pass is recorded: the hunt first measures the shots and potions used on an endless
 // supply, and the row is its second pass on what that use buys. defect: wrappers
 // that re-introduce a defect ({ open, advance, result }).
-function recordHunt(cell, seed, defect = {}) {
+function recordHunt(cell, seed, defect = {}, unarmed = false) {
     const real = { resolveSolo: BR.resolveSolo, open: ColdClock.open, advance: ColdClock.advance, sit: ColdClock.sit, seated: ColdClock.seated };
     const steps = [];
     let step = null, pass = null;
@@ -185,9 +185,14 @@ function recordHunt(cell, seed, defect = {}) {
     const base = Decompose.speciesSpot(profiles.get(cell.spotId), cell.selfId);
     const spot = seed ? { ...base, id: `${base.id}#${seed}` } : base;
     const classId = Generator.classFor(cell.line, cell.level);
+    // Creation kits exist only for the starting classes. An Elven Wizard
+    // has already transferred and wears the generator's level kit.
+    const starter = invoke('GameServer/Knowledge/StarterItemCatalog');
+    const grants = starter.grants(invoke('GameServer/DataCache').newbieItems, classId);
+    const kit = unarmed ? bot => { bot.inventory = {}; } : grants.length ? Decompose.creationKit(classId) : null;
     let sum;
     try {
-        sum = Generator.hunt(spot, cell.line, cell.level, cell.form, HOURS, undefined, Decompose.creationKit(classId), classId, (name) => { pass = name; });
+        sum = Generator.hunt(spot, cell.line, cell.level, cell.form, HOURS, undefined, kit, classId, (name) => { pass = name; });
     } finally {
         Object.assign(BR, { resolveSolo: real.resolveSolo });
         Object.assign(ColdClock, { open: real.open, advance: real.advance, sit: real.sit, seated: real.seated });
@@ -196,14 +201,17 @@ function recordHunt(cell, seed, defect = {}) {
 }
 
 // Every cell at every seed under one defect: the violations by kind and a sample of each.
-function sweep(defect) {
+function sweep(defect, stopOnViolation) {
     const kinds = {}, sample = {}, balance = { hp: {}, mp: {}, startMinusEnd: { hp: 0, mp: 0 } };
     let hunts = 0, kills = 0, deaths = 0;
     const cells = {};
     for (const cell of fixture.cells) {
         const name = `${cell.spotId}/${cell.selfId} L${cell.level} line ${cell.line}`;
         cells[name] = { kills: 0, deaths: 0, respawnWaits: [], wholeBarSits: 0 };
-        for (let seed = 0; seed < SEEDS; seed++) {
+        // The mage's new rotation survives more fights. Exercise the same
+        // dangerous camp longer so five deaths still exercise the restart.
+        const seeds = cell.spotId === '-4_-20:f2' ? 5 : SEEDS;
+        for (let seed = 0; seed < seeds; seed++) {
             HuntLift.lift(lifted(cell));
             let hunt;
             try {
@@ -232,12 +240,23 @@ function sweep(defect) {
                 kinds[violation.kind] = (kinds[violation.kind] || 0) + 1;
                 sample[violation.kind] ||= `${name} seed ${seed} step ${violation.step}: ${violation.detail}`;
             }
+            // Only a deliberately broken simulation stops at a witness.
+            // The real simulation must finish every hunt without violations.
+            if (stopOnViolation && kinds[stopOnViolation]) return { kinds, sample, hunts, kills, deaths, balance, cells };
         }
     }
     return { kinds, sample, hunts, kills, deaths, balance, cells };
 }
 
 const started = Date.now();
+// Without a weapon the mage gets no shots. Admission must refuse the pull
+// even at full bars; an unsafe fight must never supply the conservation sample.
+const wizard = fixture.cells.find(c => c.line === '27' && c.level === 20 && c.selfId === 1124);
+let refusal;
+const unarmed = recordHunt(wizard, 0, { result(out) { refusal ??= out.debug?.reason; return out; } }, true);
+assert.equal(refusal, 'no_safe_solo_target');
+assert.equal(unarmed.sum.actions, 0);
+assert.equal(unarmed.sum.mobs, 0);
 const head = sweep();
 console.log(`head: ${head.hunts} hunts, ${head.kills} kills, ${head.deaths} deaths, violations ${JSON.stringify(head.kinds)}`);
 for (const line of Object.values(head.sample)) console.log(`  ${line}`);
@@ -258,7 +277,7 @@ const respawns = Object.values(head.cells).reduce((n, cell) => n + cell.respawnW
 assert.ok(respawns >= 5, `the restart is checked on five deaths or more (${respawns})`);
 
 // A party's death: two reference bots of line 2 at level 10 hunt 23_-29 on its
-// species 330 together through the party round for two hours, each member
+// species 330 together through the party round for three hours, each member
 // committed as the lifecycle commits it (its clock at its result's doneAt), the
 // party stepped at its due. A dead member restarts 90 s after its death too,
 // never 90 s after the party's next ordinary step.
@@ -285,7 +304,7 @@ function partyRespawnWaits() {
     Math.random = rng;
     const diedAt = new Map(), waits = [];
     try {
-        for (let due = START; due < START + HOURS * 3600000;) {
+        for (let due = START; due < START + 3 * 3600000;) {
             const { timestamp, elapsedMs } = ColdClock.step(members[0], due);
             const step = BPR.resolve({ party, members, spot, elapsedMs, timestamp, rng, spotHunters: 2 });
             const results = new Map(step.memberResults.map(({ state, result }) => [state.characterId, result]));
@@ -349,7 +368,7 @@ const defects = {
     } }, 'loot.slots']
 };
 for (const [name, [defect, kind]] of Object.entries(defects)) {
-    const broken = sweep(defect);
+    const broken = sweep(defect, kind);
     console.log(`${name}: violations ${JSON.stringify(broken.kinds)}`);
     assert.ok(broken.kinds[kind] > 0, `${name} breaks ${kind}`);
 }

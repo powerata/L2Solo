@@ -30,7 +30,7 @@ function member(characterId, classId, overrides = {}) {
         characterId,
         classId,
         level: 50,
-        phase: 'cold',
+        phase: 'hot',
         ...overrides
     };
 }

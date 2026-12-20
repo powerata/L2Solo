@@ -15,8 +15,6 @@ const CrafterShots = require('./helpers/crafterShotBoard'), crafterMarket = Craf
 Supply.useMarket(crafterMarket);
 const Funding = require('../src/GameServer/Bot/Economy/PurchaseFunding');
 const { RaidSupplyPreparation } = require('../src/GameServer/Bot/Population/RaidSupplyPreparation');
-const { lifecycleKind, ColdSimulationKernel } = require('../src/GameServer/Bot/Population/ColdSimulationKernel');
-const ColdClock = require('../src/GameServer/Bot/Population/ColdClock');
 const Catalog = invoke('GameServer/RaidBoss/RaidBossSourceCatalog');
 const at = Date.now();
 // A member's wallet holds its kit's reserve (the hours to a full bag at its spot) and its raid supplies.
@@ -29,7 +27,7 @@ function member(id, classId, level, weapon, healer = false) {
         slot: i + 1, name: Data.items.find(t => t.selfId === selfId).template.name }));
     items.push({ selfId: weapon === 3 ? 1835 : 1463, amount: 2500, slot: 0, equipped: 0 });
     const s = { characterId: id, name: `adventurer_${id}`, accountName: `bot_${id}`, level, classId,
-        adena: 300000, phase: 'cold', activity: 'hunting', party: { partyId: null }, updatedAt: at,
+        adena: 300000, phase: 'hot', activity: 'hunting', party: { partyId: null }, updatedAt: at,
         stats: { classId, coldCombat: { classId, skills: Combat.skillsFor({ classId, level }) } },
         inventory: Life.inventorySummaryFromItems(items) };
     const p = Combat.profileFor(s); s.vitals = { hp: p.maxHp, maxHp: p.maxHp, mp: p.maxMp, maxMp: p.maxMp };
@@ -49,7 +47,7 @@ async function run() {
     const dependencies = {
         life: {cachedState:id=>states.get(id), populationSeedStates:()=>[...states.values()],
             upsertState:async s=>{states.set(s.characterId,s);return s;}},
-        coordinator:{fenceBot:async()=>({ok:true}),notifyState:()=>{}},
+        coordinator:{fenceBot:async()=>({ok:true}),releaseFence:()=>{}},
         memory:{assess:()=>({ready:true,disposition:'neutral',effective:{hostility:0}})},
         market:{planPurchase:(_s,_id,n)=>({units:n,npc:n,cost:n*10,npcPrice:10,town:'Dion'}),tripFrom:()=>()=>0,
             acquire:async(s,item,n,terms)=>{purchases++;assert.equal(terms.raidPreparationId,s.stats.raidSupplyPreparation.id);
@@ -66,29 +64,12 @@ async function run() {
     assert(plan && states.size===9);
     assert([...states.values()].every(s=>!Policy.available(s,at)),'reservations exclude unrelated recruitment');
     const parked=states.get(4);
-    assert.equal(lifecycleKind(parked),'resolver');
-    const hold=invoke('GameServer/Bot/Population/BackgroundResolver').resolveSolo({state:parked,spot,timestamp:at});
-    assert.equal(hold.debug.fights,0);assert.equal(hold.materialize.exp,0);
-    // Parked, the bot waits for main's preparation, not a 30 s step: its own end is
-    // the reservation's expiry; a write of main (its party, cancel, errand trip) wakes it.
-    assert.equal(hold.nextResolveAt,plan.expiresAt,'a parked reservation holds to its expiry');
-    const inTown=invoke('GameServer/Bot/Population/BackgroundResolver').resolveSolo({state:{...parked,activity:'shopping'},spot,timestamp:at});
-    assert.equal(inTown.nextResolveAt,at+30000,'in town the purchase command keeps its retry');
-    const waiting={...await Life.prepareResolve({...parked,timing:{lastResolvedAt:at-60000}},hold,
-        {timestamp:at,persist:false,projectClassProgression:true}),simulation:{revision:1}};
-    const kernel=new ColdSimulationKernel({now:()=>at+60000,resolveSolo:()=>null});
-    kernel.upsert({state:waiting});
-    assert.deepEqual(kernel.dueCandidates(at+60000,4),[],'no step while the reservation waits');
-    const cancelled={...waiting,activity:'hunting',stats:{...waiting.stats,raidSupplyPreparation:null},
-        timing:{...waiting.timing,nextResolveAt:at+61000},simulation:{revision:2}};
-    kernel.upsert({state:cancelled});
-    assert.deepEqual(kernel.dueCandidates(at+61000,4).map(c=>c.characterId),[4],'main\'s cancel wakes it on its due');
-    assert.equal(ColdClock.step(cancelled,at+61000).elapsedMs,0,'the minute it waited is not hunted');
-    const expired=new ColdSimulationKernel({now:()=>plan.expiresAt,resolveSolo:()=>null});
-    expired.upsert({state:waiting});
-    assert.deepEqual(expired.dueCandidates(plan.expiresAt,4).map(c=>c.characterId),[4],'a missed write still ends at the expiry');
-    const resumed=invoke('GameServer/Bot/Population/BackgroundResolver').resolveSolo({state:waiting,spot,timestamp:plan.expiresAt});
-    assert.notEqual(resumed.debug.reason,'raid_supply_preparing','an expired reservation releases the bot');
+    assert.equal(parked.activity, 'party_wait');
+    assert.equal(Supply.occupation(parked, at + 60000).id, plan.id);
+    assert.equal(Supply.occupation(parked, plan.expiresAt), null, 'unused reservation expires on the native clock');
+    assert.equal(Supply.occupation({ ...parked, stats: { ...parked.stats, raidSupplyPreparation: null } }, at), null);
+    assert.equal(parked.exp, members[3].exp);
+    assert.deepEqual(parked.inventory, members[3].inventory, 'no combat or stock granted while awaiting supply');
     await prep.maintain(at); assert.equal(purchases,1);assert.equal(formed,0);
     await prep.maintain(at+1000);assert.equal(formed,0,'cannot form during purchase travel');
     prep.stop(); prep = new RaidSupplyPreparation(dependencies);await prep.start();
@@ -337,7 +318,7 @@ async function run() {
     await Native.character(DB,9751,'RaidSupply9751','bot_raid_supply');
     await DB.setItem(9751,{selfId:57,name:'Adena',amount:5000});
     let state=await Life.upsertState({...funded,characterId:9751,name:'RaidSupply9751',accountName:'bot_raid_supply',
-        phase:'cold',activity:'shopping',level:26,currentRegion:'Dion',loc:{x:0,y:0,z:0},timing:{},
+        phase:'hot',activity:'shopping',level:26,currentRegion:'Dion',loc:{x:0,y:0,z:0},timing:{},
         vitals:{hp:100,maxHp:100,mp:100,maxMp:100},
         inventory:Life.inventorySummaryFromItems(await DB.fetchItems(9751))},'raid_supply_fixture');
     const seller=Basket.sellerFor(2509,'Dion',18);

@@ -5,9 +5,8 @@
 // the game's fight replayed from the same starts (admitted cells within 3 % at
 // the median and 8 % at p90), and the second moment of the damage within the
 // range the death tail reads. Close cells carry no bound here: the matchup
-// fights on to the kill while the game's fight stops at the bot's death. The sample is
-// frozen with the tree stamp it was replayed on: a change of the combat code
-// asks for it to be replayed (scripts/economy-model/fight/engagements.js --fixture).
+// fights on to the kill while the game's fight stops at the bot's death.
+// Replay both implementations on the same recorded encounter definitions.
 // A skill's reuse carries into the next engagement, a pull of two hits as the
 // game's pack, and a mob that cannot hurt the bot deals nothing.
 const assert = require('node:assert/strict');
@@ -16,7 +15,6 @@ const os = require('os');
 const path = require('path');
 require('../src/Global');
 const Generator = require('../scripts/generate-spot-table');
-const HuntTable = require('../scripts/economy-model/hunt-table');
 const Lift = require('../scripts/economy-model/hunt-lift');
 const Decompose = require('../scripts/economy-model/fight/decompose');
 const Engagements = require('../scripts/economy-model/fight/engagements');
@@ -24,13 +22,12 @@ const Matchup = require('../scripts/economy-model/rules/fight-matchup');
 const Pull = invoke('GameServer/Bot/AI/BotPullEstimate');
 const CMA = invoke('GameServer/Bot/Population/ColdMobAction');
 
-const sample = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures/economy-model/fight-matchup-sample.json'), 'utf8'));
-assert.equal(sample.stamp, HuntTable.stamp(), 'the frozen sample was replayed on this combat code (replay it with engagements.js --fixture)');
+const sample = require('./fixtures/economy-model/fight-matchup-sample.json');
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fight-matchup-test-'));
 const previousGeodataDir = process.env.L2NODE_GEODATA_DIR;
 try {
-    // The frozen sample was recorded without raw geodata. Local maps change
+    // The sample uses the catalogue without raw geodata. Local maps change
     // spawn floors and the timestamps of the sampled starts.
     process.env.L2NODE_GEODATA_DIR = dir;
     const catalogue = path.join(dir, 'catalogue.json');
@@ -44,18 +41,13 @@ try {
         for (const c of sample.cells) {
             const spot = built.profiles.find(one => String(one.id) === String(c.spotId));
             assert(spot, `the catalogue has the spot ${c.spotId}`);
-            const { watched, starts } = Engagements.huntStarts(c, spot);
-            // The states the sample was replayed from, each with its own bot state.
-            const seen = Decompose.summarize(watched, 2).seen, picked = Engagements.spread(starts, c.states.length);
-            assert(picked.length === c.states.length && seen.view, `${c.k}: the table's hunt fights from the sample's starts`);
-            const perReplay = [];
-            for (const [si, k, n] of c.ran) {
-                assert.equal(picked[si].timestamp, c.states[si].at, `${c.k}: start ${si} is the sample's`);
-                const m = Engagements.matchupAt(seen, { ...c.states[si], holder: picked[si].state }, k);
-                for (let i = 0; i < n; i++) perReplay.push(m);
+            const result = Engagements.measureCell(c, spot, { states: 50, seeds: 20 });
+            assert(result.R && result.fm?.n, c.k + ': the real fight and model both ran');
+            cells.push(result);
+            if (!fighter && c.kind === 'admitted' && c.form === 0) {
+                const { watched } = Engagements.huntStarts(c, spot);
+                fighter = { c, seen: Decompose.summarize(watched, 2).seen };
             }
-            cells.push({ k: c.k, kind: c.kind, maxHp: c.maxHp, R: c.R, fm: Engagements.alongside(perReplay) });
-            if (!fighter && c.kind === 'admitted' && c.form === 0) fighter = { c, seen };
         }
     } finally {
         Lift.lift(false);

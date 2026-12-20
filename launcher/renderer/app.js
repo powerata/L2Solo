@@ -23,6 +23,7 @@ const labels = { progressionPreset: 'Progression preset', expRate: 'Experience m
     spoilRate: 'Spoil multiplier', maxLevel: 'Maximum level',
     maxPlayingPopulation: 'Maximum bot population', pvpAggression: 'PvP aggression', knowledgeErrorsEnabled: 'Bots learn from mistakes',
     apiUrl: 'API endpoint', apiKey: 'API key', model: 'Model',
+    monthlyUsd: 'Весь месяц, $', diplomacyUsd: 'Дипломатия, $', chatUsd: 'Разговоры, $', strategyThinking: 'Рассуждения для стратегии',
     partyRouterModel: 'Party routing model', maxConcurrentRequests: 'Concurrent AI requests', advertisedHostname: 'Client connection address',
     hostname: 'Listen address', port: 'Port', maxOnline: 'Maximum players', pvp: 'PvP server', enabled: 'Enabled',
     path: 'World database path', reasoningEffort: 'Reasoning effort', completionLimitParam: 'Completion limit parameter' };
@@ -445,7 +446,7 @@ function renderFields() {
                     input.append(unknown);
                 }
                 for (const choice of field.options) {
-                    const name = field.key === 'speechLanguage' ? { en: 'English', pt: 'Português', fr: 'Français', es: 'Español' }[choice] : null;
+                    const name = field.key === 'speechLanguage' ? { ru: 'Русский (18+)', en: 'English', pt: 'Português', fr: 'Français', es: 'Español' }[choice] : null;
                     const option = element('option', '', name || t(choice || 'Default (automatic)'));
                     option.value = choice;
                     input.append(option);

@@ -1,6 +1,6 @@
 'use strict';
-// Read a saved world through a read-only connection; the actual cold worker
-// projects its native lifecycle, then main freshly builds exactly that input.
+// Read a saved world through a read-only connection; the economy worker
+// builds an actor decision, then main freshly builds exactly that input.
 // Usage: L2NODE_CONFIG_FILE=config/default.ini node scripts/decision-parity.js <world-copy.sqlite> [300]
 const path = require('node:path'), fs = require('node:fs'), assert = require('node:assert/strict');
 const { Worker } = require('node:worker_threads');
@@ -8,58 +8,52 @@ const { DatabaseSync } = require('node:sqlite');
 require('../src/Global');
 const SavedStats = require('../src/GameServer/Bot/SavedStats');
 const InventorySummary = require('../src/GameServer/Bot/Population/InventorySummary');
-const Data = invoke('GameServer/DataCache'); Data.init();
+const { profiles: spots } = require('./generate-spot-table').buildCatalogue();
 const Economy = invoke('GameServer/Bot/Economy/EconomyContext');
 const Decision = require('../src/GameServer/Bot/Population/ColdEconomyDecision');
-const Protocol = require('../src/GameServer/Bot/Population/ColdSimulationProtocol');
-const { npcPlanningCatalogRows } = require('../src/GameServer/Bot/Population/ColdSimulationCoordinator');
-const root = path.resolve(__dirname, '..'), workerPath = root + '/src/GameServer/Bot/Population/ColdSimulationWorker.js';
+const Protocol = require('../src/GameServer/Bot/Population/EconomyProtocol');
+const { npcPlanningCatalogRows } = require('../src/GameServer/Bot/Population/EconomyCoordinator');
+const root = path.resolve(__dirname, '..'), workerPath = root + '/src/GameServer/Bot/Population/EconomyWorker.js';
 const db = new DatabaseSync(process.argv[2], { readOnly: true });
-const rows = db.prepare("SELECT * FROM bot_life_state WHERE phase='cold' ORDER BY characterId LIMIT ?").all(Number(process.argv[3] || 300));
-assert(rows.length >= 300, 'parity requires at least 300 native cold states');
+const rows = db.prepare("SELECT * FROM bot_life_state WHERE phase='hot' ORDER BY characterId LIMIT ?").all(Number(process.argv[3] || 300));
+assert(rows.length >= 300, 'parity requires at least 300 live actor states');
 const states = rows.map(row => ({ characterId: row.characterId, name: row.characterName, level: row.level, exp: row.exp,
     sp: row.sp, adena: row.adena, phase: row.phase, activity: row.activity, currentRegion: row.currentRegion,
     spotId: row.spotId, updatedAt: row.updatedAt, loc: { locX: row.locX, locY: row.locY, locZ: row.locZ },
     vitals: { hp: row.hp, maxHp: row.maxHp, mp: row.mp, maxMp: row.maxMp },
-    timing: { lastResolvedAt: row.lastResolvedAt, nextResolveAt: row.nextResolveAt },
-    simulation: { revision: row.simRevision || 0 },
+    timing: { lastResolvedAt: row.lastResolvedAt },
+    simulation: { revision: row.simulationRevision || 0 },
     party: row.partyId ? { partyId: row.partyId } : null, stats: SavedStats.merge(row.statsJson, row.mindJson), inventory: InventorySummary.read(row.inventorySummary) }));
 db.close();
-const spots = invoke('GameServer/Bot/Population/SpotProfiles').ensure(), catalog = npcPlanningCatalogRows();
-const board = new (invoke('GameServer/AfkTrade/BoardIndex').BoardIndex)();
+// Both planners see the same hunters. A saved world is never joined to the current process's live registry.
+const { SpotOccupancyIndex } = require('../src/GameServer/Bot/Population/SpotOccupancyIndex');
+const occupancy = new SpotOccupancyIndex();
+for (const state of states) occupancy.update(state);
+invoke('GameServer/Bot/Population/SpotProfiles').useOccupancy(() => occupancy);
+const catalog = npcPlanningCatalogRows();
+const board = new (invoke('GameServer/AfkTrade/BoardIndex').BoardIndex)({ exchange: invoke('GameServer/Bot/Population/PopulationConfig').globalMarket });
 invoke('GameServer/Bot/Economy/MarketCounters').useSpots(() => spots);
 invoke('GameServer/Bot/Economy/BotMarketPricing').useNpcOfferSnapshot(catalog);
-Economy.configure({ board: () => board, spots: () => spots, memory: () => null });
+Economy.configure({ planning: true, board: () => board, spots: () => spots, memory: () => null });
 const epoch = 'decision-parity';
 const observer = String.raw`
 module.exports.decisionOracle = async ids => {
-    const assert = require('node:assert/strict');
-    const Economy = invoke('GameServer/Bot/Economy/EconomyContext'), original = Economy.forState;
+    const Economy = invoke('GameServer/Bot/Economy/EconomyContext');
     const result = [];
     for (const id of ids) {
-        const entry = kernel.states.get(id), state = entry.state, timestamp = Number(state.updatedAt || 1e12) + 1;
-        let seen, built, cost;
-        Economy.forState = (value, deps) => { seen = structuredClone(value); const start = performance.now();
-            const context = original(value, deps); cost = performance.now() - start; return context; };
-        try {
-            const projected = await LifeStateProjector.prepareResolve(state, { patch: {}, materialize: { exp: 0, sp: 0, adena: 0, items: [] },
-                debug: {}, events: [], nextResolveAt: timestamp + 60000 }, {
-                persist: false, timestamp, projectClassProgression: true,
-                economyDeps: { board: boardIndex, spots: planningSpots, memory: null },
-                onEconomy: context => { built = context; }
-            });
-            const start = performance.now(), decision = ColdEconomyDecision.capture(built, projected, seen);
-            const paritySeen = seen, parityBuilt = built;
-            let commandKeys = null, commandPacket = null;
-            if (id === workerData.contractId) {
-                const plan = await kernel.planLifecycle({ state, timestamp });
-                commandKeys = Object.keys(plan.statsPacket); commandPacket = plan.statsPacket;
-                assert.deepEqual(commandKeys.sort(), Object.keys(parityBuilt.statsPacket).sort());
-                assert(plan.economyDecision && plan.activityPick, 'actual planLifecycle sends complete packet, pick and decision');
-            }
-            result.push({ id, seen: paritySeen, timestamp, decision, fullKeys: Object.keys(parityBuilt.statsPacket), commandKeys, commandPacket,
-                captureMs: performance.now() - start, buildMs: cost });
-        } finally { Economy.forState = original; }
+        const state = projection.states.get(id).state, timestamp = Number(state.updatedAt || 1e12) + 1;
+        const seen = structuredClone(state), begin = performance.now();
+        const routeRows = await occupationFor(state, timestamp, {}, 'wish');
+        // Initial publication can warm this actor's plan. Both readers must
+        // rebuild from the input, without carrying forward a prior decision.
+        Economy.forget(id);
+        const built = Economy.forState(state, { timestamp, routeRows, board: boardIndex, spots: planningSpots, memory: null, sourceReady: true, decide: true, caller: 'parity' });
+        const start = performance.now();
+        const decision = ColdEconomyDecision.capture(built, state);
+        const command = id === workerData.contractId ? DecisionEvents.nearFields(built, state) : null;
+        result.push({ id, seen, timestamp, routeRows, decision, fullKeys: Object.keys(built.statsPacket),
+            commandKeys: command ? Object.keys(command.statsPacket) : null,
+            captureMs: performance.now() - start, buildMs: start - begin });
     }
     return result;
 };`;
@@ -89,8 +83,10 @@ parentPort.on('message', message => {
         for (let at = 0; at < catalog.length; at += Protocol.MAX_BATCH) send('catalog_page', { catalog: 'npc_offers',
             rows: catalog.slice(at, at + Protocol.MAX_BATCH), done: at + Protocol.MAX_BATCH >= catalog.length });
         for (let at = 0; at < spots.length; at += Protocol.MAX_BATCH) send('catalog_page', { catalog: 'spots', rows: spots.slice(at, at + Protocol.MAX_BATCH) });
-        send('init', { config: { loopIntervalMs: 1000 } }, 'init');
-        await wait(message => message.type === 'ready' && message.payload.phase === 'running'); send('pause', {}, 'pause');
+        send('init', { config: {} }, 'init');
+        await wait(message => message.type === 'ready' && message.payload.phase === 'running');
+        send('table_page', { tables: ['board', 'market'].map(name =>
+            ({ name, from: null, to: 0, full: true, rows: [], removed: [], last: true })) }, 'mirrors');
         for (let at = 0; at < states.length; at += 4) send('snapshot_page', { rows: states.slice(at, at + 4)
             .map(state => ({ state })), ack: true }, 'state-' + at);
         await wait(message => message.type === 'ready' && message.msgId === 'state-' + (Math.floor((states.length - 1) / 4) * 4));
@@ -98,12 +94,12 @@ parentPort.on('message', message => {
         for (let at = 0; at < states.length; at += 20) {
             const msgId = 'oracle-' + at;
             const ids = states.slice(at, at + 20).map(state => state.characterId);
-            worker.postMessage({ ...Protocol.envelope('pause', epoch, {}, msgId), decisionOracle: ids });
+            worker.postMessage({ ...Protocol.envelope('diagnostics_resync', epoch, {}, msgId), decisionOracle: ids });
             const response = await wait(message => message.oracleId === msgId); if (response.error) throw Error(response.error);
             for (const row of response.value) {
                 if (row.commandKeys) { assert.deepEqual(row.commandKeys.sort(), row.fullKeys.sort()); commandContracts++; }
                 const workerDecision = Decision.compact(row.decision), fresh = Economy.forState(row.seen, { timestamp: row.timestamp,
-                    board, spots, memory: null, caller: 'parity' });
+                    board, routeRows: row.routeRows, spots, memory: null, sourceReady: true, decide: true, caller: 'parity' });
                 const mainDecision = Decision.capture(fresh, row.seen);
                 const leaf = value => [value?.activity ?? null, value?.spotId ?? null, value?.npcId ?? null];
                 const checks = [JSON.stringify(leaf(workerDecision.activity)) === JSON.stringify(leaf(mainDecision.activity)),

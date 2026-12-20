@@ -425,9 +425,9 @@ async function checkWorkerChristmas() {
             super(filename, { ...settings, env: { ...process.env, L2NODE_CONFIG_FILE: workerConfig } });
         }
     }
-    const { ColdSimulationCoordinator } = require('../src/GameServer/Bot/Population/ColdSimulationCoordinator');
+    const { EconomyCoordinator } = require('../src/GameServer/Bot/Population/EconomyCoordinator');
     const Life = invoke('GameServer/Bot/Population/BotLifeState');
-    const coordinator = new ColdSimulationCoordinator({ WorkerClass: ChristmasWorker });
+    const coordinator = new EconomyCoordinator({ WorkerClass: ChristmasWorker });
     const account = 'bot_christmas_worker';
     const from = { locX: 87000, locY: 155000, locZ: -3400 };
     const to = { locX: 83396, locY: 147904, locZ: -3400 };

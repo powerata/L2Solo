@@ -103,25 +103,18 @@ function evaluate(state = {}, options = {}) {
     return [{ ...common, type: leaf.activity, target: { itemId, targetId: leaf.targetId },
         plan: { ...common.plan, expectedBenefit: leaf.activity } }];
 }
-// A far bot's needs and its goal (the first need): computed where they are read,
-// from the held card, the floor and the errands; nothing keeps a copy, so a
-// purchase, an errand's end or a new card is the goal's change. Only a far
-// (cold) bot has one here: a body near a player acts on the decision it holds
-// (DecisionEvents.held).
+// Compute a goal from the actor's current decision, physical needs and errands.
 function needs(state, options = {}) {
-    return !state?.characterId || state.phase !== 'cold' ? null : evaluate(state, options);
+    return !state?.characterId || state.phase !== 'hot' ? null : evaluate(state, options);
 }
 function goal(state, options = {}) {
     return needs(state, options)?.[0] || null;
 }
-// A far bot's goal as a player is shown it (its status window, its clan's chat): read over
-// the card it holds, current or not (ColdEconomyDecisions.inspect: a card outlives its row's
-// next publication, a loot or a level, until the next decision), never counted as a card
-// request. A failed read shows no goal: counted, never thrown into the player's window.
+// Reading a goal for chat or status never claims a decision for execution.
 function shownGoal(state, options = {}) {
-    if (!state?.characterId || state.phase !== 'cold') return null;
+    if (!state?.characterId || state.phase !== 'hot') return null;
     try {
-        const decisions = options.decisions || invoke('GameServer/Bot/Population/ColdSimulationCoordinator').economyDecisions;
+        const decisions = options.decisions || invoke('GameServer/Bot/Population/EconomyCoordinator').economyDecisions;
         return goal(state, { ...options, economy: ColdEconomyDecision.view(state, decisions.inspect(state), options) });
     } catch (error) {
         FailureLog.note('needs.shown_goal', error);

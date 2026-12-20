@@ -4,7 +4,7 @@ require('./helpers/databaseIsolation');
 require('../src/Global');
 const Data = invoke('GameServer/DataCache');
 const Matchup = invoke('GameServer/Bot/AI/BotTargetMatchup');
-const ClassPolicy = invoke('GameServer/Bot/Population/ColdClassPolicy');
+const Choices = require('./helpers/attackDecision');
 const Combat = invoke('GameServer/Bot/Population/ColdCombatProfile');
 const Skill = invoke('GameServer/Model/Skill');
 Data.init();
@@ -27,7 +27,7 @@ const bishop = {
     skills: [learned(1028, 16), learned(1031, 8)]
 };
 const undead = Combat.npcCombatStats(Data.npcs.find(npc => npc.selfId === 998));
-const selected = ClassPolicy.select(bishop, {
+const selected = Choices.cold(bishop, {
     hp: bishop.maxHp, mp: bishop.maxMp, cooldowns: {}, time: 0, mob: undead
 });
 assert(selected?.skill, 'the executor picks a holy spell against undead');
@@ -58,11 +58,11 @@ assert.equal(Matchup.soloCanHunt(profiles, easyUndead).eligible, true,
 
 const living = { ...easyUndead, undead: false };
 const physical = Matchup.coldProfiles({ ...bishop, skills: [] });
-assert.equal(ClassPolicy.select(bishop, {
+assert.equal(Choices.cold(bishop, {
     hp: bishop.maxHp, mp: bishop.maxMp, cooldowns: {}, time: 0, mob: living
-}), null, 'holy-only healers fall back to a weapon against living targets');
+}).action, 'wait', 'holy-only healers cannot swing at living targets');
 assert.equal(Matchup.soloSurvival(profiles, living).survivalRatio,
     Matchup.soloSurvival(physical, living).survivalRatio,
-    'an unavailable holy spell must preserve the healer weapon fallback');
+    'an unavailable holy spell grants no damage');
 
-console.log('Healer solo survival matches native spell selection and weapon fallback');
+console.log('Healer solo survival respects spell selection and weapon restrictions');

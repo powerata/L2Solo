@@ -98,16 +98,16 @@ try {
     global.setTimeout = (callback, ms) => { assert.strictEqual(ms, 1000); teleportCallbacks.push(callback); };
     try {
         command('member 10 summon');
-        teleportCallbacks.shift()();
-        assert.deepStrictEqual(teleports[0], { session: members[0], coords: { locX: 70, locY: 80, locZ: 30 } },
-            'Call invokes the real teleport handler for the selected companion');
+        assert.equal(teleportCallbacks.length, 0, 'Call sends a follow order without teleporting');
+        assert.equal(members[0].botStay, false);
         // The order is the leader's Regroup (beginRegroup reads the bot sessions).
         members.forEach((m) => { m.followPlayerSession = leader; m.partyCompanion = true; m.plan = 'following'; });
         replace(BotManager, 'sessions', members);
         replace(BotEventJournal, 'record', async () => ({}));
         command('action regroup');
         teleportCallbacks.splice(0).forEach((callback) => callback());
-        assert.strictEqual(teleports.length, 9, 'Regroup teleports all eight current companions');
+        assert.strictEqual(teleports.length, 0, 'Regroup leaves all members at their current location');
+        assert.equal(leader.partyRegroupDirective.memberIds.length, 8);
     } finally { global.setTimeout = originalTimeout; }
     command('member 999 stay');
     assert(members.every((m) => !m.botStay), 'outsider cannot be controlled');

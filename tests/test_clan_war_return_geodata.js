@@ -7,12 +7,10 @@ const Parties = invoke('GameServer/Bot/Population/BackgroundPartyState'), War = 
 const Spots = invoke('GameServer/Bot/AI/SpotService'), Profiles = invoke('GameServer/Bot/Population/SpotProfiles');
 const Geo = invoke('GameServer/Geodata/GeodataEngine');
 const Home = require('../src/GameServer/Bot/Population/ClanWarHome');
-const Movement = require('../src/GameServer/Bot/Population/ClanWarMovement');
 const NativeMove = require('../src/GameServer/Bot/AI/BotClanWarOperation');
 const { ClanWarDirector } = require('../src/GameServer/Clan/ClanWarDirector');
-const { beginHuntingTrip } = require('../src/GameServer/Bot/Population/HuntingTravel');
-const { finishPartyRouteTravelState } = require('../src/GameServer/Bot/Population/ColdSimulationKernel');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'l2-war-height-'));
+options.default.Database.historyPath = path.join(dir, 'history.sqlite');
 options.default.Database.path = path.join(dir, 'world.sqlite');
 const at = Date.now();
 const cases = [
@@ -52,9 +50,9 @@ async function run() {
             if (livePack) assert.equal(z, liveZ, `${c.name}: installed C4 geometry reproduces the observed arrival`);
             await DB.execute([`INSERT INTO characters(id,username,name,classId,race,level,hp,maxHp,mp,maxMp,sex,face,hair,hairColor,locX,locY,locZ,clanId)
                 VALUES (?,'war_height_test',?,0,0,60,1000,1000,500,500,0,0,0,0,?,?,?,?)`, [id, `Height${id}`, x, y, z, c.clanId]]);
-            await DB.execute([`INSERT INTO bot_life_state(characterId,accountName,characterName,phase,activity,spotId,hp,maxHp,mp,maxMp,level,locX,locY,locZ,nextResolveAt,lastResolvedAt,updatedAt,statsJson)
-                VALUES (?,'war_height_test',?,'cold','grouped',?,1000,1000,500,500,60,?,?,?,?,?,?,?)`,
-                [id, `Height${id}`, c.home.id, x, y, z, at, at - 1000, at, JSON.stringify({ clanId: c.clanId })]]);
+            await DB.execute([`INSERT INTO bot_life_state(characterId,accountName,characterName,phase,activity,spotId,hp,maxHp,mp,maxMp,level,locX,locY,locZ,lastResolvedAt,updatedAt,statsJson)
+                VALUES (?,'war_height_test',?,'hot','grouped',?,1000,1000,500,500,60,?,?,?,?,?,?)`,
+                [id, `Height${id}`, c.home.id, x, y, z, at - 1000, at, JSON.stringify({ clanId: c.clanId })]]);
         }
     }
     await DB.execute(['INSERT INTO clan_war_declarations(fromClanId,toClanId,active,revision,declaredAt,updatedAt) VALUES (6000090,6000089,1,1,?,?),(6000089,6000090,1,2,?,?)', [at, at, at, at]]);
@@ -62,55 +60,55 @@ async function run() {
     const director = new ClanWarDirector({ database: DB, life: Life, parties: Parties, war: War });
     const Travel = invoke('GameServer/Bot/AI/BotSpotTravel'), Tactics = invoke('GameServer/Bot/AI/BotPvpTactics');
     const Restrictions = invoke('GameServer/Effects/EffectRestrictions');
+    const World = invoke('GameServer/World/World');
+    const savedLookup = World.registeredActorById;
     const saved = { start: Travel.start, stop: Tactics.stop, canUse: Restrictions.canUseBasicAction };
     try {
         Restrictions.canUseBasicAction = () => true; Tactics.stop = () => {};
         for (const c of cases) {
+            const bodies = new Map(current(c).map(s => {
+                const loc = { ...s.loc };
+                const actor = { fetchId: () => s.characterId, fetchHp: () => s.vitals.hp, fetchClanId: () => c.clanId,
+                    fetchLocX: () => loc.locX, fetchLocY: () => loc.locY, fetchLocZ: () => loc.locZ, state: { fetchCasts: () => false } };
+                return [s.characterId, { actor, session: { actor }, loc }];
+            }));
+            World.registeredActorById = id => bodies.get(id);
             const partyId = `height_return_${c.clanId}`;
             const op = { id: `height:${c.clanId}`, clanId: c.clanId, enemyClanId: c.enemyClanId,
                 status: 'returning', targetSpotId: target.id, targetLoc: target.center,
                 homeSpotId: c.home.id, homeLoc: c.home.center, expiresAt: at - 1 };
             const prepared = Parties.prepareCommit({ partyId, leaderId: c.leaderId,
-                memberIds: c.members.map(([id]) => id), status: 'active', spotId: c.home.id,
-                startedAt: at - 1000000, nextResolveAt: at, stats: { warOperation: op } });
+                memberIds: c.members.map(([id]) => id), status: 'hot', spotId: c.home.id,
+                startedAt: at - 1000000, stats: { warOperation: op } });
             const assigned = current(c).map(s => Life.preparePartyAssignment(s, partyId, 'dps', 1, at));
-            const commit = await DB.commitBackgroundPartyMembership({ party: prepared.row, members: assigned });
+            const commit = await DB.commitBackgroundPartyMembership({ party: prepared.row, members: assigned, expectedPhase: 'hot', canCommitHot: () => true });
             assert(commit.ok, commit.reason); Life.acceptPartyAssignments(assigned, commit.lifeRows); Parties.acceptRow(commit.partyRow);
             await director.maintain(Parties.find(partyId), at);
             const home = Home.point(op), repaired = Parties.find(partyId);
             assert.deepEqual(repaired.stats.warOperation.homeLoc, home, `${c.name}: legacy height repair is durable`);
-            const route = () => Movement.route({ leader: current(c).find(s => s.characterId === c.leaderId),
-                party: Parties.find(partyId), members: current(c), spot: c.home, timestamp: at,
-                spots: Spots.spots, wars: War.view });
-            assert(!route().route, `${c.name}: the actual full roster has no repeated return trip`);
-            for (const state of current(c)) {
-                const actor = { fetchClanId: () => c.clanId, fetchLocX: () => state.loc.locX,
-                    fetchLocY: () => state.loc.locY, fetchLocZ: () => state.loc.locZ, state: { fetchCasts: () => false } };
-                const session = { actor };
+            for (const { actor, session } of bodies.values()) {
                 Travel.start = () => { throw Error('already arrived native member must not travel again'); };
                 NativeMove.tick(session, actor, repaired, at);
                 assert.equal(session.lastDecision.action, 'clan_war_home');
             }
-            const member = current(c).at(-1);
-            await Life.upsertState({ ...member, stats: { ...member.stats, travel: { arrivalAt: at + 25000 } } });
+            const last = bodies.get(c.members.at(-1)[0]);
+            last.session.spotRelocation = { arrivalPending: true };
             await director.maintain(Parties.find(partyId), at + 1);
             assert(Parties.find(partyId).stats.warOperation, 'an in-flight member prevents completion');
-            await Life.upsertState({ ...member, loc: { ...member.loc, locZ: member.loc.locZ + 2000 } });
+            delete last.session.spotRelocation;
+            last.loc.locZ += 2000;
             await director.maintain(Parties.find(partyId), at + 2);
             assert(Parties.find(partyId).stats.warOperation, 'a member on another floor prevents completion');
-            const recovery = route().route;
-            assert(recovery?.cause === 'clan_war_return', 'wrong-floor return still schedules a real trip');
-            const traveling = current(c).map(s => beginHuntingTrip(s, recovery, at));
-            const arrival = Math.max(...traveling.map(s => s.stats.travel.arrivalAt));
-            const arrived = traveling.map(s => finishPartyRouteTravelState(s, arrival));
-            assert(arrived.every(s => Home.reached(s.loc, home)), `${c.name}: actual geodata placement agrees with return verification`);
-            for (const state of arrived) await Life.upsertState(state);
-            assert(!route().route, 'one physical arrival is enough; no second trip is started');
-            await director.maintain(Parties.find(partyId), arrival + 1);
+            let destination;
+            Travel.start = (_session, _actor, _spot, point) => { destination = point; return true; };
+            NativeMove.tick(last.session, last.actor, repaired, at + 2);
+            assert.deepEqual(destination, home, 'wrong-floor return still schedules a real trip');
+            last.loc.locZ -= 2000;
+            await director.maintain(Parties.find(partyId), at + 3);
             assert.equal(Parties.find(partyId).stats.warOperation, null, `${c.name}: the full physically returned roster closes the order`);
-            console.log(`${c.name}: exact coordinates, grounded durable anchor, native/cold arrival, wrong-floor/in-flight guards and completed return passed`);
+            console.log(`${c.name}: exact coordinates, grounded durable anchor, live arrival, wrong-floor/in-flight guards and completed return passed`);
         }
-    } finally { Travel.start = saved.start; Tactics.stop = saved.stop; Restrictions.canUseBasicAction = saved.canUse; }
+    } finally { World.registeredActorById = savedLookup; Travel.start = saved.start; Tactics.stop = saved.stop; Restrictions.canUseBasicAction = saved.canUse; }
 }
 run().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {
     Spots.spots = original.spots; Profiles.cache = original.profiles;

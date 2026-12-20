@@ -2,6 +2,7 @@ process.env.BOT_DEVELOPER_DIAGNOSTICS = 'true'; // This fixture reads router met
 const assert = require('assert');
 
 require('../src/Global');
+invoke('GameServer/Bot/Population/PopulationConfig').speechLanguage = 'en';
 
 const BotManager = invoke('GameServer/Bot/BotManager');
 const BotBrain = invoke('GameServer/Bot/AI/BotBrain');

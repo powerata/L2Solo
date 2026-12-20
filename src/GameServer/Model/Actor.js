@@ -111,7 +111,7 @@ class ActorModel extends CreatureModel {
     setSp(data) {
         const previous = this.model.sp;
         this.model.sp = data;
-        require('../Clan/ClanReviewEvents').leaderSpChanged(this.fetchId(), previous, data);
+        invoke('GameServer/Clan/ClanReviewEvents').leaderSpChanged(this.fetchId(), previous, data);
     }
 
     setCp(data) {
@@ -142,6 +142,7 @@ class ActorModel extends CreatureModel {
 
     setKarma(data) {
         this.model.karma = data;
+        if (this.session) invoke('GameServer/World/World').updateUserPresence?.(this.session, this);
     }
 
     setExpSp(exp, sp) {
@@ -209,6 +210,7 @@ class ActorModel extends CreatureModel {
 
     setPrivateStore(data) {
         this.model.privateStore = data;
+        if (this.session) invoke('GameServer/World/World').updateUserPresence?.(this.session, this);
     }
 
     fetchPrivateStore() {
@@ -217,6 +219,7 @@ class ActorModel extends CreatureModel {
 
     setPvpFlag(data) {
         this.model.pvpFlag = data;
+        if (this.session) invoke('GameServer/World/World').updateUserPresence?.(this.session, this);
     }
 
     setClassId(data) {
@@ -226,7 +229,7 @@ class ActorModel extends CreatureModel {
     setClanId(data) {
         const previous = this.model.clanId;
         this.model.clanId = data;
-        const events = require('../Clan/ClanReviewEvents');
+        const events = invoke('GameServer/Clan/ClanReviewEvents');
         events.changed(previous, 'membership'); events.changed(data, 'membership');
     }
 
@@ -340,7 +343,7 @@ class ActorModel extends CreatureModel {
 
     fetchRecRemain() {
         if (this.model.recDay >= 0 && Number.isInteger(this.model.recSpent)) {
-            return Math.max(0, require('../Recommendations/Rules').allowance(this.fetchLevel()) - this.model.recSpent);
+            return Math.max(0, invoke('GameServer/Recommendations/Rules').allowance(this.fetchLevel()) - this.model.recSpent);
         }
         return this.model.recRemain;
     }

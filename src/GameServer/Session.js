@@ -398,6 +398,7 @@ class Session {
     }
 
     error(err) {
+        require('./Bot/AI/PartyFinder').stop(this);
         invoke('GameServer/World/Generics/NativeUiSession').reset(this);
         if (err) {
             utils.infoWarn('GameServer', 'exception: ' + (err.stack || err.message || err));

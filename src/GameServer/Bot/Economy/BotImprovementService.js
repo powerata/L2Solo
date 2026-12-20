@@ -160,7 +160,7 @@ async function reviewCold(state, options = {}) {
     const Life = invoke('GameServer/Bot/Population/BotLifeState');
     const { decide, ...writeOptions } = options;
     const decision = typeof decide === 'function' ? decide()
-        : invoke('GameServer/Bot/Population/ColdSimulationCoordinator').economyDecisions.decided(state);
+        : invoke('GameServer/Bot/Population/EconomyCoordinator').economyDecisions.decided(state);
     if (!decision) { if (DiagnosticConfig.developerDiagnostics) improvementDeferred++; return { state, changed: false }; }
     const context = decision
         ? { network: { activity: decision.activity }, riskWeight: decision.riskWeight }

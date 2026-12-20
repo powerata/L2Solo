@@ -18,7 +18,7 @@ const originalGeo = Object.fromEntries(['getCellData', 'getHeight', 'hasGeo', 'c
 const ColdSimulationOwner = invoke('GameServer/Bot/Population/ColdSimulationOwner');
 const BotManager = invoke('GameServer/Bot/BotManager');
 const SpotService = invoke('GameServer/Bot/AI/SpotService');
-const ColdSimulationCoordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
+const EconomyCoordinator = invoke('GameServer/Bot/Population/EconomyCoordinator');
 const World = invoke('GameServer/World/World');
 const BotSocialMemory = invoke('GameServer/Bot/AI/BotSocialMemory');
 const PartyCompanionService = invoke('GameServer/Bot/AI/PartyCompanionService');
@@ -48,8 +48,8 @@ const originals = {
     findCurrentSpot: SpotService.findCurrentSpot,
     record: LifeEvents.record,
     handoffToMain: ColdSimulationOwner.handoffToMain,
-    acceptColdState: ColdSimulationCoordinator.acceptColdState,
-    requestPartyGoals: ColdSimulationCoordinator.requestPartyGoals,
+    acceptColdState: EconomyCoordinator.acceptColdState,
+    requestPartyGoals: EconomyCoordinator.requestPartyGoals,
     partyMinSize: Config.partyMinSize,
     partyMaxSize: Config.partyMaxSize,
     maxPlayingPopulation: Config.maxPlayingPopulation,
@@ -522,41 +522,22 @@ async function run() {
             };
             ClanService.findById = id => Number(id) === 77
                 ? { id: 77, members: [{ id: clanState.characterId }] } : null;
-            let hotSession = null;
             let attached = false;
             invoke('GameServer/Social/InteractionMemoryRuntime').accept(
                 require('../src/GameServer/Social/InteractionMemoryPolicy').empty(clanState.characterId));
             LifeState.findByName = async () => clanState;
-            BotManager.findSessionByName = () => hotSession;
-            BotManager.loadAndSpawnBot = (_accountName, options) => {
-                assert.strictEqual(options.coldLifeState.activity, 'hunting', 'clan summon must stop the background activity');
-                assert.strictEqual(options.coldLifeState.stats.travel, null, 'clan summon must clear the old route');
-                assert(Math.hypot(options.locX - 1000, options.locY - 2000) <= Config.activationRadius,
-                    'a distant clan bot must materialize near the inviting player');
-                hotSession = {
-                    actor: {
-                        ...player.actor,
-                        fetchId: () => clanState.characterId,
-                        fetchName: () => clanState.name,
-                        fetchLevel: () => 55
-                    },
-                    plan: options.plan,
-                    coldLifeState: options.coldLifeState
-                };
-                return Promise.resolve(hotSession);
+            BotManager.findSessionByName = () => null;
+            BotManager.loadAndSpawnBot = () => {
+                throw new Error('distant clanmates must not be summoned');
             };
-            PartyCompanionService.attach = (leader, companion, options) => {
-                assert.strictEqual(leader, player);
-                assert.strictEqual(companion, hotSession);
-                assert.strictEqual(options.distribution, 1);
-                PartyCompanionService.releaseCapacity(leader, options.capacityReservation);
+            PartyCompanionService.attach = () => {
                 attached = true;
                 return true;
             };
 
-            assert.strictEqual(await World.inviteBotByName(player, player.actor, clanState.name, 1, 'invite'), true,
-                `a normal party invite must summon a clan bot during ${activity} without a friend override`);
-            assert.strictEqual(attached, true, 'the activated clan bot must proceed to party attachment');
+            assert.strictEqual(await World.inviteBotByName(player, player.actor, clanState.name, 1, 'invite'), false,
+                `a regular clanmate cannot interrupt ${activity} from afar`);
+            assert.equal(attached, false);
         }
     } finally {
         ClanService.findById = inviteOriginals.findClanById;
@@ -595,7 +576,7 @@ async function run() {
     };
     LifeState.cachedState = (characterId) => characterId === failedSpawnState.characterId ? failedSpawnSnapshot : null;
     BotManager.loadAndSpawnBot = () => Promise.resolve(null);
-    ColdSimulationCoordinator.acceptColdState = async (state) => {
+    EconomyCoordinator.acceptColdState = async (state) => {
         activationOrder.push(`restore:${state.characterId}`);
         return { ok: true, reason: 'restored_for_test' };
     };
@@ -671,8 +652,8 @@ run().catch((err) => {
     SpotService.findCurrentSpot = originals.findCurrentSpot;
     LifeEvents.record = originals.record;
     ColdSimulationOwner.handoffToMain = originals.handoffToMain;
-    ColdSimulationCoordinator.acceptColdState = originals.acceptColdState;
-    ColdSimulationCoordinator.requestPartyGoals = originals.requestPartyGoals;
+    EconomyCoordinator.acceptColdState = originals.acceptColdState;
+    EconomyCoordinator.requestPartyGoals = originals.requestPartyGoals;
     Config.partyMinSize = originals.partyMinSize;
     Config.partyMaxSize = originals.partyMaxSize;
     Config.maxPlayingPopulation = originals.maxPlayingPopulation;

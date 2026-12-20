@@ -17,10 +17,8 @@ const PROJECTION_ID_BASE = 900000000;
 const { CLIENT_VISIBILITY_RADIUS, inClientView } = invoke('GameServer/World/WorldConstants');
 const ShopPlaces = invoke('GameServer/Bot/Economy/ShopPlaces');
 const VISIBILITY_CELL_SIZE = CLIENT_VISIBILITY_RADIUS;
-// The board in memory (design section 4). A shop stands in the world as a
-// projection (an actor drawn from its snapshot); an ad or an order is an entry
-// with its store object and no actor. Every line of both is in the offer
-// index (BoardIndex), sorted best first by item and town.
+// All entries share the offer index. Only player shops and local-market
+// bot shops also have an actor on the town square.
 const projectionsById = new Map();
 const projectionsByOwner = new Map();
 const projectionsByCell = new Map();
@@ -93,7 +91,11 @@ function kindOf(shop) {
     return shop?.kind || 'shop';
 }
 
-// The store object of an entry: a shop's lives on its projection's actor.
+function physicalShop(shop) {
+    return kindOf(shop) === 'shop' && !(BoardRules.globalMarket() && BoardRules.isBotAccount(shop.ownerAccount));
+}
+
+// A projected shop keeps its store on the actor. Other entries hold it directly.
 function entryStore(entry) {
     return entry?.actor ? entry.actor.fetchPrivateStore() : entry?.store;
 }
@@ -157,6 +159,7 @@ function isBotSession(session) {
 }
 
 function onlineSession(characterId) {
+    if (World.actorIndexReady?.()) return World.registeredActorById(characterId)?.session || null;
     return (World.user?.sessions || []).find((session) => (
         Number(session?.actor?.fetchId?.() || 0) === Number(characterId)
     )) || null;
@@ -443,9 +446,7 @@ function refreshProjection(shop) {
     return projection;
 }
 
-// An ad or an order: no actor, no place in the world; its store object is
-// what offers() and the deals read.
-function dropAd(id) {
+function dropBoardEntry(id) {
     const entry = entriesById.get(Number(id));
     if (!entry || entry.actor) return false;
     unindexProjection(entry);
@@ -453,9 +454,7 @@ function dropAd(id) {
     return true;
 }
 
-// Puts a record as the database returned it into memory: a shop through its
-// projection (the author's), an ad as an entry. A closed or empty record
-// leaves memory.
+// Publication, repricing, partial fills and restart use the same visibility rule.
 function refreshRecord(shop) {
     return boardChange(() => refreshRecordEntry(shop));
 }
@@ -463,15 +462,19 @@ function refreshRecord(shop) {
 function refreshRecordEntry(shop) {
     if (!shop) return null;
     if (require('../Bot/Economy/ProductionPolicy').inactiveStation(shop.ownerAccount)) return null;
-    if (kindOf(shop) === 'shop') return refreshProjection(shop);
+    if (physicalShop(shop)) return refreshProjection(shop);
     if (shop.status !== 'active' || !(shop.lines || []).some((line) => Number(line.count) > 0)) {
-        dropAd(shop.id); return null;
+        dropBoardEntry(shop.id); return null;
+    }
+    if (kindOf(shop) === 'shop') {
+        const current = findOwnerShop(shop.ownerId);
+        if (current && Number(current.id) !== Number(shop.id)) dropBoardEntry(current.id);
     }
     const store = projectionStore(shop);
     const previous = entriesById.get(Number(shop.id));
     // Keep the old indexed row for atomic native replacement; removals still
-    // use dropAd and retain their existing table/owner notification.
-    if (![SELL, BUY].includes(Number(store.storeType)) || !store.items.length) dropAd(shop.id);
+    // use dropBoardEntry and retain their existing table/owner notification.
+    if (![SELL, BUY].includes(Number(store.storeType)) || !store.items.length) dropBoardEntry(shop.id);
     else if (previous && !previous.actor) { markProjectionChanged(previous); forgetEntry(previous); }
     const entry = { shop, store, actor: null, indexedRecordId: null };
     indexProjection(entry);
@@ -494,6 +497,14 @@ function ownerEntries(ownerId) {
 
 function ownerRecords(ownerId) {
     return ownerEntries(ownerId).map((entry) => entry.shop);
+}
+
+// The owner's one multi-line shop still holds stock or Adena without a projection.
+function findOwnerShop(ownerId) {
+    for (const entry of entriesByOwner.get(Number(ownerId))?.values() || []) {
+        if (kindOf(entry.shop) === 'shop') return entry.shop;
+    }
+    return null;
 }
 
 // The current store object of a record (by its id), for a caller that kept
@@ -590,32 +601,23 @@ function acceptFenced(result, characterId) {
     return row ? EconomyCommit.acceptRow(row) : null;
 }
 
-// What a cold job continues with after a committed AFK trade. The trade is
-// done either way. When the bot went hot while the job awaited it, the actor
-// holds the result (syncOnlineInventory) and no cold state is synced: the job
-// counts the trade, keeps its own state and writes nothing more for the bot
-// (LifeState.save rejects a cold row over a hot one).
+// A confirmed sale belongs to the actor. Stop the current pass before a
+// second offer can reuse the same inventory snapshot.
 function committedTrade(trade, characterId) {
     if (trade?.pending) return { committed: false, pending: true, hot: false, state: invoke('GameServer/Bot/Population/BotLifeState').cachedState(characterId) };
-    // Hot first: a bot activated after the sync's own check gets a made-up
-    // pending state whose write is rejected; the job must stop all the same.
+    if (!trade || trade.ok === false) return { committed: false, hot: false, state: null };
     if (invoke('GameServer/Bot/Population/BotLifeState').hotRow(characterId)) return { committed: true, hot: true, state: null };
-    if (trade?.coldState) return { committed: true, hot: false, state: trade.coldState };
     return { committed: false, hot: false, state: null };
 }
 
-// What a deal left for bots on the board reaches a bot main holds now; a far
-// bot's waits for its own step commit (Database settleBoardOwner), skipped
-// here on its cached row without a database round.
+// Settle each owner once, then publish the inventory to the registered session.
 async function settleOwners(ownerIds = []) {
-    const LifeState = invoke('GameServer/Bot/Population/BotLifeState');
     for (const ownerId of new Set((ownerIds || []).map(Number).filter(Boolean))) {
-        if (LifeState.cachedState(ownerId)?.phase === 'cold') continue;
         let result;
         try {
             result = await Database.settleBoardOwner(ownerId);
         } catch (error) {
-            // It stays on the board for the bot's next hand-over or far step commit.
+            // The durable settlement stays available for retry.
             FailureLog.note('board.settle', error);
             continue;
         }
@@ -668,7 +670,11 @@ async function stop(session) {
     const ownerId = Number(session?.actor?.fetchId?.() || session || 0);
     if (!ownerId) return { stopped: false };
     const result = await Database.closeAfkTradeShop(ownerId);
-    removeProjection(ownerId);
+    const shop = findOwnerShop(ownerId);
+    if (shop) {
+        if (projectionsByOwner.has(ownerId)) removeProjection(ownerId);
+        else boardChange(() => dropBoardEntry(shop.id));
+    }
     syncOnlineInventory(ownerId, result.ownerInventory);
     acceptFenced(result, ownerId);
     if (session?.actor) {
@@ -693,7 +699,7 @@ async function publishBot(ownerId, config) {
     const result = await Database.createAfkTradeShop(characterId, { ...config, kind, replace: kind === 'shop' });
     (result.closedRecords || []).forEach(refreshRecord);
     syncOwnerAfterMove(characterId, result);
-    if (kind === 'shop') spawnProjection(result.shop);
+    if (physicalShop(result.shop)) spawnProjection(result.shop);
     else refreshRecord(result.shop);
     return result.shop;
 }
@@ -1005,14 +1011,12 @@ function findOwnerProjection(ownerId) {
     return projectionsByOwner.get(Number(ownerId)) || null;
 }
 
-// An index line as the offer the callers read: the record's store object and
-// its line; a shop's projection, which stands in the world.
+// The same store and item fields are available with or without a world actor.
 function offerOf(line, town = null) {
     const entry = line.ref;
     const store = entryStore(entry);
     const storeItem = (store?.items || []).find((item) => Number(item.afkTradeLineId) === line.lineId);
     if (!storeItem) return null;
-    // A shop stands in the world; an ad has no actor and no place.
     const projection = entry.actor ? entry : null;
     return {
         ...offerFields(line, town),
@@ -1159,8 +1163,8 @@ async function init() {
     const policy = require('../Bot/Economy/ProductionPolicy');
     const shops = (await Database.fetchAfkTradeShops(null, { activeOnly: true }))
         .filter(shop => !policy.inactiveStation(shop.ownerAccount));
-    await require('./GiranShopDistribution').restore(shops);
-    shops.forEach((shop) => (kindOf(shop) === 'shop' ? spawnProjection(shop) : refreshRecord(shop)));
+    if (!BoardRules.globalMarket()) await require('./GiranShopDistribution').restore(shops);
+    shops.forEach(refreshRecord);
     if (shops.length) utils.infoSuccess('AfkTrade', 'restored %d board records', shops.length);
     // A bot buy ad saved before source admission was fixed at its opening may
     // ask for an item with no source; it closes here once, not in each review.
@@ -1189,7 +1193,7 @@ async function init() {
 // what deals left for it on the board at that event; a far bot's waits for its
 // own step commit (Database settleBoardOwner).
 function settleHandedOver(characterId) {
-    if (!boardReady || invoke('GameServer/Bot/Population/BotLifeState').cachedState(characterId)?.phase === 'cold') return;
+    if (!boardReady) return;
     settleOwners([characterId]).catch(error => FailureLog.note('board.settle', error));
 }
 
@@ -1213,6 +1217,7 @@ module.exports = {
     committedTrade,
     deliverNotifications,
     findOwnerProjection,
+    findOwnerShop,
     findProjection,
     init,
     leave,

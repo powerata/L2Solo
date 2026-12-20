@@ -28,7 +28,7 @@ async function main() {
             VALUES (?,?,?, ?,0,20,500,250,0,0,0,0,0,0,0,?)`).run(id, account, `Gear${id}`, classId, clanId);
         if (account !== 'player') seed.prepare(`INSERT INTO bot_life_state
             (characterId,accountName,characterName,level,activity,phase,inventorySummary,statsJson,updatedAt)
-            VALUES (?,? ,?,20,'hunting','cold','{}',?,1)`).run(id, account, `Gear${id}`, JSON.stringify({ classId, coldCombat: { charges: 2 } }));
+            VALUES (?,? ,?,20,'hunting','hot','{}',?,1)`).run(id, account, `Gear${id}`, JSON.stringify({ classId, coldCombat: { charges: 2 } }));
     }
     seed.close();
     options.default.Database.path = databasePath;

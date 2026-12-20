@@ -28,7 +28,7 @@ function exitsFor(state, recipe, template, trip, options, existingOutput) {
     return result;
 }
 function eligible(state, { ownLines = [], now = Date.now() } = {}) {
-    if (!state || state.phase !== 'cold' || !['hunting', 'resting', 'shopping'].includes(state.activity)
+    if (!state || state.phase !== 'hot' || !['hunting', 'resting', 'shopping'].includes(state.activity)
         || require('../Population/CombinedErrandPolicy').pending(state, now).length
         || state.party?.partyId || state.partyId || Karma.closesTowns(state.stats?.karma)
         || state.stats?.craftStationId || /^bot_craft_\d+$/i.test(String(state.accountName || ''))) return false;

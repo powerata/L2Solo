@@ -5,6 +5,7 @@ const SpeckMath = invoke('GameServer/SpeckMath');
 const InteractionMemory = invoke('GameServer/Social/InteractionMemoryRuntime');
 const PlayerPartyRelationship = require('../../Social/PlayerPartyRelationship');
 
+const Invitation = require('./PartyInvitationPolicy');
 const MAX_LEVEL_GAP = 12;
 
 function actorLocation(actor) {
@@ -31,7 +32,14 @@ function reasonText(reason) {
         merchant_duty: 'merchant duty',
         relationship_unloaded: 'give me a moment before we decide',
         relationship_hostile: 'we still have a conflict to settle',
-        recently_abandoned: 'recently abandoned',
+        recently_abandoned: 'you just dropped me from the party',
+        expensive_trip: 'the gatekeeper fare would cost too much of my savings',
+        long_trip: 'I would spend too much time on the road for this hunt',
+        personal_goal: 'I am still farming my own gear',
+        working: 'I have a trade or craft to finish',
+        clan_duty: 'my clan is counting on me',
+        bad_hunt: 'our last hunts were too risky',
+        solo_sooner: 'I make better progress on my own here',
         level_gap_too_large: 'level gap too large',
         prefers_solo: 'prefers a solo run for now',
         hunting_target: 'busy fighting',
@@ -70,13 +78,6 @@ function subjectId(subject) {
     return Number(subject?.characterId || subject?.id || 0);
 }
 
-function catalogKey(subject) {
-    const id = subjectId(subject);
-    if (id > 0) return `id:${id}`;
-    const name = subjectName(subject).trim().toLowerCase();
-    return name ? `name:${name}` : '';
-}
-
 function emptyResult(playerSession, botSubject, options = {}) {
     const legacy = options.loadMemory === false
         ? BotSocialMemory.peekSnapshot(playerSession, botSubject)
@@ -106,13 +107,31 @@ function emptyResult(playerSession, botSubject, options = {}) {
     };
 }
 
-// The bot's own clan leader has priority; ordinary player invitations depend
-// on the relationship, level gap and membership.
-// Persona, income, recovery and current solo activities belong to autonomous
-// decisions and never veto joining a player's party.
 function socialRefusal(memory) {
     if (Number(memory?.trust || 0) <= -6 || Number(memory?.hostility || 0) >= 10) return 'relationship_hostile';
     return null;
+}
+
+function decide(result, player, state, session, grouped, options) {
+    const subject = session || state;
+    const privileged = result.clanLeader || options.constParty === true;
+    if (BotServiceIdentity.isStaticService(subject)) return 'merchant_duty';
+    if (options.constParty && !invoke('GameServer/Bot/AI/ConstPartySession').isCurrent(player, subject)) return 'const_party_changed';
+    if (!privileged && grouped) return 'already_grouped';
+    if (!privileged && result.relationshipReason) return result.relationshipReason;
+    if (!privileged && socialRefusal(result.memory)) return 'relationship_hostile';
+    const level = session?.actor.fetchLevel() ?? Number(state?.level || 1);
+    if (!privileged && Math.abs(level - player.actor.fetchLevel()) > MAX_LEVEL_GAP) return 'level_gap_too_large';
+    if (player.actor.isDead?.()) return 'player_dead';
+    if (session?.actor.isDead?.() || (!session && (state.activity === 'dead' || state.vitals?.hp <= 0))) return 'bot_dead';
+    return privileged ? 'available' : Invitation.willing(player, state, session, result, options) || 'available';
+}
+
+function finish(result, reason) {
+    result.available = reason === 'available';
+    result.reason = reason;
+    result.reasonText = reasonText(reason);
+    return result;
 }
 
 const BotAvailability = {
@@ -127,21 +146,10 @@ const BotAvailability = {
         result.distance = distance(actorLocation(player), actorLocation(bot));
         result.clanmate = sameClan(player, bot);
         result.clanLeader = invoke('GameServer/Bot/AI/ClanLeaderPartyInvite').isLeaderFor(playerSession, botSession);
-        const staticService = BotServiceIdentity.isStaticService(botSession);
-
-        let reason = 'available';
-        if (staticService) reason = 'merchant_duty';
-        else if (options.constParty === true && !invoke('GameServer/Bot/AI/ConstPartySession').isCurrent(playerSession, botSession)) reason = 'const_party_changed';
-        else if (result.clanLeader || options.constParty === true) reason = 'available';
-        else if (botSession.hotBackgroundPartyId || botSession.hotCompetitionCommit || botSession.coldLifeState?.party?.partyId
-            || botSession.partyCompanion || botSession.followPlayerSession) reason = 'already_grouped';
-        else if (result.relationshipReason) reason = result.relationshipReason;
-        else if (socialRefusal(result.memory)) reason = 'relationship_hostile';
-        else if (Math.abs(bot.fetchLevel() - player.fetchLevel()) > MAX_LEVEL_GAP) reason = 'level_gap_too_large';
-        result.available = reason === 'available';
-        result.reason = reason;
-        result.reasonText = reasonText(reason);
-        return result;
+        const state = Invitation.stateOf(botSession);
+        const grouped = botSession.hotBackgroundPartyId || botSession.hotCompetitionCommit || botSession.coldLifeState?.party?.partyId
+            || state?.party?.partyId || botSession.partyCompanion || botSession.followPlayerSession;
+        return finish(result, decide(result, playerSession, state, botSession, grouped, options));
     },
 
     evaluateState(playerSession, state, options = {}) {
@@ -150,28 +158,11 @@ const BotAvailability = {
         const timestamp = Number(options.timestamp ?? Date.now());
         if (!player || !state) return result;
 
-        // A trip is no "busy" reason: the traveller answers from
-        // where it is now on its road.
-        const traveller = state.activity === 'traveling';
-        result.distance = distance(actorLocation(player), traveller
-            ? invoke('GameServer/Bot/Population/ColdTrip').positionAt(state, timestamp) : state.loc);
+        result.distance = distance(actorLocation(player), Invitation.position(state, timestamp));
         result.clanmate = sameClan(player, state);
         result.clanLeader = invoke('GameServer/Bot/AI/ClanLeaderPartyInvite').isLeaderFor(playerSession, state);
-        const staticService = BotServiceIdentity.isStaticService(state);
-
-        let reason = 'available';
-        if (staticService) reason = 'merchant_duty';
-        else if (options.constParty === true && !invoke('GameServer/Bot/AI/ConstPartySession').isCurrent(playerSession, state)) reason = 'const_party_changed';
-        else if (result.clanLeader || options.constParty === true) reason = 'available';
-        else if (state.party?.partyId || state.partyId || state.stats?.backgroundPartyId
-            || state.stats?.playerPartyTakeover?.playerId) reason = 'already_grouped';
-        else if (result.relationshipReason) reason = result.relationshipReason;
-        else if (socialRefusal(result.memory)) reason = 'relationship_hostile';
-        else if (Math.abs(Number(state.level || 1) - player.fetchLevel()) > MAX_LEVEL_GAP) reason = 'level_gap_too_large';
-        result.available = reason === 'available';
-        result.reason = reason;
-        result.reasonText = reasonText(reason);
-        return result;
+        const grouped = state.party?.partyId || state.partyId || state.stats?.backgroundPartyId || state.stats?.playerPartyTakeover?.playerId;
+        return finish(result, decide(result, playerSession, state, null, grouped, options));
     },
 
     listForPlayer(playerSession, botSessions) {
@@ -189,16 +180,7 @@ const BotAvailability = {
             });
     },
 
-    catalogForPlayer(playerSession, botSessions = [], lifeStates = []) {
-        const hotKeys = new Set();
-        const hotNames = new Set();
-        (botSessions || []).forEach((session) => {
-            const key = catalogKey(session);
-            const name = subjectName(session).trim().toLowerCase();
-            if (key) hotKeys.add(key);
-            if (name) hotNames.add(name);
-        });
-
+    catalogForPlayer(playerSession, botSessions = []) {
         const hot = (botSessions || [])
             .filter((session) => session?.actor && !BotServiceIdentity.isStaticService(session))
             .filter((session) => !(session.partyCompanion === true && session.followPlayerSession === playerSession))
@@ -211,23 +193,7 @@ const BotAvailability = {
                 phase: 'hot'
             }));
 
-        const cold = (lifeStates || [])
-            .filter((state) => state && !BotServiceIdentity.isStaticService(state))
-            .filter((state) => {
-                const key = catalogKey(state);
-                const name = subjectName(state).trim().toLowerCase();
-                return (!key || !hotKeys.has(key)) && (!name || !hotNames.has(name));
-            })
-            .map((state) => ({
-                session: null,
-                state,
-                subject: state,
-                name: subjectName(state),
-                level: Number(state.level || 1),
-                phase: 'cold'
-            }));
-
-        return [...hot, ...cold].filter((candidate) => candidate.name);
+        return hot.filter((candidate) => candidate.name);
     },
 
     reasonText

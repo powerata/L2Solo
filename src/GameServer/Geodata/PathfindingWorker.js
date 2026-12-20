@@ -68,7 +68,10 @@ function runSlice() {
     let reply;
     try {
         for (;;) {
-            if (job.cancelFlag && Atomics.load(job.cancelFlag, 0) !== 0) throw stale('path cancelled');
+            if (job.cancelFlag && Atomics.load(job.cancelFlag, 0) !== 0) {
+                job.steps.return(); // Release the suspended A* buffer for the next job.
+                throw stale('path cancelled');
+            }
             const step = job.steps.next();
             if (step.done) {
                 reply = { id: job.id, ok: true, path: step.value };

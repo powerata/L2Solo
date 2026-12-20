@@ -12,7 +12,7 @@ function roleRank(role) {
 }
 
 function operationAvailable(member) {
-    return member?.phase === 'cold'
+    return member?.phase === 'hot'
         && !member?.partyId;
 }
 

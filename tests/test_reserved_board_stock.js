@@ -6,7 +6,7 @@ const Life = invoke('GameServer/Bot/Population/BotLifeState');
 const Afk = invoke('GameServer/AfkTrade/AfkTradeService');
 const MarketSnapshot = invoke('GameServer/Bot/Economy/MarketSnapshot');
 const Meetings = require('../src/GameServer/AfkTrade/TradeMeetingService');
-const Coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
+const Coordinator = invoke('GameServer/Bot/Population/EconomyCoordinator');
 const Intent = require('../src/GameServer/Bot/Economy/TradeIntent');
 const ids = [730231, 730232, 730233], point = { locX: 83396, locY: 147904, locZ: -3400 };
 const flush = async () => { for (let n = 0; n < 24; n++) await new Promise(resolve => setImmediate(resolve)); };

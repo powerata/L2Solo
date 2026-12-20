@@ -1,4 +1,5 @@
 'use strict';
+let actorDecisions;
 const ClanGear = require('../../Items/ClanGear');
 const FailureLog = require('../../../FailureLog');
 const DataCache = invoke('GameServer/DataCache');
@@ -83,7 +84,7 @@ const positive = value => Math.max(0, Number(value) || 0);
 
 function stateForActor(actor, session = actor?.session) {
     // lazy: cycle hot decision publication calls this native actor capture.
-    const decisionStats = require('../AI/DecisionEvents').decisionStatsFor(session);
+    const decisionStats = (actorDecisions ||= require('../AI/DecisionEvents')).decisionStatsFor(session);
     const stored = session?.coldLifeState || {};
     const current = invoke('GameServer/Bot/Population/BotLifeState').cachedState?.(actor.fetchId?.());
     const physicalInventory = actor.backpack?.fetchItems?.() || [];
@@ -663,8 +664,10 @@ function incomeRouteFor(state, deps, timestamp, price, keep) {
 // bot hunts solo (a party member keeps its answer: the bit waits until it is
 // solo again) and the worker holds the catalogue it searches. Main never
 // decides it: it reads the held answer.
+// The offline parity reader installs the same planning catalogue as the worker.
+function ownsPlanningCatalogue() { return !isMainThread || runtime.planning === true; }
 function earningDue(state, deps = {}) {
-    if (isMainThread || Sections.partyIdOf(state) || ['party', 'duo'].includes(deps.mode)) return false;
+    if (!ownsPlanningCatalogue() || Sections.partyIdOf(state) || ['party', 'duo'].includes(deps.mode)) return false;
     // The catalogue: the caller's, else the worker's runtime one (configure).
     const source = deps.spots ?? runtime.spots, spots = typeof source === 'function' ? source() : source;
     return Array.isArray(spots) && spots.length > 0 && Situations.woken(state.stats, 'earning_spot');
@@ -696,7 +699,7 @@ function decideEarning(state, deps = {}) {
 // share them. An entry dies with its state object.
 const leafFits = new WeakMap();
 function leafFit(state, deps, timestamp) {
-    if (isMainThread || !Array.isArray(deps.spots) || !deps.spots.length
+    if (!ownsPlanningCatalogue() || !Array.isArray(deps.spots) || !deps.spots.length
         || ['party', 'duo'].includes(deps.mode) || LevelingRoutes.modeForState(state) !== 'solo') return null;
     const kept = leafFits.get(state);
     if (kept && kept.spots === deps.spots && kept.timestamp === timestamp) return kept.fits;

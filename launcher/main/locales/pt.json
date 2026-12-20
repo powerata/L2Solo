@@ -274,6 +274,7 @@
     "Participation": "Participação",
     "Schedule": "Cronograma",
     "Provider connection": "Conexão com o provedor",
+    "DeepSeek Flash": "DeepSeek Flash",
     "Models": "Modelos",
     "Clan AI features": "Recursos de IA dos clãs",
     "Model responses": "Respostas do modelo",
@@ -634,21 +635,17 @@
       "label": "Encantamento máximo de joias",
       "description": "Nível máximo permitido para joias. Com 0, esta opção não impõe limite."
     },
+    "BotPopulation.globalMarket": {
+      "label": "Mercado global",
+      "description": "Permite trocas entre cidades. Reinicie o servidor ao alterar esta opção."
+    },
+    "BotPopulation.marketFeePercent": {
+      "label": "Taxa do mercado",
+      "description": "Porcentagem de cada venda cobrada como taxa."
+    },
     "BotPopulation.maxPlayingPopulation": {
       "label": "População máxima de bots",
-      "description": "Número desejado de bots dinâmicos em simulação ativa e em segundo plano, excluindo serviços fixos. O limite é 2000. Valores maiores consomem mais memória e CPU."
-    },
-    "BotPopulation.starterBotsPerRace": {
-      "label": "Bots iniciais por raça",
-      "description": "Média por raça em cada leva. Cinco vezes esse número é distribuído pelas regiões iniciais conforme a proporção das classes."
-    },
-    "BotPopulation.generatedColdBatchSize": {
-      "label": "Bots em segundo plano por lote",
-      "description": "Máximo de bots gerados considerados por lote de povoamento. Lotes maiores povoam o mundo mais rápido e aumentam o trabalho na inicialização."
-    },
-    "BotPopulation.generatedColdSeedDelayMs": {
-      "label": "Intervalo entre levas",
-      "description": "Tempo em milissegundos entre levas de povoamento. Controla a velocidade com que um novo mundo atinge a população desejada."
+      "description": "Meta de 0 a 1000 aventureiros ativos. Os serviços fixos são contados à parte. Reduzir a meta preserva os personagens existentes."
     },
     "BotPopulation.pvpAggression": {
       "label": "Agressividade PvP",
@@ -881,6 +878,22 @@
     "Sieges.durationMinutes": {
       "label": "Duração do cerco (minutos)",
       "description": "Duração programada em minutos dos novos cercos."
+    },
+    "AI.monthlyUsd": {
+      "label": "Limite mensal (USD)",
+      "description": "Total por mês UTC. A estratégia também pode usar o saldo livre."
+    },
+    "AI.diplomacyUsd": {
+      "label": "Diplomacia (USD)",
+      "description": "Limite mensal para guerras e alianças."
+    },
+    "AI.chatUsd": {
+      "label": "Chat (USD)",
+      "description": "Limite mensal para conversas e testes da API."
+    },
+    "AI.strategyThinking": {
+      "label": "Raciocínio estratégico",
+      "description": "Permite o raciocínio na escolha de um objetivo do clã e aumenta o consumo de tokens."
     },
     "AI.enabled": {
       "label": "Ativar IA",

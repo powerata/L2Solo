@@ -53,15 +53,18 @@ async function run() {
     assert.strictEqual(Request.supportWithoutGround(bot(9002, 43, 76, 'grey65', 'healer'), spots), true);
     assert.strictEqual(Request.supportWithoutGround(bot(9003, 2, 76, 'grey65', 'dps'), spots), false,
         'only a healer or buffer seeks by this rule');
-    // A support with a real solo hunt has ground: its gear plan's source, or grey ground
-    // it farms for gain (an economic hunt within 15 levels below).
-    assert.strictEqual(Request.supportWithoutGround({ ...prophet, stats: { ...prophet.stats,
-        equipmentPlan: { status: 'active', next: { spotId: 'grey65' } } } }, spots), false, 'a gear plan source is its solo hunt');
+    // The transfer, regardless of level, closes the cleric's solo alternatives.
+    const cleric = bot(9004, 15, 76, 'grey65', 'healer');
+    const withPlan = member => ({ ...member, stats: { ...member.stats,
+        equipmentPlan: { status: 'active', next: { spotId: 'grey65' } } } });
+    assert.strictEqual(Request.supportWithoutGround(withPlan(cleric), spots), false, 'a cleric can solo a gear source');
+    assert.strictEqual(Request.supportWithoutGround(withPlan(prophet), spots), true, 'a Prophet needs a party for the same source');
     const Progression = invoke('GameServer/Bot/AI/PersonalGearProgression'), adventurer = Progression.adventurer;
     Progression.adventurer = () => true;
     try {
-        assert.strictEqual(Request.supportWithoutGround({ ...prophet, stats: { ...prophet.stats, wishFocus: ['resale:57'] } }, spots), false,
-            'grey ground farmed for gain is solo ground');
+        const resale = member => ({ ...member, stats: { ...member.stats, wishFocus: ['resale:57'] } });
+        assert.strictEqual(Request.supportWithoutGround(resale(cleric), spots), false, 'a cleric can hunt grey ground for gain');
+        assert.strictEqual(Request.supportWithoutGround(resale(prophet), spots), true, 'resale cannot reopen solo pulls');
     } finally { Progression.adventurer = adventurer; }
 
     // Rule 2: recruitment across spots: a party of its level that hunts
@@ -125,13 +128,13 @@ async function run() {
 
     // Rule 4: its held earning answer decides (the solo spot it hunts), not the spot it
     // stands on: an answer on ground of its level is solo ground; none or grey ground is not.
-    const levelled = bot(9006, 17, 76, 'grey65', 'buffer');
+    const levelled = bot(9006, 15, 76, 'grey65', 'healer');
     const answering = spotId => ({ ...levelled, stats: { ...levelled.stats, earning: { spotId, income: 1000 } } });
     assert.strictEqual(Request.supportWithoutGround(answering('ground76'), spots), false, 'its answer moves it to fitting ground');
     assert.strictEqual(Request.partyRequestForPlan(answering('ground76'), null, at, { spots }), null, 'no request opens');
     assert.strictEqual(Request.supportWithoutGround(answering(null), spots), true, 'an answer with no spot: no ground');
     assert.strictEqual(Request.supportWithoutGround(answering('grey65'), spots), true, 'an answer on grey ground: no ground');
-    assert.strictEqual(Request.supportWithoutGround({ ...levelled, stats: { classId: 17, role: 'buffer' } }, spots), false,
+    assert.strictEqual(Request.supportWithoutGround({ ...levelled, stats: { classId: 15, role: 'healer' } }, spots), false,
         'no answer held yet says nothing about its ground');
     // Its solo hunt there counts as none wherever a party is weighed against it.
     const Income = invoke('GameServer/Bot/Population/PartyProgressComparison'), compare = Income.compare;
@@ -143,7 +146,7 @@ async function run() {
     // again. A refused party search never leaves it without a spot.
     const Route = invoke('GameServer/Bot/Economy/EquipmentIncomeRoute');
     const BotRoute = invoke('GameServer/Bot/Population/BotRoute');
-    const lone = { ...bot(9007, 17, 76, 'grey65', 'buffer'), stats: { classId: 17, role: 'buffer' } };
+    const lone = { ...bot(9007, 15, 76, 'grey65', 'healer'), stats: { classId: 15, role: 'healer' } };
     const found = Route.search(lone, { spots, timestamp: at, required: true });
     assert.strictEqual(found.route?.spot.id, 'grey65', 'its earning answer names the grey ground');
     const greyAnswer = { ...lone, stats: { ...lone.stats, earning: Route.answerOf(found.route, at, found.error, lone) } };
@@ -155,10 +158,15 @@ async function run() {
         'forming refused: it hunts the grey ground alone');
     assert.strictEqual(Request.partyRequestForPlan(refused, null, at + 60000, { spots }).status, 'open', 'its next build asks again');
 
-    // Rule 3: a Prophet 46 with ground of its level plays as today.
-    const young = bot(9005, 17, 46, 'ground46', 'buffer');
+    // At the same level with the same spot the actual transfer ends solo hunting.
+    const young = bot(9005, 15, 46, 'ground46', 'healer');
     assert.strictEqual(Request.supportWithoutGround(young, spots), false);
     assert.strictEqual(Request.partyRequestForPlan(young, null, at, { spots }), null, 'no request for a support with solo ground');
+    const promoted = bot(9005, 17, 46, 'ground46', 'buffer');
+    assert.strictEqual(Request.partyRequestForPlan(promoted, null, at, { spots }).reason, 'no_solo_ground');
+    const afterRefusal = { ...refused, stats: { ...refused.stats, classId: 17, role: 'buffer' } };
+    assert.deepStrictEqual(BotRoute.huntSpot(afterRefusal, null, { spots, timestamp: at }), { spotId: null });
+    assert.strictEqual(Request.partyRequestForPlan(afterRefusal, null, at + 60000, { spots }).status, 'open');
     assert.strictEqual(Persona.backgroundIntent(young).reason, 'prefers_solo', 'its persona decides as before');
 
     // Live regression: 170 level-one Orc Mystics had level-fitting keltirs but no safe solo

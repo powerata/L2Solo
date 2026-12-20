@@ -162,18 +162,18 @@ function remove(id, { recipes: dropRecipes = true, publish = true } = {}) {
 }
 function register(state) {
     const id = Number(state?.characterId);
-    if (state && state.phase === 'cold' && registeredStates.get(id) === state) {
+    if (state && state.phase === 'hot' && registeredStates.get(id) === state) {
         if (!crafters.has(id)) recipesChanged(id);
         if (Diagnostics.active()) Diagnostics.count('workshop_register', 'skipped', 'same_state');
         return;
     }
     if (Diagnostics.active()) Diagnostics.count('workshop_register', 'rebuilt');
     indexState(id, state);
-    if (state?.phase === 'cold') registeredStates.set(id, state);
+    if (state?.phase === 'hot') registeredStates.set(id, state);
 }
 function indexState(id, state) {
     const previousRows = publicRecipeRows(id);
-    remove(id, { recipes: state?.phase !== 'cold', publish: false });
+    remove(id, { recipes: state?.phase !== 'hot', publish: false });
     const publishRows = () => {
         const rows = publicRecipeRows(id), keys = new Set(rows.map(row => row[1]));
         const channel = invoke('GameServer/Bot/Population/ColdTableChannel').shared;
@@ -183,7 +183,7 @@ function indexState(id, state) {
             if (!prior || row.some((value, at) => value !== prior[at])) channel.changed('board', [`w:${id}:${row[1]}`, ...row]);
         }
     };
-    if (!state || state.phase !== 'cold' || inactiveStation(state)) { publishRows(); return; }
+    if (!state || state.phase !== 'hot' || inactiveStation(state)) { publishRows(); return; }
     invoke('GameServer/Bot/Economy/ShotMarketIndex').native().update(state);
     const watched = watchedInputs(), items = new Set();
     for (const key in state.inventory || {}) {
@@ -200,7 +200,7 @@ function indexState(id, state) {
     if (invoke('GameServer/Bot/Economy/CraftShopService').isServiceCrafter(state)) crafters.set(id, state);
     else recipesChanged(id);
     const shop = state?.stats?.workshop;
-    if (!shop || state.phase !== 'cold' || Number(state.vitals?.hp) <= 0
+    if (!shop || state.phase !== 'hot' || Number(state.vitals?.hp) <= 0
         || state.partyId || state.party?.partyId || ['dead', 'traveling'].includes(state.activity)) { publishRows(); return; }
     const ids = [];
     for (const entry of shop.entries || []) {
@@ -287,6 +287,19 @@ async function craft(ownerId, recipeId, customerId, { expectedPrice = null, expe
         }
         const crafter = life().cachedState(ownerId);
         const recipe = recipes().resolveByRecipeId(recipeId);
+        const world = invoke('GameServer/World/World');
+        const vendor = world.registeredActorById(Number(ownerId))?.actor;
+        const buyer = world.registeredActorById(Number(customerId))?.actor;
+        const validate = () => {
+            if (!vendor || !buyer || world.registeredActorById(Number(ownerId))?.actor !== vendor
+                || world.registeredActorById(Number(customerId))?.actor !== buyer
+                || vendor.isDead() || buyer.isDead() || !vendor.fetchIsOnline() || !buyer.fetchIsOnline()
+                || Math.hypot(vendor.fetchLocX() - buyer.fetchLocX(), vendor.fetchLocY() - buyer.fetchLocY()) > 1200
+                || Math.abs(vendor.fetchLocZ() - buyer.fetchLocZ()) > 256)
+                throw Error('workshop actor unavailable');
+            return { crafterMp: vendor.fetchMp() };
+        };
+        validate();
         const [physical] = await database.execute(['SELECT * FROM characters WHERE id = ?', [customerId]]);
         if (!physical || !crafter || !recipe || !Number.isSafeInteger(batches) || batches < 1 || batches > 64) {
             throw new Error('workshop unavailable');
@@ -311,11 +324,12 @@ async function craft(ownerId, recipeId, customerId, { expectedPrice = null, expe
             name: template.template.name, stackable: !!template.etc?.stackable, slot: Number(template.etc?.slot || 0) };
         const result = await database.craftForCustomer(Number(ownerId), Number(customerId), {
             materials, product: admitted || Profit.succeeds(recipe, random) ? product : null,
-            price: quoteValue.price * batches, crafterMp: Number(crafter.vitals?.mp || 0),
+            price: quoteValue.price * batches, validate,
             adena: { name: 'Adena' }, economyCommand: admitted?.command, funding, random,
             workshop: { recipeId, batches, entryPrice: quoteValue.entryPrice, fee: quoteValue.price * batches,
                 crafterRevision: crafter.simulation?.revision || 0, customerRevision: customer.simulation?.revision || 0 }
         });
+        if (result.crafterAdena) invoke('GameServer/Crafting/ManufactureShop').applyAdena(vendor, result.crafterAdena);
         if (result.crafterState) Commit.acceptRow(result.crafterState);
         if (result.customerState) Commit.acceptRow(result.customerState);
         return result;
@@ -357,19 +371,19 @@ const recipeRow = id => ({ characterId: Number(id), ...knowledgeFor(id) });
 // worker plans a far service crafter from it. A cache drop (recipesChanged)
 // keeps the row until the next load replaces it, so the worker plans on the
 // last known book meanwhile, not on none. Every learning reaches that load:
-// a cold one sends the bot's snapshot (ColdSimulationCoordinator.ensureCraftRecipes),
+// a cold one sends the bot's snapshot (EconomyCoordinator.ensureCraftRecipes),
 // a hot one its return to cold (acceptColdState); a bot that leaves (remove)
 // takes its row away.
 if (isMainThread) TableChannel.register('recipes', { key: row => row.characterId,
     allRows: () => [...knownRecipes.keys()].map(recipeRow) });
-// A station's listing, written on main at its seeding (GeneratedColdSeeder): a station takes
+// A station's listing, written on main at its seeding (PopulationSeeder): a station takes
 // no step (ColdSimulationKernel schedules it event-driven), so no workshop decision lists it.
 // Its book read and the workshop's listing rule (CraftShopService.listing), the row written
 // only when it moved. Every other crafter's listing is its workshop decision's, on the worker.
 async function publishListing(state) {
     init();
     const rules = invoke('GameServer/Bot/Economy/CraftShopService');
-    if (!state || state.phase !== 'cold' || inactiveStation(state) || !rules.isServiceCrafter(state)) return state;
+    if (!state || state.phase !== 'hot' || inactiveStation(state) || !rules.isServiceCrafter(state)) return state;
     const known = await knownFor(state.characterId);
     const current = life().cachedState(state.characterId);
     if (current && current !== state) return current;
@@ -441,7 +455,7 @@ function* publicRows() {
 function boardRecords() {
     return [...owners.keys()].flatMap(id => {
         const state = life().cachedState(id);
-        if (!state?.stats?.workshop || state.phase !== 'cold') return [];
+        if (!state?.stats?.workshop || state.phase !== 'hot') return [];
         return [{ id: `workshop_${id}`, kind: 'workshop', ownerId: id, ownerName: state.name,
             town: state.currentRegion, loc: state.loc, title: state.stats.workshop.title,
             entries: state.stats.workshop.entries, revision: state.simulation?.revision || 0 }];

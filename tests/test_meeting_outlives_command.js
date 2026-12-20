@@ -8,7 +8,7 @@ const { createWorld, Database } = require('./helpers/c4QuestHarness');
 const Life = invoke('GameServer/Bot/Population/BotLifeState');
 const Afk = invoke('GameServer/AfkTrade/AfkTradeService');
 const Meetings = invoke('GameServer/AfkTrade/TradeMeetingService');
-const Coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
+const Coordinator = invoke('GameServer/Bot/Population/EconomyCoordinator');
 const Town = invoke('GameServer/Bot/Economy/MarketTownPolicy');
 const TradeIntent = invoke('GameServer/Bot/Economy/TradeIntent');
 const sellerId = 730331, buyerId = 730332, SHOT = 1835;

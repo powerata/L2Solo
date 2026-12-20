@@ -43,9 +43,8 @@ function nextEntry() {
 
 function scheduleDrain() {
     if (drainTimer || pending.size === 0) return;
-    // A zero-delay timer creates a macrotask boundary between actors. Timers
-    // that serve real players can therefore run before the next AI decision.
-    drainTimer = setTimeout(drain, 0);
+    // One actor per event-loop turn, without waiting for the OS timer quantum.
+    drainTimer = setImmediate(drain);
 }
 
 function drain() {
@@ -123,7 +122,7 @@ function snapshot() {
 }
 
 function resetForTest() {
-    if (drainTimer) clearTimeout(drainTimer);
+    if (drainTimer) clearImmediate(drainTimer);
     drainTimer = null;
     pending.clear();
     urgentQueue.length = 0;

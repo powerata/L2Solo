@@ -12,8 +12,8 @@ const Database = invoke('Database');
 const Data = invoke('GameServer/DataCache');
 const Life = invoke('GameServer/Bot/Population/BotLifeState');
 const Population = invoke('GameServer/Bot/Population/PopulationService');
-const Protocol = invoke('GameServer/Bot/Population/ColdSimulationProtocol');
-const { ColdSimulationCoordinator } = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
+const Protocol = invoke('GameServer/Bot/Population/EconomyProtocol');
+const { EconomyCoordinator } = invoke('GameServer/Bot/Population/EconomyCoordinator');
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 const clone = value => JSON.parse(JSON.stringify(value));
 const failures = [];
@@ -62,7 +62,7 @@ async function inner(mode) {
     const populationEntered = deferred();
     const first = Life.serializeClanLevelUp(id, async () => { firstEntered.resolve(); await firstGate.promise; });
     await firstEntered.promise;
-    const c = new ColdSimulationCoordinator(), sent = [], calls = [], admissions = [];
+    const c = new EconomyCoordinator(), sent = [], calls = [], admissions = [];
     c.workerEpoch = `inner-native:${serial}`; c.ready = true;
     const worker = label => ({ terminate: async () => {}, postMessage(message) {
         sent.push({ label, message: clone(message) });

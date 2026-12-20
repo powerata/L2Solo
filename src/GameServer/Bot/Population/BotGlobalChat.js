@@ -40,9 +40,8 @@ function deliverReaction(source, text, topic, now) {
     if (Config.globalChatEnabled === false) return false;
     const players = realPlayerSessions();
     if (!players.length) return false;
-    const actor = source.actor || {
-        fetchId: () => Number(source.characterId), fetchName: () => source.name
-    };
+    const actor = source.actor;
+    if (!actor) return false;
     const packet = ServerResponse.speak(actor, { kind: 1, text: text.slice(0, 120) });
     players.forEach(session => session.dataSendToMe(packet));
     Budget.recordSpeaker(actor.fetchId(), now);
@@ -81,25 +80,6 @@ function send(actor, topic, templates, now, source) {
     return true;
 }
 
-function maybeAnnounce(state, events = [], now = Date.now()) {
-    invoke('GameServer/Bot/AI/BotClanChat').onResolved(state, events, now);
-    invoke('GameServer/Bot/Economy/BotTradeChat').flush(now);
-    if (Config.globalChatEnabled === false || !state) return false;
-    if (offerReply(state, now)) return true;
-    if (Reactions.isBusy(state, now)) return false;
-    // Ordinary kills and party formation already have better homes: the
-    // event journal and factual recruitment ads. A death is an occasional
-    // reaction, not a population-wide status ticker.
-    const event = events.find((candidate) => candidate.type === 'death');
-    if (!event) return ambient(state, now);
-    if (!available(Number(state.characterId || 0), 'death', now)) return false;
-    if (Math.random() >= Config.globalChatImportantChance * Voice.initiation(state)) return false;
-    return send({
-        fetchId: () => Number(state.characterId || 0),
-        fetchName: () => state.name || 'Bot'
-    }, 'death', Speech.lines('global.death'), now, state);
-}
-
 function maybeAmbient(session, now = Date.now()) {
     if (offerReply(session, now)) return true;
     return ambient(session, now);
@@ -109,12 +89,7 @@ function ambient(session, now) {
     if (Config.globalChatEnabled === false || !session) return false;
     const id = Number(session.actor?.fetchId() || session.characterId || 0);
     if (!available(id, '', now)) return false;
-    if (!session.actor) {
-        // Fresh cold simulation commits are also opportunities to begin a
-        // conversation. Most of the population never receives a hot AI tick.
-        if (!Reactions.canParticipate(session) || Reactions.isBusy(session, now) ||
-            Math.random() >= Config.globalChatChance * Voice.initiation(session)) return false;
-    } else if (session.partyCompanion ||
+    if (!session.actor || session.partyCompanion ||
         session.inConversation || session.actor.isDead?.() || session.actor.state?.fetchDead?.() ||
         !['resting', 'hunting'].includes(session.plan) || Reactions.isBusy(session, now)) return false;
     if (session.actor && Math.random() >= Math.min(1, 0.65 * Voice.initiation(session))) return false;
@@ -126,7 +101,7 @@ function ambient(session, now) {
     ].filter(([topic]) => available(id, topic, now));
     if (!topics.length) return false;
     const [topic, lines] = Voice.pick(topics, ([topic]) => Voice.topicWeight(session, topic));
-    return send(session.actor || { fetchId: () => id, fetchName: () => session.name }, topic, lines, now, session);
+    return send(session.actor, topic, lines, now, session);
 }
 
 module.exports = {
@@ -139,6 +114,6 @@ module.exports = {
             botText("{0} attacked us out of nowhere. Can't even hunt in peace.", name)
         ], now, session);
     },
-    maybeAnnounce, maybeAmbient, offerReply, TOPIC_INTERVAL_MS, SPEAKER_INTERVAL_MS,
+    maybeAmbient, offerReply, TOPIC_INTERVAL_MS, SPEAKER_INTERVAL_MS,
     reset() { lastGlobalAt = null; nextGlobalAt = 0; recent.length = 0; lastTextByTopic.clear(); Reactions.reset(); Voice.reset(); }
 };

@@ -16,14 +16,14 @@ const Population = invoke('GameServer/Bot/Population/PopulationService');
 const Config = invoke('GameServer/Bot/Population/PopulationConfig');
 const Floor = invoke('GameServer/Bot/Population/FloorAwareActivationPolicy');
 const Geodata = invoke('GameServer/Geodata/GeodataEngine');
-const { ColdSimulationCoordinator } = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
+const { EconomyCoordinator } = invoke('GameServer/Bot/Population/EconomyCoordinator');
 
 // Real World lifecycle, ActorModel hooks and cold visibility reader. Geometry
 // alone is controlled below; no World.init, geodata loading, DB or listeners.
 const registered = new Set();
 let sequence = 8000000;
 const origin = { locX: 5999, locY: 5999, locZ: -3400 };
-const coordinator = new ColdSimulationCoordinator({ population: Population });
+const coordinator = new EconomyCoordinator({ population: Population });
 coordinator.population = Population;
 const cold = loc => ({ characterId: 9000000, phase: 'cold', activity: 'hunting', stats: {}, loc });
 const visible = loc => coordinator.visibleToRealPlayer(cold(loc));

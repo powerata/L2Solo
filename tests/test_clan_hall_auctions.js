@@ -11,6 +11,14 @@ const dir = fs.mkdtempSync(path.resolve('tmp/clan-hall-test-'));
 const file = path.join(dir, 'world.sqlite');
 const start = 1800000000000;
 async function main() {
+    const World = invoke('GameServer/World/World');
+    const original = World.registeredActorById;
+    async function refreshWallet() {
+        const Backpack = invoke('GameServer/Actor/Backpack');
+        const actor = { fetchId: () => 3, fetchClanId: () => 3,
+            backpack: new Backpack({ id: 3, items: await Database.fetchItems(3), paperdoll: {} }) };
+        World.registeredActorById = id => id === 3 ? { actor, session: { actor } } : original.call(World, id);
+    }
     const seed = new DatabaseSync(file);
     seed.exec(fs.readFileSync('database/sql/sqlite.sql', 'utf8'));
     seed.prepare('INSERT INTO accounts(username,password) VALUES (?,?)').run('bot_pop_hall', 'test');
@@ -38,7 +46,7 @@ async function main() {
             );
             seed.prepare(
                 `INSERT INTO bot_life_state(characterId,accountName,characterName,level,adena,activity,phase,inventorySummary,statsJson,updatedAt)
-                VALUES (3,'bot_pop_hall','HallMember3',40,1000000,'hunting','cold',?, '{}',0)`
+                VALUES (3,'bot_pop_hall','HallMember3',40,1000000,'hunting','hot',?, '{}',0)`
             ).run(JSON.stringify({ 57: { selfId: 57, name: 'Adena', amount: 1000000 } }));
             seed.prepare(
                 "INSERT INTO items(selfId,name,amount,enchant,equipped,slot,characterId) VALUES (57,'Adena',1000000,0,0,0,3)"
@@ -180,12 +188,14 @@ async function main() {
         assert.equal(again.goal.bid, plan.goal.bid, 'bid jitter persists for a round');
         const initialGoal = (await exec('SELECT stateJson FROM clan_simulation_clans WHERE clanId=3'))[0].stateJson;
         assert.equal(JSON.parse(initialGoal).goal.target.level, 3);
+        await refreshWallet();
         assert.equal(
             (await Database.settleClanDues({ clanId: 3, characterId: 3, rate: 0.15, timestamp: start })).amount,
             0,
             'existing wallet is not repeatedly taxed'
         );
         await exec('UPDATE items SET amount=amount+100000 WHERE characterId=3 AND selfId=57');
+        await refreshWallet();
         assert.equal(
             (await Database.settleClanDues({ clanId: 3, characterId: 3, rate: 0.15, timestamp: start + 1 })).amount,
             15000
@@ -207,6 +217,7 @@ async function main() {
         // adena column from them, and moves the revision in the same
         // transaction: a step based on the old snapshot cannot commit.
         await exec('UPDATE items SET amount=amount+115000 WHERE characterId=3 AND selfId=57');
+        await refreshWallet();
         const wallet = await exec(
             `SELECT simulationRevision AS revision,
             (SELECT SUM(amount) FROM items WHERE characterId=3 AND selfId=57) AS adena
@@ -267,6 +278,7 @@ async function main() {
             'ordinary 24-hour rounds resume after the one-time short auction');
         console.log('Clan hall auction, rent, ownership, permissions, contribution and restart checks passed');
     } finally {
+        World.registeredActorById = original;
         Runtime.stop();
         await Database.close();
         fs.rmSync(dir, { recursive: true, force: true });

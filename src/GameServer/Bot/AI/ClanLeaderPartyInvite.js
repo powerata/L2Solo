@@ -36,12 +36,11 @@ async function invite(player, actor, subject, distribution, source, id, options 
         if (subject?.actor) Manager().botTell(subject, player, botText("Your party is full. Make room, then call me again."));
         return false;
     }
-    const Coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
+    const Coordinator = invoke('GameServer/Bot/Population/EconomyCoordinator');
     const Parties = invoke('GameServer/Bot/Population/BackgroundPartyState');
     const HotParty = invoke('GameServer/Bot/Population/HotPartyLifecycle');
     const HotActivation = invoke('GameServer/Bot/Population/HotActivation');
-    const Pvp = invoke('GameServer/Bot/Population/PvpEncounterRuntime');
-    let lockedParty = null, lockedEncounter = null, releaseActivations = null, joined = false, claimedActivity = false;
+    let lockedParty = null, releaseActivations = null;
     const stopped = new Set(), fenced = new Set();
     try {
         const Const = invoke('GameServer/Bot/AI/ConstPartySession');
@@ -57,14 +56,11 @@ async function invite(player, actor, subject, distribution, source, id, options 
             const partyId = state.party?.partyId || state.stats?.constPartySession?.groupId || state.stats?.playerPartyTakeover?.partyId;
             party = partyId && Parties.find(partyId);
             ids = party?.memberIds || [id];
-            const encounter = Pvp.snapshot(state);
-            const activationIds = [...new Set([...ids, ...(encounter ? Pvp.ids(encounter) : [])])];
-            const busy = partyId && HotParty.pending.has(partyId) || encounter && Pvp.pending.has(encounter.key);
-            if (!busy) releaseActivations = HotActivation.holdForPlayerInvite(activationIds);
+            if (!partyId || !HotParty.pending.has(partyId)) releaseActivations = HotActivation.holdForPlayerInvite(ids);
             if (releaseActivations) {
                 if (partyId) { HotParty.pending.add(partyId); lockedParty = partyId; }
-                if (encounter) { Pvp.pending.add(encounter.key); lockedEncounter = encounter.key; }
                 session = Manager().findSessionById(id);
+                if (!session?.actor) return false;
                 break;
             }
             if (Date.now() >= deadline) throw Error('party_transition_pending');
@@ -79,8 +75,8 @@ async function invite(player, actor, subject, distribution, source, id, options 
         for (const memberId of ids) {
             const member = Manager().findSessionById(memberId);
             if (member?.actor && !Const.has(member) && !await Life().markHot(member, 'clan_leader_invite')) throw Error('activity_checkpoint_failed');
-            fenced.add(memberId);
             const fence = await Coordinator.fenceBot(memberId);
+            if (fence.ok) fenced.add(memberId);
             if (!fence.ok && fence.reason !== 'worker_not_ready') throw Error(fence.reason);
         }
         await Life().settleWrites(ids);
@@ -91,7 +87,6 @@ async function invite(player, actor, subject, distribution, source, id, options 
             expectedPartyId: party?.partyId || null, expectedPartyRevision: party?.revision ?? null, expectedPartyStatus: party?.status || null,
             partyMinSize: invoke('GameServer/Bot/Population/PopulationConfig').partyMinSize, isCurrent: current });
         if (!claimed.ok) throw Error(claimed.reason);
-        claimedActivity = true;
         if (claimed.party) Parties.acceptRow(claimed.party);
         for (const inventory of claimed.inventories) invoke('GameServer/AfkTrade/AfkTradeService').syncOnlineInventory(inventory.characterId, inventory.items);
         for (const row of claimed.rows) {
@@ -123,32 +118,22 @@ async function invite(player, actor, subject, distribution, source, id, options 
             session.aiActive = true;
         }
         require('../../World/PartyMembershipPublication')([...stopped], invoke);
-        joined = await invoke('GameServer/World/World').inviteBotByName(player, actor,
+        return await invoke('GameServer/World/World').inviteBotByName(player, actor,
             state.name, distribution, source, { ...options, clanLeaderPrepared: true, capacityReservation: reservation });
-        return joined;
     } catch (error) {
         utils.infoWarn('BotParty', 'clan leader invite failed for %s: %s', id, error.message);
         if (player.actor === actor) player.dataSendToMe(invoke('GameServer/Network/Response').actionFailed());
         return false;
     } finally {
-        try {
-            if (claimedActivity && !joined && !Manager().findSessionById(id)) {
-                const state = Life().cachedState(id);
-                if (state?.phase === 'hot') await Life().upsertState({ ...state, phase: 'cold',
-                    timing: { ...state.timing, nextResolveAt: Date.now() + 1000 } }, 'clan_invite_cancelled', { releaseHot: true });
-            }
-        } finally {
-            if (lockedParty) HotParty.pending.delete(lockedParty);
-            if (lockedEncounter) Pvp.pending.delete(lockedEncounter);
-            releaseActivations?.();
-            Companion.releaseCapacity(partyOwner, reservation);
-            for (const memberId of fenced) Coordinator.releaseFence(memberId);
-            for (const member of stopped) {
-                if (!member.actor || member.constActivityPaused) continue;
-                member.aiActive = true;
-                member.actor.refreshVitalsRegeneration?.();
-                invoke('GameServer/Bot/BotAI').wakeup(member, { urgent: true });
-            }
+        if (lockedParty) HotParty.pending.delete(lockedParty);
+        releaseActivations?.();
+        Companion.releaseCapacity(partyOwner, reservation);
+        for (const memberId of fenced) Coordinator.releaseFence(memberId);
+        for (const member of stopped) {
+            if (!member.actor || member.constActivityPaused) continue;
+            member.aiActive = true;
+            member.actor.refreshVitalsRegeneration?.();
+            invoke('GameServer/Bot/BotAI').wakeup(member, { urgent: true });
         }
     }
 }

@@ -53,8 +53,8 @@ const ordinary = life => `CASE WHEN (c.username LIKE 'bot_pop_%' OR c.username L
     AND json_extract(${life}.statsJson, '$.craftStationId') IS NULL
     AND json_extract(${life}.statsJson, '$.craftShop') IS NULL
     AND json_extract(${life}.statsJson, '$.playerPartyTakeover') IS NULL THEN 1 ELSE 0 END`;
-// The phase says who runs the bot: a far bot without a party at a spot can join.
-const availability = (life, eligible) => `CASE WHEN ${eligible} = 1 AND ${life}.phase = 'cold'
+// Only free adventurers at a hunting spot can join.
+const availability = (life, eligible) => `CASE WHEN ${eligible} = 1 AND ${life}.phase = 'hot'
     AND (${life}.partyId IS NULL OR ${life}.partyId = '')
     AND ${life}.spotId IS NOT NULL AND ${life}.activity IN ('hunting','resting','party_wait') THEN 1 ELSE 0 END`;
 const select = `SELECT life.characterId, ${payload('life')},

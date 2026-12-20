@@ -4,7 +4,7 @@ const assert = require('assert');
 require('../src/Global');
 
 const Parties = invoke('GameServer/Bot/Population/BackgroundPartyState');
-const Life = invoke('GameServer/Bot/Population/BotLifeState');
+const Life = invoke('GameServer/Bot/Population/HotPartyLifecycle');
 const Database = invoke('Database');
 const Roster = require('../src/GameServer/Clan/ClanRaidRoster');
 const ReviewEvents = require('../src/GameServer/Clan/ClanReviewEvents');
@@ -13,17 +13,21 @@ const ClanActionService = invoke('GameServer/Clan/ClanActionService');
 const ids = Array.from({ length: 9 }, (_, index) => index + 1);
 const marker = { clanId: 7, ownerSection: 'goal', goalKey: 'g1', generation: 'v1', memberIds: ids,
     sourceId: 'raid:123', npcId: 123, raidInstanceId: 'spawn1', minPartySize: 9, maxPartySize: 9 };
-const party = { partyId: 'p1', status: 'active', memberIds: ids, spotId: marker.sourceId, updatedAt: 5, revision: 2,
+const party = { partyId: 'p1', status: 'hot', memberIds: ids, spotId: marker.sourceId, updatedAt: 5, revision: 2,
     stats: { objective: { fullRoster: marker } } };
 
 async function main() {
-    const original = { find: Parties.find, createOrUpdate: Parties.createOrUpdate, release: Life.releaseDissolvedPartyMembers,
+    const original = { find: Parties.find, finish: Life.finish,
         execute: Database.execute, enqueueClanAction: Database.enqueueClanAction };
     let stored = party, released = [];
     try {
         Parties.find = () => stored;
-        Parties.createOrUpdate = async next => { stored = next; return next; };
-        Life.releaseDissolvedPartyMembers = async (partyId, reason) => { released.push([partyId, reason]); };
+        Life.finish = async (partyId, reason, revision) => {
+            assert.strictEqual(revision, stored.revision);
+            stored = { ...stored, status: 'dissolved' };
+            released.push([partyId, reason]);
+            return { ok: true };
+        };
         await ReviewEvents.drain(null, 1000);
 
         // A stale party (changed since the caller read it) is not cancelled and wakes nothing.
@@ -49,8 +53,8 @@ async function main() {
         assert(plan && plan.clanId === 7);
         assert.deepStrictEqual(plan.payload.reasons, ['raid_cancelled']);
     } finally {
-        Object.assign(Parties, { find: original.find, createOrUpdate: original.createOrUpdate });
-        Life.releaseDissolvedPartyMembers = original.release;
+        Parties.find = original.find;
+        Life.finish = original.finish;
         Object.assign(Database, { execute: original.execute, enqueueClanAction: original.enqueueClanAction });
     }
     console.log('Clan raid cancel wake test passed.');

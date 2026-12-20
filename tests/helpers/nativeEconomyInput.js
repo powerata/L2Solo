@@ -34,7 +34,7 @@ module.exports = async function withNativeEconomyInput(state, consume, timestamp
     const accepted = { ...state, stats: { ...state.stats, ...captured.statsPacket } };
     assert.equal(accepted.adena, state.adena, 'packet publication retains the original wallet');
     assert.deepEqual(accepted.inventory, state.inventory, 'packet publication retains the original bag');
-    const Coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
+    const Coordinator = invoke('GameServer/Bot/Population/EconomyCoordinator');
     const decisions = Coordinator.economyDecisions;
     const previous = decisions.byId.get(state.characterId);
     decisions.accept(state.characterId, captured.decision);

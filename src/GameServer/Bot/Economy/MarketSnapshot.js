@@ -223,7 +223,7 @@ function afkStores(shops, itemsById) {
             storeType: shop.storeType,
             title: shop.title,
             town: shop.town,
-            loc: shop,
+            loc: BoardRules.globalMarket() && BoardRules.isBotAccount(shop.ownerAccount) ? null : shop,
             items
         })];
     });

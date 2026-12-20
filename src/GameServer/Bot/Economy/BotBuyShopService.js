@@ -23,7 +23,7 @@ function sameBuyOrder(held, lines) {
 // never choose another price, need, or town on the main thread.
 async function publish(state, wanted, town, { priority = 0, expectedAuthority = null, appearance } = {}) {
     const ownerId = Number(state.characterId);
-    const current = AfkTradeService.findOwnerProjection(ownerId)?.shop || null;
+    const current = AfkTradeService.findOwnerShop(ownerId);
     const records = AfkTradeService.ownerRecords(ownerId);
     const ads = records.filter(record => record.kind === 'buy_ad');
     const shopEscrow = current?.storeType === Rules.BUY ? Number(current.escrowAdena) : 0;
@@ -36,12 +36,13 @@ async function publish(state, wanted, town, { priority = 0, expectedAuthority = 
     const roots = new Set();
     const mayUseShop = priority !== Rules.SELL && (!current || current.storeType === Rules.BUY || priority === Rules.BUY);
     const inTown = state.currentRegion === town && BotImprovementService.inTown(state);
-    const mayOpen = state.phase === 'cold' && Places.hasPlaza(town) && (current?.town === town || inTown);
+    const mayOpen = state.phase === 'hot' && Places.hasPlaza(town) && (current?.town === town || inTown);
     let loc = null;
     if (wanted.length && mayUseShop && mayOpen) {
-        loc = current?.town === town && Places.isStallArea(town, current)
-            ? { locX: current.locX, locY: current.locY, locZ: current.locZ }
-            : Places.take(town, Places.afkOwner(ownerId));
+        if (Rules.globalMarket()) loc = ColdMarketListingService.townCenter(town);
+        else if (current?.town === town && Places.isStallArea(town, current))
+            loc = { locX: current.locX, locY: current.locY, locZ: current.locZ };
+        else loc = Places.take(town, Places.afkOwner(ownerId));
     }
     for (const line of wanted) {
         const cost = Number(line.count) * Number(line.price);

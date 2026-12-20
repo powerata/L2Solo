@@ -30,7 +30,7 @@ function seedDatabase() {
     ) VALUES (?, 'bot_pop_budget', ?, 4, 0, 60, 500, 250, 0, 0, 0, 0, 83400, 148600, -3400)`);
     const insertState = seed.prepare(`INSERT INTO bot_life_state(
         characterId, accountName, characterName, level, activity, phase, inventorySummary, statsJson, updatedAt
-    ) VALUES (?, 'bot_pop_budget', ?, 60, 'hunting', 'cold', '{}', ?, ?)`);
+    ) VALUES (?, 'bot_pop_budget', ?, 60, 'hunting', 'hot', '{}', ?, ?)`);
     const insertPersona = seed.prepare(`INSERT INTO bot_personas(
         characterId, version, seed, primaryDrive, archetype, traitsJson, textCard, createdAt, updatedAt
     ) VALUES (?, 2, ?, 'progression', 'steady_achiever', ?, 'budget persona', 0, 0)`);

@@ -34,13 +34,15 @@ class RaidSupplyPreparation {
         this.life.cachedState(id)?.stats?.raidSupplyPreparation?.id === plan.id); }
 
     async fenced(ids, fn) {
+        const owned = [];
         try {
             for (const id of ids) {
                 if (!this.active || !(await this.coordinator.fenceBot(id)).ok) return null;
+                owned.push(id);
             }
             return this.active ? await fn() : null;
         } finally {
-            for (const id of ids) this.coordinator.notifyState(this.life.cachedState(id));
+            for (const id of owned) this.coordinator.releaseFence(id);
         }
     }
 
@@ -96,7 +98,7 @@ class RaidSupplyPreparation {
         this.plans.delete(plan.id);
         for (const id of plan.memberIds) await this.fenced([id], async () => {
             const state = this.life.cachedState(id);
-            if (state?.phase !== 'cold' || state.stats?.raidSupplyPreparation?.id !== plan.id) return;
+            if (state?.phase !== 'hot' || state.stats?.raidSupplyPreparation?.id !== plan.id) return;
             const kept = Errands.pending(state).filter(e => e.raidPreparationId !== plan.id);
             const next = Errands.withPending(state, kept);
             await this.life.upsertState({ ...next,
@@ -111,7 +113,7 @@ class RaidSupplyPreparation {
         for (const plan of [...this.plans.values()]) {
             if (!this.active) return;
             const states = plan.memberIds.map(id => this.life.cachedState(id));
-            if (!this.owns(plan) || now >= plan.expiresAt || states.some(s => s.phase !== 'cold'
+            if (!this.owns(plan) || now >= plan.expiresAt || states.some(s => s.phase !== 'hot'
                 || s.party?.partyId || s.partyId || Policy.criminal(s) || Number(s.vitals?.hp) <= 0
                 || !Policy.recruitLevelAllowed(s, plan.objective.sourceLevel, plan.objective))
                 || !states.every((s, i) => states.slice(i + 1).every(peer => Policy.compatible(s, peer, this.memory.assess.bind(this.memory), now)))) {
@@ -146,10 +148,15 @@ class RaidSupplyPreparation {
             }
             if (waiting || !this.plans.has(plan.id)) continue;
             const spot = this.catalog.findById(plan.objective.spotId);
+            if (plan.objective.resourceRaid) {
+                const decision = require('../../Clan/ClanRaidControl').raidDecision(plan.objective.clanId, states, spot, now);
+                if (decision === 'wait') continue;
+                if (decision === 'cancel') { await this.cancel(plan, 'raid_preparation_unavailable'); continue; }
+            }
             const check = await this.assess(states, spot, now);
             if (!this.active) return;
             if (!check.ready && /^(party_goal_|worker_|raid_assessment_unavailable)/.test(check.reason || '')) continue;
-            const bossFree = check.ready ? this.bossFree(spot) : null;
+            const bossFree = check.ready ? plan.objective.resourceRaid || this.bossFree(spot) : null;
             this.onAssessment?.({ at:now, id:plan.id, bossId:plan.objective.raidBossTemplateId,
                 ready:check.ready, reason:check.reason, reasons:check.reasons || [], bossFree,
                 ...(check.seconds === undefined ? {} : { seconds:check.seconds }),

@@ -18,8 +18,8 @@ const url = pathToFileURL(path.join(__dirname, '..', 'src/GameServer/World/World
 
 const start = Date.parse('2026-11-03T12:05:00Z'), end = start + 120000;
 const iso = (ms) => new Date(ms).toISOString();
-fs.writeFileSync(path.join(dir, 'run.json'), JSON.stringify({ sha: 'abc', dirty: false, scenario: 'cold',
-    save: { id: 'x', name: 'test world' }, bots: { cold: 2 }, warmupMinutes: 1, windowMinutes: 2,
+fs.writeFileSync(path.join(dir, 'run.json'), JSON.stringify({ sha: 'abc', dirty: false, scenario: 'world',
+    save: { id: 'x', name: 'test world' }, bots: { hot: 2 }, warmupMinutes: 1, windowMinutes: 2,
     windowStart: iso(start), windowEnd: iso(end) }));
 
 // A chunk: `busy` samples of heavy() then idle ones, 1 ms apart, starting at `at` us.
@@ -62,22 +62,20 @@ jsonl('timeline-20261103.jsonl', [
             gc: { minor: { count: 10, ms: 20, maxMs: 9 } } } } } },
     { type: 'summary', t: iso(start + 30000), main: { memory: { heapUsed: 100 * MB, rss: 300 * MB }, processCpuMs: { user: 9000, system: 1000 },
         gc: { minor: { count: 100, ms: 150, maxMs: 4 }, major: { count: 3, ms: 70, maxMs: 40 } } },
-        vitals: { bots: { hot: 2, cold: 5 }, players: 1, lag: { sustainedMs: 10 }, database: { pending: 3, checkpoint: { last: { at: 1 } },
+        vitals: { bots: { hot: 2 }, players: 1, lag: { sustainedMs: 10 }, database: { pending: 3, checkpoint: { last: { at: 1 } },
             maintenance: { refusals: { 'wal_truncate:wal_below_threshold': 2 } },
             overBudgetJobs: { 'bot-life:cold-owner-commit-release-batch': { count: 4, maxMs: 20, totalMs: 60 } } },
             mainHeap: { afterGc: 50 } },
         files: { walMb: 4, worldMb: 20 }, machine: { freeMemMb: 900, majorPageFaults: 2 },
-        coordinator: { queue: { depth: 2, bytes: 2048, oldestMs: 100, paused: false, failures: { afterCommitErrors: 0 } },
+        coordinator: {
             failures: { workerFaults: 1, faultBackoff: 1, faultQuarantined: 0, commandDbErrors: 0, swallowed: { 'cold.after_commit': 1 } },
             worker: { turn: { at: start + 20000, ms: 30000, samples: 5000, p99Ms: 25, maxMs: 120,
                 gc: { minor: { count: 40, ms: 80, maxMs: 30 }, major: { count: 1, ms: 60, maxMs: 60 } } } } },
-        population: { metrics: { eventLoop: { delay: { samples: 6000, p99Ms: 12, maxMs: 40 } }, delta: { coldOwnerHandoffs: 3, activations: 3, cooldowns: 1, activationRefusals: 2 },
-            activationRefusalReasons: { no_safe_activation_placement: 2 }, transitions: { activation: { count: 3, avgMs: 100, p95Ms: 180, maxMs: 200 },
-            cooldown: { count: 1, avgMs: 40, p95Ms: 40, maxMs: 40 } } } },
-        coldQueue: { overdue: 1 }, heaps: { main: { usedMb: 100 } }, recorder: { costMs: 60, inspectorMs: 0 } },
+        population: { metrics: { eventLoop: { delay: { samples: 6000, p99Ms: 12, maxMs: 40 } } } },
+        heaps: { main: { usedMb: 100 } }, recorder: { costMs: 60, inspectorMs: 0 } },
     { type: 'summary', t: iso(end), main: { memory: { heapUsed: 120 * MB, rss: 310 * MB }, processCpuMs: { user: 14000, system: 0 },
         gc: { minor: { count: 200, ms: 300, maxMs: 6.5 }, major: { count: 3, ms: 70, maxMs: 40 }, incremental: { count: 10, ms: 5, maxMs: 1 } } },
-        vitals: { bots: { hot: 4, cold: 3 }, players: 1, lag: { sustainedMs: 30 }, database: { pending: 7, checkpoint: { last: { at: 2 },
+        vitals: { bots: { hot: 4 }, players: 1, lag: { sustainedMs: 30 }, database: { pending: 7, checkpoint: { last: { at: 2 },
             lastResetAttempt: { mode: 'truncate', ok: false, error: 'disk I/O error', at: end - 1000, durationMs: 3.25 },
             lastReset: { mode: 'truncate', ok: true, busy: 0, at: end - 60000, durationMs: 7 } },
             maintenance: { refusals: { 'wal_truncate:wal_below_threshold': 5, 'state_retention:governor_database_queue': 1 } },
@@ -85,14 +83,14 @@ jsonl('timeline-20261103.jsonl', [
                 'clan-simulation:join': { count: 1, maxMs: 95, totalMs: 95 } } },
             mainHeap: { afterGc: 55 } },
         files: { walMb: 9, worldMb: 20 }, machine: { freeMemMb: 700, majorPageFaults: 5 },
-        coordinator: { queue: { depth: 5, bytes: 4096, oldestMs: 900, paused: true, failures: { afterCommitErrors: 2 } },
+        coordinator: {
             failures: { workerFaults: 4, faultBackoff: 1, faultQuarantined: 1, commandDbErrors: 2, lastFault: { stage: 'solo_project', reason: 'boom' },
                 swallowed: { 'cold.after_commit': 3, 'route.search': 2 } },
             // The same window again (no newer one closed by this line): read once.
             worker: { turn: { at: start + 20000, ms: 30000, samples: 5000, p99Ms: 25, maxMs: 120,
                 gc: { minor: { count: 40, ms: 80, maxMs: 30 }, major: { count: 1, ms: 60, maxMs: 60 } } } } },
         population: { metrics: { eventLoop: { delay: { samples: 6000, p99Ms: 18, maxMs: 90 } } } },
-        coldQueue: { overdue: 3 }, heaps: { main: { usedMb: 120 } }, recorder: { costMs: 60, inspectorMs: 0 } }
+        heaps: { main: { usedMb: 120 } }, recorder: { costMs: 60, inspectorMs: 0 } }
 ]);
 jsonl('spikes-20261103.jsonl', [
     { chunk: iso(start + 61000), thread: 'main', ms: 120, code: [{ fn: 'heavy src/GameServer/World/World.js:10', ms: 120 }] },
@@ -131,20 +129,16 @@ try {
     assert.deepEqual(main.cpuFiles[0].fn, 'src/GameServer/World/World.js');
     assert.equal(s.processCores, 0.2, '24 s of process CPU in a 120 s window');
     assert.equal(s.recorderMainPct, 0.1);
-    assert.equal(s.coldDueMax, 3);
     assert.deepEqual(s.player.schedule, { samples: 20, p50Ms: 2, p95Ms: 2, p99Ms: 200, maxMs: 200 }, 'probes of the window only');
     assert.equal(s.player.handler.p99Ms, 1);
     assert.equal(s.player.hotAvg, 30);
     assert.equal(s.player.packetsPerSecond, 20, '1200 packets in 30 s to 2 players');
     assert.equal(s.player.kbPerSecond, 10);
     assert.equal(s.player.moves, 2);
-    assert.deepEqual(s.transitions, { activation: { count: 3, avgMs: 100, p95Ms: 180, maxMs: 200 },
-        cooldown: { count: 1, avgMs: 40, p95Ms: 40, maxMs: 40 }, handoffs: 3,
-        refusals: { count: 2, reasons: { no_safe_activation_placement: 2 } } });
     assert.deepEqual(main.cpuParts, [{ part: 'world, actors, combat', ms: 60, pct: 100 }], 'World.js counts as world');
     assert.deepEqual(s.player.over, ['schedule p99 200 > 120 ms', 'schedule max 200 > 150 ms']);
     const c = s.context;
-    assert.deepEqual(c.load, { hotAvg: 3, coldAvg: 4, playersMax: 1, lagSustainedMaxMs: 30 });
+    assert.deepEqual(c.load, { hotAvg: 3, playersMax: 1, lagSustainedMaxMs: 30 });
     assert.equal(c.database.pendingMax, 7);
     assert.deepEqual(c.database.walMb, { start: 4, end: 9, max: 9 });
     assert.equal(c.database.checkpoints, 1, 'the last checkpoint changed once in the window');
@@ -156,9 +150,7 @@ try {
         'maintenance refusals counted in the window, by job and reason');
     assert.deepEqual(c.database.overBudgetJobs, [{ op: 'clan-simulation:join', count: 1, maxMs: 95 }],
         'DB jobs past the drain slice in the window, by operation');
-    assert.deepEqual(c.commitQueue, { depthMax: 5, bytesMaxKb: 4, oldestMaxMs: 900, pausedShare: 0.5 });
     assert.equal(c.failures.workerFaults, 3, 'faults in the window, not since boot');
-    assert.equal(c.failures.afterCommitErrors, 2);
     assert.equal(c.failures.lastFault.reason, 'boom');
     assert.equal(c.failures.faultBots, 2, 'bots held off: backing off + quarantined');
     assert.equal(c.failures.commandDbErrors, 2);

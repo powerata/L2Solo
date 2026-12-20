@@ -27,7 +27,7 @@
             state.showMapLabels = preferences.labels !== false;
             state.showMapRaids = preferences.raids === true;
             const filters = preferences.filters || {};
-            if (['all', 'hot', 'cold', 'player', 'raidbosses'].includes(filters.phase)) state.phase = filters.phase;
+            if (['all', 'hot', 'players', 'raidbosses'].includes(filters.phase)) state.phase = filters.phase;
             state.search = typeof filters.search === 'string' ? filters.search : '';
             state.classKey = typeof filters.classKey === 'string' ? filters.classKey : 'all';
             for (const key of ['minLevel', 'maxLevel']) state[key] = Number.isFinite(filters[key]) ? filters[key] : null;

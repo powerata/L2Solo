@@ -7,7 +7,7 @@ const EffectStore = invoke('GameServer/Effects/EffectStore');
 const MAX_OFFER_BYTES = 512, MAX_PROVIDERS = 16;
 
 function available(state) {
-    return state?.phase === 'cold' && ['hunting', 'resting'].includes(state.activity)
+    return state?.phase === 'hot' && ['hunting', 'resting'].includes(state.activity)
         && !!state.spotId && !state.party?.partyId && !state.partyId
         && !state.stats?.backgroundPartyId && !state.stats?.pveEncounter && !state.stats?.pvpEncounter
         && Number(state.vitals?.hp || 0) > 0;

@@ -26,7 +26,7 @@ async function put(root, relative, content) {
 }
 const initialFiles = {
     'package.json': JSON.stringify({ name: 'nodel2', version: '0.1.0' }),
-    'config/default.ini': '[Database]\npath = tmp/world.sqlite\n[General]\nprogressionPreset = x1\nexpRate = 1\nmaxLevel = 78\n[BotPopulation]\nenabled = true\nmaxPlayingPopulation = 1700\n[OpenRouter]\nenabled = false\napiKey =\n[WorldObserver]\nenabled = true\nhostname = 127.0.0.1\nport = 8088\n',
+    'config/default.ini': '[Database]\npath = tmp/world.sqlite\n[General]\nprogressionPreset = x1\nexpRate = 1\nmaxLevel = 78\n[BotPopulation]\nenabled = true\nmaxPlayingPopulation = 1000\n[OpenRouter]\nenabled = false\napiKey =\n[WorldObserver]\nenabled = true\nhostname = 127.0.0.1\nport = 8088\n',
     'scripts/run-server.js': "console.log('GameServer :: successful init'); process.on('message', m => { if (m.type === 'shutdown') { require('fs').writeFileSync('tmp/drained', 'yes'); setTimeout(() => process.exit(0), 20); } }); process.on('disconnect', () => process.exit(0));",
     'scripts/geodata-release.json': '{}',
     'scripts/geodata-bootstrap.js': `const fs = require('fs'); const path = require('path'); module.exports = {
@@ -160,6 +160,7 @@ test('settings preserve comments, unknown overrides and secrets while validating
     assert.equal(readConfig(root).BotPopulation.maxPlayingPopulation, '500');
     assert.equal(readConfig(root).AI, undefined, 'viewing settings must not shadow OpenRouter with an empty AI section');
     for (const change of [ { section: 'General', key: 'maxLevel', value: '79' }, { section: 'BotPopulation', key: 'maxPlayingPopulation', value: '-1' },
+        { section: 'BotPopulation', key: 'maxPlayingPopulation', value: '1001' },
         { section: 'AI', key: 'apiKey', value: 'key\n[Database]\npath=other' }, { section: 'General', key: 'missing', value: '1' } ]) {
         await assert.rejects(saveSettings(root, [change]));
         assert.equal(await fs.promises.readFile(path.join(root, 'config/local.ini'), 'utf8'), raw);
@@ -230,12 +231,12 @@ test('presentation hides the requested settings, groups related fields and prese
     const root = await installed();
     const defaults = await fs.promises.readFile(path.resolve(__dirname, '../../config/default.ini'), 'utf8');
     await put(root, 'config/default.ini', defaults);
-    const original = '; Hidden settings remain configured here\n[BotPopulation]\nenabled = false\ndeveloperDiagnostics = true\nbackgroundResolverEnabled = false\nmaxPlayingPopulation = 1700\n[Database]\npath = tmp/world.sqlite\nhistoryPath = tmp/custom-history.sqlite\ncheckpointIntervalMs = 7777\ncustomPrivateOption = keep-me\n[General]\nprotocol = 656\n[GameServer]\nid = 23\nmaxOnline = 250\npvp = true\n[AuthServer]\nprotocol = 0xc621\nblowfishKey = local-test-key\n[Enchant]\ncrystalWeaponChance = 12\n[ClanSimulation]\nbloodMarkItemId = 1419\nactionLeaseMs = 3456\n[ClanWars]\nreviewMs = 12345\nintelTtlMs = 56789\n';
+    const original = '; Hidden settings remain configured here\n[BotPopulation]\nenabled = false\ndeveloperDiagnostics = true\nmaxPlayingPopulation = 1000\n[Database]\npath = tmp/world.sqlite\nhistoryPath = tmp/custom-history.sqlite\ncheckpointIntervalMs = 7777\ncustomPrivateOption = keep-me\n[General]\nprotocol = 656\n[GameServer]\nid = 23\nmaxOnline = 250\npvp = true\n[AuthServer]\nprotocol = 0xc621\nblowfishKey = local-test-key\n[Enchant]\ncrystalWeaponChance = 12\n[ClanSimulation]\nbloodMarkItemId = 1419\nactionLeaseMs = 3456\n[ClanWars]\nreviewMs = 12345\nintelTtlMs = 56789\n';
     await put(root, 'config/local.ini', original);
     const groups = settings(root);
     const fields = section => groups.find(group => group.id === section).fields;
     const keys = section => fields(section).map(field => field.key);
-    assert.deepEqual(keys('BotPopulation'), ['maxPlayingPopulation','starterBotsPerRace','generatedColdBatchSize','generatedColdSeedDelayMs',
+    assert.deepEqual(keys('BotPopulation'), ['maxPlayingPopulation','globalMarket','marketFeePercent',
         'pvpAggression','knowledgeErrorsEnabled','speechLanguage','ambientScenesEnabled','ambientSceneCooldownMs','ambientPairCooldownMs','ambientSceneTtlMs','devLogPlayerChat']);
     assert.deepEqual(keys('General'), ['maxLevel','progressionPreset','expRate','spRate','adenaRate','dropChanceRate','epicDropChanceRate',
         'spoilRate','newbieRewardPolicy','pkDeathDropChance','showMonsterLevel']);
@@ -255,12 +256,12 @@ test('presentation hides the requested settings, groups related fields and prese
     assert.deepEqual([...new Set(fields('Enchant').map(field => field.group))], ['Weapons','Armour','Jewellery','Safe enchant levels']);
     const before = readConfig(root);
     assert.equal(await fs.promises.readFile(path.join(root, 'config/local.ini'), 'utf8'), original, 'reading the presentation must not rewrite INI files');
-    await saveSettings(root, [{section:'BotPopulation',key:'maxPlayingPopulation',value:'1600'}]);
-    const saved = original.replace('maxPlayingPopulation = 1700', 'maxPlayingPopulation = 1600');
+    await saveSettings(root, [{section:'BotPopulation',key:'maxPlayingPopulation',value:'900'}]);
+    const saved = original.replace('maxPlayingPopulation = 1000', 'maxPlayingPopulation = 900');
     assert.equal(await fs.promises.readFile(path.join(root, 'config/local.ini'), 'utf8'), saved);
     assert.equal(await fs.promises.readFile(path.join(root, 'config/default.ini'), 'utf8'), defaults);
     const after = readConfig(root);
-    before.BotPopulation.maxPlayingPopulation = '1600';
+    before.BotPopulation.maxPlayingPopulation = '900';
     assert.deepEqual(after, before, 'hidden values must remain readable by the runtime configuration loader');
     await assert.rejects(saveSettings(root, [{section:'Database',key:'historyPath',value:'tmp/other.sqlite'}]), /Unknown server setting/);
     assert.equal(await fs.promises.readFile(path.join(root, 'config/local.ini'), 'utf8'), saved);
@@ -280,7 +281,8 @@ test('enum settings publish selectable choices and reject unsupported values wit
     assert.equal(field('Future', 'reasoningEffort').type, 'text', 'enum definitions must be scoped to their sections');
     assert.equal(field('AI', 'model').type, 'text');
     assert.equal(field('AI', 'enabled').type, 'boolean');
-    assert.deepEqual(field('BotPopulation', 'speechLanguage').options, ['en', 'pt', 'fr', 'es']);
+    assert.deepEqual(field('BotPopulation', 'speechLanguage').options, ['ru', 'en', 'pt', 'fr', 'es']);
+    assert.equal(field('BotPopulation', 'speechLanguage').value, 'ru');
     assert.equal(settings(root).some(section => ['OpenRouter', 'Langfuse'].includes(section.id)), false);
     assert.deepEqual(field('General', 'progressionPreset').options, ['x1', 'x10', 'x50']);
     assert.deepEqual(field('General', 'newbieRewardPolicy').options, ['strict', 'grant', 'always']);

@@ -6,13 +6,11 @@ const Parties = invoke('GameServer/Bot/Population/BackgroundPartyState'), War = 
 const Spots = invoke('GameServer/Bot/AI/SpotService'), Profiles = invoke('GameServer/Bot/Population/SpotProfiles');
 const Geodata = invoke('GameServer/Geodata/GeodataEngine');
 const Home = require('../src/GameServer/Bot/Population/ClanWarHome');
-const Movement = require('../src/GameServer/Bot/Population/ClanWarMovement');
 const Capacity = require('../src/GameServer/Bot/Population/ClanPartyCapacity');
 const Lifecycle = require('../src/GameServer/Bot/Population/BackgroundPartyLifecycle');
-const { beginHuntingTrip } = require('../src/GameServer/Bot/Population/HuntingTravel');
-const { finishPartyRouteTravelState } = require('../src/GameServer/Bot/Population/ColdSimulationKernel');
 const { ClanWarDirector } = require('../src/GameServer/Clan/ClanWarDirector');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'l2-war-return-'));
+options.default.Database.historyPath = path.join(dir, 'history.sqlite');
 options.default.Database.path = path.join(dir, 'world.sqlite');
 const at = Date.now(), ids = [1, 2, 3], partyId = 'stronghold-return';
 // The live failure: a town location was paired with the previous farm's id.
@@ -45,17 +43,17 @@ async function run() {
     for (const id of ids) {
         await DB.execute([`INSERT INTO characters(id,username,name,classId,race,level,hp,maxHp,mp,maxMp,sex,face,hair,hairColor,locX,locY,locZ,clanId)
             VALUES (?,'bot_war_return',?,0,0,60,1000,1000,500,500,0,0,0,0,136356,-10251,-4144,10)`, [id, `ReturnFighter${id}`]]);
-        await DB.execute([`INSERT INTO bot_life_state(characterId,accountName,characterName,phase,activity,spotId,hp,maxHp,mp,maxMp,level,locX,locY,locZ,nextResolveAt,lastResolvedAt,updatedAt,statsJson)
-            VALUES (?,'bot_war_return',?,'cold','hunting',?,1000,1000,500,500,60,136356,-10251,-4144,?,?,?,?)`,
-        [id, `ReturnFighter${id}`, target.id, at, at - 1000, at, JSON.stringify({ clanId: 10, classId: id === 3 ? 15 : 0 })]]);
+        await DB.execute([`INSERT INTO bot_life_state(characterId,accountName,characterName,phase,activity,spotId,hp,maxHp,mp,maxMp,level,locX,locY,locZ,lastResolvedAt,updatedAt,statsJson)
+            VALUES (?,'bot_war_return',?,'hot','hunting',?,1000,1000,500,500,60,136356,-10251,-4144,?,?,?)`,
+        [id, `ReturnFighter${id}`, target.id, at - 1000, at, JSON.stringify({ clanId: 10, classId: id === 3 ? 15 : 0 })]]);
     }
     await Life.init(); await Parties.init();
     const op = { id: 'legacy-return', clanId: 10, enemyClanId: 20, status: 'returning', outcome: 'spot_cleared',
         targetSpotId: target.id, targetLoc: target.center, homeSpotId: home.id, homeLoc: staleHome, expiresAt: at - 1 };
-    const prepared = Parties.prepareCommit({ partyId, leaderId: 1, memberIds: ids, spotId: target.id, status: 'active',
-        startedAt: at - 1000000, nextResolveAt: at, stats: { warOperation: op } });
+    const prepared = Parties.prepareCommit({ partyId, leaderId: 1, memberIds: ids, spotId: target.id, status: 'hot',
+        startedAt: at - 1000000, stats: { warOperation: op } });
     const assigned = current().map(s => Life.preparePartyAssignment(s, partyId, s.characterId === 3 ? 'healer' : 'dps', 1, at));
-    const committed = await DB.commitBackgroundPartyMembership({ party: prepared.row, members: assigned });
+    const committed = await DB.commitBackgroundPartyMembership({ party: prepared.row, members: assigned, expectedPhase: 'hot', canCommitHot: () => true });
     assert(committed.ok, committed.reason); Life.acceptPartyAssignments(assigned, committed.lifeRows); Parties.acceptRow(committed.partyRow);
 
     const NativeMove = invoke('GameServer/Bot/AI/BotClanWarOperation');
@@ -71,6 +69,11 @@ async function run() {
         Travel.start = (_session, _actor, _spot, point) => { nativeDestination = point; return true; };
         assert(NativeMove.tick(session, actor, Parties.find(partyId), at));
         assert.deepEqual(nativeDestination, home.center, 'a visible party also repairs an old home outside its spot');
+        nativeDestination = null;
+        const old = { ...op, status: 'returning', homeSpotId: 'old-sector', homeLoc: home.center };
+        assert(NativeMove.tick(session, actor, { stats: { warOperation: old } }, at));
+        assert.deepEqual(nativeDestination, home.center, 'a renamed home sector still has a native return route');
+        assert.equal(session.lastDecision.spotId, home.id);
         location = home.center; nativeDestination = null;
         assert(NativeMove.tick(session, actor, Parties.find(partyId), at));
         assert.equal(session.lastDecision.action, 'clan_war_home'); assert.equal(nativeDestination, null);
@@ -81,15 +84,23 @@ async function run() {
     assert(!await Capacity.reclaim(objective, { parties: Parties, life: Life, database: DB,
         metrics: { recordPartyDissolution() { throw Error('a military party cannot be reclaimed'); } } }, at));
     const before = await DB.execute(['SELECT characterId,partyId,updatedAt,simulationRevision FROM bot_life_state ORDER BY characterId']);
-    const eviction = Parties.prepareCommit({ ...Parties.find(partyId), status: 'dissolved', memberIds: [], stats: {} });
+    const eviction = Parties.prepareCommit({ ...Parties.find(partyId), status: 'dissolved', memberIds: [], stats: { partyBreakReason: 'clan_priority' } });
     const releases = current().map(s => Life.preparePartyReview(s, Lifecycle.releaseMember(s, at, 'clan_priority')));
-    const refused = await DB.commitBackgroundPartyMembership({ party: eviction.row, members: releases, review: true,
-        preserveClanOperations: true, expectedPartyRevision: Parties.find(partyId).revision });
+    const refused = await DB.commitBackgroundPartyMembership({ party: eviction.row, members: releases, review: true, expectedPhase: 'hot', canCommitHot: () => true,
+        preserveClanOperations: true, finishReason: 'clan_priority', expectedPartyRevision: Parties.find(partyId).revision });
     assert.equal(refused.reason, 'clan_war_in_progress', 'the writer refuses even a candidate that omitted its current military order');
     assert.deepEqual(await DB.execute(['SELECT characterId,partyId,updatedAt,simulationRevision FROM bot_life_state ORDER BY characterId']), before,
         'refused reclamation has no partial membership effects');
 
     director = new ClanWarDirector({ database: DB, life: Life, parties: Parties, war: War });
+    const World = invoke('GameServer/World/World');
+    const bodies = new Map(current().map(s => {
+        const loc = { ...s.loc };
+        const actor = { fetchHp: () => s.vitals.hp, fetchClanId: () => 10,
+            fetchLocX: () => loc.locX, fetchLocY: () => loc.locY, fetchLocZ: () => loc.locZ };
+        return [s.characterId, { actor, session: { actor }, loc }];
+    }));
+    World.registeredActorById = id => bodies.get(id);
     const oldRevision = Parties.find(partyId).revision;
     await director.maintain(Parties.find(partyId), at);
     assert.deepEqual(Parties.find(partyId).stats.warOperation.homeLoc, home.center, 'a legacy order is repaired once in durable state');
@@ -97,30 +108,38 @@ async function run() {
     const repairedRevision = Parties.find(partyId).revision;
     await director.maintain(Parties.find(partyId), at + 1);
     assert.equal(Parties.find(partyId).revision, repairedRevision, 'waiting for a real arrival does not write repeatedly');
-    const route = Movement.route({ leader: current()[0], party: Parties.find(partyId), members: current(), spot: target,
-        timestamp: at, spots: [home, target], wars: War.view }).route;
-    assert(route?.needed && route.cause === 'clan_war_return');
-    const traveling = current().map(s => beginHuntingTrip(s, route, at));
-    const arrivalAt = Math.max(...traveling.map(s => s.stats.travel.arrivalAt));
-    assert(arrivalAt > at); assert.equal(finishPartyRouteTravelState(traveling[0], at), null);
-    const arrived = traveling.map(s => finishPartyRouteTravelState(s, arrivalAt));
-    assert(arrived.every(s => s.spotId === home.id && Spots.containsLocation(home, s.loc)
-        && Math.hypot(s.loc.locX - home.center.locX, s.loc.locY - home.center.locY) < 900));
-    for (let i = 0; i < ids.length; i++) await Life.upsertState(i === 2 ? traveling[i] : arrived[i]);
+    const arrivalAt = at + 30000;
+    for (const id of ids.slice(0, -1)) Object.assign(bodies.get(id).loc, home.center);
     await director.maintain(Parties.find(partyId), arrivalAt);
     assert(Parties.find(partyId).stats.warOperation, 'the whole roster must finish traveling before the order is released');
-    await Life.upsertState(arrived[2]);
-    const settled = Movement.route({ leader: current()[0], party: Parties.find(partyId), members: current(), spot: home,
-        timestamp: arrivalAt, spots: [home, target], wars: War.view });
-    assert(settled.active && !settled.route, 'a completed arrival does not start another trip to the same spot');
+    Object.assign(bodies.get(3).loc, home.center);
     await director.maintain(Parties.find(partyId), arrivalAt + 1);
     assert.equal(Parties.find(partyId).stats.warOperation, null, 'the native owner closes the order after physical return');
     assert.equal(Parties.find(partyId).spotId, home.id);
     assert(Capacity.elective(Parties.find(partyId), arrivalAt + 2));
-    assert(await Capacity.reclaim(objective, { parties: Parties, life: Life, database: DB,
-        metrics: { recordPartyDissolution() {} } }, arrivalAt + 2), 'ordinary capacity rules resume after the military order has finished');
-    assert.equal((await DB.execute(['SELECT status FROM bot_background_parties WHERE partyId=?', [partyId]]))[0].status, 'dissolved');
-    assert(current().every(s => !s.party?.partyId && !s.partyId));
+    const finished = [];
+    assert(await Capacity.reclaim(objective, { parties: Parties, life: Life, lifecycle: {
+        finish: async (id, reason) => { finished.push({ id, reason }); return { ok: true }; }
+    } }, arrivalAt + 2), 'ordinary capacity rules resume after the military order has finished');
+    assert.deepEqual(finished, [{ id: partyId, reason: 'clan_priority' }]);
+    // A temporary scout group must not keep the only available candidates
+    // for the raid after the scouts have returned.
+    const RaidControl = require('../src/GameServer/Clan/ClanRaidControl');
+    const Hot = require('../src/GameServer/Bot/Population/HotPartyLifecycle');
+    const originalFinish = Hot.finish, originalNotify = RaidControl.notify;
+    const scout = { ...Parties.find(partyId), stats: { warOperation: { ...op, homeLoc: home.center,
+        kind: 'raid_scout', targetSpotId: 'raid:100', enemyClanId: 0, temporaryRoster: true } } };
+    const actions = [];
+    try {
+        Hot.finish = async (id, reason, revision) => { actions.push([id, reason, revision]); return { ok: true }; };
+        RaidControl.notify = clanId => actions.push(clanId);
+        Object.assign(bodies.get(3).loc, target.center);
+        await director.maintain(scout, arrivalAt + 3);
+        assert.deepEqual(actions, []);
+        Object.assign(bodies.get(3).loc, home.center);
+        await director.maintain(scout, arrivalAt + 4);
+        assert.deepEqual(actions, [[partyId, 'raid_scout_returned', scout.revision], 10]);
+    } finally { Hot.finish = originalFinish; RaidControl.notify = originalNotify; }
     console.log('Clan war return: live StrongHold coordinates, durable legacy repair, physical whole-party arrival, no repeated travel, expired-order protection, atomic reclamation refusal and ordinary reuse after completion passed');
 }
 run().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {

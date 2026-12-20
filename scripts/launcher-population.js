@@ -1,12 +1,7 @@
 'use strict';
 
-function population({ states, botSessions, playerSessions, isStaticService, isRealPlayerSession, botCapacity }) {
+function population({ botSessions, playerSessions, isStaticService, isRealPlayerSession, botCapacity }) {
     const ids = new Set(), excluded = new Set();
-    for (const state of states) {
-        const id = Number(state.characterId);
-        if (!Number.isSafeInteger(id) || id <= 0) continue;
-        (isStaticService(state) ? excluded : ids).add(id);
-    }
     for (const session of botSessions) {
         if (!session.actor || session.actor.fetchIsOnline?.() === false) continue;
         const id = Number(session.actor.fetchId());

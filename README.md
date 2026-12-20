@@ -5,7 +5,7 @@
 
 # L2Solo (C4: Scions of Destiny)
 
-Old-school Lineage 2 solo play, locally in a live world with over 1700 bot population.
+Old-school Lineage 2 solo play, locally in a live world with up to 1,000 live adventurers.
 
 L2Solo is a local-first Lineage II C4 server emulator, tuned for a solo MMORPG: one real player, a live world, and bots with AI that makes the server feel alive.
 Nothing is auto-generated. Everything in the world is the result of a player's or a bot's actions.
@@ -30,9 +30,11 @@ Optional but highly recommended for a better experience
 
 💻 Simulation - everything that is happening in the game world besides player actions.
 
-🧊 Cold bots - bots in the background, everywhere on the server where the player cannot see. Works like a less detailed simulation but keeps base bot abilities, stats, and goals, including cold bot parties, clans, etc. Bots become cold when goes out of the player's view range. Can communicate, including with the player (optional LLM integration). Uses much less compute.
+All adventurers stay in the world and use full AI. Away from the player they normally act every three seconds. Combat, player interactions and nearby players speed up their decisions. A separate worker plans purchases and equipment.
 
-🔥 Hot bots - bots that the player can see, or within maximum client view range. Any cold bot can become hot if the player is nearby. Highest detail level, uses much more compute for realistic movement, actions, etc.
+New worlds fill automatically at startup in batches of 50. You can log in while the population is loading. Set `maxPlayingPopulation` under `[BotPopulation]` to a target between 0 and 1,000. Lowering the target leaves existing characters in the world. Static merchants and crafting services are separate.
+
+Start a **new world** for this version. The server rejects incompatible bot saves and leaves them intact.
 
 🌳 The [global market](docs/player-guide/market.md) opens through **Alt+B**. Players and bots deposit goods or Adena and trade across towns. The default world has no preset merchants or Giran crafting stations. Set `globalMarket = false` under `[BotPopulation]` and restart to use the original local economy.
 
@@ -74,8 +76,8 @@ For example, a tank looking for a **Blue Wolf Breastplate** could buy one from a
 ### 🤖 Hunting with a party
 
 - **Form their own groups.** Bots look for suitable teammates to level, farm materials, or take on stronger monsters. Tanks draw attacks, damage dealers focus targets, and support classes heal, buff, restore MP, or resurrect allies according to their skills.
-- **Join your party.** Use `.bp` to find available bots by level or role, or `/invite <name>` to invite a particular bot. Your main party can hold you and up to eight companions. A bot may be busy or decline an invitation based on its relationship with you.
-- **Let you lead an existing bot party.** Use `.joinparty <name>` to ask to lead that bot's party, or `.joinparty` to ask the nearest eligible group. The group can resume its own hunt after you leave.
+- **Look for a party.** Use `.bp` to see solo adventurers looking for teammates and groups recruiting for a hunt. Invite by name from anywhere. The bot weighs the trip time and fare against its plans, personality and history with you. If it agrees, it travels to you.
+- **Invite you along.** A leader in view or on your hunting ground can whisper and send a party invite if the group needs your role. Use `.lfp` to search worldwide or `.joinparty <name>` to ask a group directly. The bot keeps the lead.
 - **Follow your orders.** Use `.b` to make companions follow, hold, or regroup. You can set their combat behavior, choose who pulls monsters, and toggle loot pickup. Collected loot follows your party's distribution settings. Bring companions to town when they need to restock.
 
 ### 💬 Chat and friendships
@@ -246,12 +248,13 @@ Your main party holds you and up to eight bots. Bots outside your clan can join 
 | Command | What it does |
 | --- | --- |
 | `.bot` / `.b` | Open companion controls, including loot pickup settings. |
-| `.botparty` / `.bp` | Find bots to invite; distant companions catch up after joining. |
+| `.botparty` / `.bp` | Browse party listings, goals, open roles and meeting coordinates. |
+| `.lfp` / `.lfp on` / `.lfp off` | Look for a party worldwide for 15 minutes or mute incoming bot offers for this session. |
 | `.invite <name>` / `/invite <name>` | Invite a bot into your main party. The native `/invite` action also works with a targeted bot. |
-| `.joinparty [name]` | Ask to take over the named autonomous bot party, or the nearest eligible party if no name is given. Bots resume their autonomous party when you leave. |
+| `.joinparty [name]` | Ask to join a bot-led hunt by member name. Omit the name to ask the nearest group. |
 | `.botfriends` / `.bf` | Open the friend list and const party management. |
 | `.kick <name>` / `/dismiss <name>` | Dismiss one companion from the main party. |
-| `.leave` / `/leave` | Dismiss your main companion party and all additional parties. |
+| `.leave` / `/leave` | Leave a bot-led hunt or release the parties you lead. |
 
 Nearby bots also react to plain chat lines such as `hi`, `follow`, `wait`, `hunt`, `heal`, and `buff`.
 

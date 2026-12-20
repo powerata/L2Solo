@@ -40,7 +40,7 @@ function seedDatabase() {
     seed.prepare(`INSERT INTO bot_life_state(
         characterId, accountName, characterName, level, activity, phase,
         inventorySummary, statsJson, updatedAt
-    ) VALUES (5200002, 'bot_pop_managed', 'ManagedTank', 52, 'hunting', 'cold', '{}', ?, 1000)`).run(JSON.stringify({
+    ) VALUES (5200002, 'bot_pop_managed', 'ManagedTank', 52, 'hunting', 'hot', '{}', ?, 1000)`).run(JSON.stringify({
         generatedCold: true,
         classId: 4,
         role: 'tank'

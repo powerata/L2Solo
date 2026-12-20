@@ -20,7 +20,7 @@ async function seed(id, level = 40, bot = false) {
     await sql(`INSERT INTO characters(id,username,name,level,classId,race,maxHp,maxMp,sex,face,hair,hairColor,locX,locY,locZ)
         VALUES (?,?,?,?,0,0,100,100,0,0,0,0,0,0,0)`, [id, username, `Recommender${id}`, level]);
     if (bot) await sql(`INSERT INTO bot_life_state(characterId,accountName,characterName,level,phase,activity,updatedAt,statsJson)
-        VALUES (?,?,?,?,'cold','hunting',?,'{}')`, [id, username, `Recommender${id}`, level, at]);
+        VALUES (?,?,?,?,'hot','hunting',?,'{}')`, [id, username, `Recommender${id}`, level, at]);
 }
 async function event(key, sourceId, targetId, type = 'hunted_together', extra = {}) {
     const result = await Database.commitInteractionMemory([{ key, sourceId, targetId, type, at, ...extra }]);

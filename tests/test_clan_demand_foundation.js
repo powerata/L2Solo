@@ -25,7 +25,7 @@ const base = 820000;
 const insertCharacter = seed.prepare(`INSERT INTO characters(id,username,name,classId,race,level,maxHp,maxMp,sex,face,hair,hairColor,locX,locY,locZ)
     VALUES(?,'bot_pop_demand',?,?,0,50,500,300,0,0,0,0,0,0,0)`);
 const insertLife = seed.prepare(`INSERT INTO bot_life_state(characterId,accountName,characterName,level,phase,activity,spotId,
-    hp,maxHp,mp,maxMp,inventorySummary,statsJson,updatedAt) VALUES(?,'bot_pop_demand',?,50,'cold','hunting','fixture',500,500,300,300,'{}',?,?)`);
+    hp,maxHp,mp,maxMp,inventorySummary,statsJson,updatedAt) VALUES(?,'bot_pop_demand',?,50,'hot','hunting','fixture',500,500,300,300,'{}',?,?)`);
 for (let i = 0; i < 240; i++) {
     const classId = i < 150 ? 0 : 15;
     const stats = { generatedCold: true, classId, classProgressionClassId: classId, classProgressionLevel: 50,
@@ -63,7 +63,7 @@ async function main() {
             next.map(member => member.characterId), 'unrelated timestamp changes never move continuation');
         assert.equal((await Life.statesByIds(Array.from({ length: 240 }, (_, i) => base + i))).length, 64);
         assert(!Object.hasOwn(Life.cachedState(base), 'simulationOwner'), 'E272: cached worker snapshot source has no flat owner');
-        assert(require('../src/GameServer/Bot/Population/ColdSimulationProtocol').commandCheckpoint(Life.cachedState(base)),
+        assert(require('../src/GameServer/Bot/Population/EconomyProtocol').commandCheckpoint(Life.cachedState(base)),
             'E272: cached state stays commandable by the cold worker');
         const metadataTrigger = (await query("SELECT sql FROM sqlite_master WHERE name='bot_party_candidate_metadata'"))[0].sql;
         assert(!/json_extract|statsJson/i.test(metadataTrigger), 'new lease/phase/party metadata trigger reads only cheap scalars');

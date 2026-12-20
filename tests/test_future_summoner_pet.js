@@ -181,7 +181,9 @@ assert.equal(Tactics.combatAction({}, hotWizard(warlockId, {}), mob, Generics).r
 {
     const profile = Cold.profileFor(warlock, TS);
     const met = Cold.npcForSpot(spot, () => 0.5, { preferredNpcId: MOB });
-    const wounded = Math.ceil(met.maxHp / 2);
+    // Both paths face a mob within one Blaze of death. A naked wizard
+    // cannot count on an ordinary swing to finish a second cast's work.
+    const wounded = Math.ceil(met.maxHp / 8);
     const under = ({ hp = profile.maxHp, ownerHate = 100, mobHp = wounded, summon = null }) => {
         const state = { ...warlock, vitals: { ...warlock.vitals, hp }, stats: { ...warlock.stats,
             coldCombat: { ...warlock.stats.coldCombat, summon } } };
@@ -192,7 +194,9 @@ assert.equal(Tactics.combatAction({}, hotWizard(warlockId, {}), mob, Generics).r
         return resolveFight({ state: { ...state, stats: { ...state.stats, pveEncounter: encounter } }, spot, pressure: {},
             targetNpcId: MOB, rng, timestamp: TS, fightLimitMs: 60000, maxActions: 400 });
     };
-    assert.equal(under({}).debug.summonUses, 0, 'cold: it wins alone, no recast');
+    const winner = under({});
+    assert.equal(winner.debug.summonUses, 0, 'cold: it wins alone, no recast');
+    assert.equal(winner.debug.killsPaid, 1, 'a spell actually finishes the wounded mob');
     assert.equal(under({ ownerHate: 0 }).debug.summonUses, 0, 'cold: the mob its dead pet left wounded comes on to it');
     assert.equal(under({ hp: 1 }).debug.summonUses, 1, 'cold: it cannot win alone, it recasts');
     assert.equal(under({ ownerHate: 0, mobHp: met.maxHp }).debug.summonUses, 1, 'cold: a mob not met yet takes the first cast');
@@ -221,7 +225,7 @@ assert.equal(Tactics.combatAction({}, hotWizard(warlockId, {}), mob, Generics).r
         fetchCritical: () => profile.critical, fetchLocX: () => 0, fetchLocY: () => 0 });
     invoke('GameServer/World/World').fetchNpcsInRadius = () => [];
     const hot = (actor, onOwner, session = {}) => {
-        const target = { ...mob, matchupTarget: met, fetchHp: () => wounded / 4, fetchMostHated: () => onOwner ? actor : null };
+        const target = { ...mob, matchupTarget: met, fetchHp: () => wounded, fetchMostHated: () => onOwner ? actor : null };
         casts.length = 0;
         return Tactics.combatAction(session, actor, target, Generics).reason;
     };

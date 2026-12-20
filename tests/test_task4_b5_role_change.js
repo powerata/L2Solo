@@ -16,8 +16,8 @@ const CraftShop = invoke('GameServer/Bot/Economy/CraftShopService');
 const Recipes = invoke('GameServer/Items/C4RecipeItems');
 const Commit = require('../src/GameServer/Bot/Economy/EconomyCommit');
 const Decision = require('../src/GameServer/Bot/Population/ColdEconomyDecision');
-const Protocol = require('../src/GameServer/Bot/Population/ColdSimulationProtocol');
-const { ColdSimulationCoordinator } = require('../src/GameServer/Bot/Population/ColdSimulationCoordinator');
+const Protocol = require('../src/GameServer/Bot/Population/EconomyProtocol');
+const { EconomyCoordinator } = require('../src/GameServer/Bot/Population/EconomyCoordinator');
 const owner = 730271, ARTISAN = 56, RECIPE = 46, epoch = 'b5-role', restore = [];
 function stub(object, key, value) { const prior = object[key]; restore.push(() => object[key] = prior); object[key] = value; }
 const lifeRow = async (patch) => ({ ...(await Database.execute(['SELECT * FROM bot_life_state WHERE characterId=?', [owner]]))[0], ...patch });
@@ -35,7 +35,7 @@ const lifeRow = async (patch) => ({ ...(await Database.execute(['SELECT * FROM b
         assert.equal(Craft.canCraft(Life.cachedState(owner), recipe), true, 'the Artisan at 30 can craft the step');
         assert.equal(Wealth.eligible(Life.cachedState(owner)), true);
 
-        const coordinator = new ColdSimulationCoordinator();
+        const coordinator = new EconomyCoordinator();
         Object.assign(coordinator, { worker: { postMessage() {} }, workerEpoch: epoch, ready: true });
         const refreshes = [];
         // What the coordinator raises on the row after a plan: a stale craft cannot run, its step failed.

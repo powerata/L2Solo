@@ -3,9 +3,8 @@ require('../src/Global');
 const Data = invoke('GameServer/DataCache');
 const Matchup = invoke('GameServer/Bot/AI/BotTargetMatchup');
 const Scorer = invoke('GameServer/Bot/AI/BotTargetScorer');
-const Utility = invoke('GameServer/Bot/AI/BotCombatUtility');
+const Choices = require('./helpers/attackDecision');
 const Cold = invoke('GameServer/Bot/Population/ColdCombatProfile');
-const ColdPolicy = invoke('GameServer/Bot/Population/ColdClassPolicy');
 const Resolver = invoke('GameServer/Bot/Population/BackgroundResolver');
 const Routes = invoke('GameServer/Bot/AI/LevelingRoutes');
 const Npc = invoke('GameServer/Npc/Npc');
@@ -51,9 +50,9 @@ const owned = record => ({ fetchSelfId: () => record.selfId, fetchLevel: () => 1
 const actor = { fetchClassId: () => 12, fetchHp: () => 1000, fetchMaxHp: () => 1000,
     fetchMp: () => 300, fetchMaxMp: () => 300, skillset: { skills: [owned(fire), owned(water)] },
     backpack: { fetchTotalWeaponKind: () => 'Weapon.Blunt' } };
-assert.strictEqual(Utility.select(actor, { fetchHp: () => 1000, matchupTarget: normal }, 'mage').skill.fetchSelfId(), 1230);
-assert.strictEqual(Utility.select(actor, { fetchHp: () => 1000, matchupTarget: fireResist }, 'mage').skill.fetchSelfId(), 1235);
-assert.strictEqual(ColdPolicy.select(mage, { hp: 1000, mp: 300, cooldowns: {}, time: 0, mob: fireResist }).skill.selfId, 1235,
+assert.strictEqual(Choices.live(actor, { fetchHp: () => 1000, matchupTarget: normal }, 'mage').skillId, 1230);
+assert.strictEqual(Choices.live(actor, { fetchHp: () => 1000, matchupTarget: fireResist }, 'mage').skillId, 1235);
+assert.strictEqual(Choices.cold(mage, { hp: 1000, mp: 300, cooldowns: {}, time: 0, mob: fireResist }).skill.selfId, 1235,
     'cold and hot spell choices agree');
 
 // Real datapack passives must flow through native NPCs and cold projections.
@@ -123,7 +122,7 @@ try {
     const graveTemplate = Data.npcs.find(npc => Number(npc.selfId) === 998);
     assert(graveTemplate, 'the real cemetery undead fixture must exist');
     const grave = new Npc(9876600, { ...utils.crushOb(graveTemplate), locX: 200, locY: 0, locZ: 0, head: 0 });
-    const elder = { ...hunter, fetchClassId: () => 30, fetchLevel: () => 70,
+    const elder = { ...hunter, fetchClassId: () => 29, fetchLevel: () => 70,
         fetchCollectivePAtk: () => 208.7, fetchCollectiveMAtk: () => 426.4,
         fetchCollectivePDef: () => 447.6, fetchMaxHp: () => 1463.65,
         fetchMaxMp: () => 2821, fetchMp: () => 2821,

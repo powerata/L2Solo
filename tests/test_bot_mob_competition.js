@@ -34,14 +34,16 @@ try {
             fetchHp() { return this.hp; }, fetchMaxHp: () => 100, fetchMp() { return this.mp; }, fetchMaxMp: () => 100,
             fetchPvpFlag() { return this.flag; }, fetchKarma: () => 0, fetchClanId() { return this.clan; },
             fetchIsOnline: () => true, isDead() { return this.dead; }, unselect() {}, select() {},
+            fetchDestId() { return this.dest; }, setDestId(id) { this.dest = id; },
             state: { fetchDead: () => a.dead, fetchSeated: () => false, fetchCasts: () => false, fetchHits: () => false,
+                fetchAnimated: () => false, fetchPickinUp: () => false,
                 fetchTowards: () => false, setHits() {}, setCasts() {} },
             automation: { abortAll() {} },
             skillset: { fetchSkills: () => [] },
             backpack: { fetchItems: () => [{ fetchEquipped: () => true, fetchSelfId: () => 999999, fetchPrice: () => a.gear,
                 fetchSlot: () => 7, fetchRank: () => a.rank || 'none' }] }
         };
-        a.session = { actor: a, aiActive: bot, accountId: bot ? `bot_${a.id}` : 'player', plan: 'hunting',
+        a.session = { actor: a, aiActive: bot, botSession: bot, accountId: bot ? `bot_${a.id}` : 'player', plan: 'hunting',
             persona: { traits: { caution: 0.3, assertiveness: 0.8, empathy: 0.4, resilience: 0.8 } },
             dataSendToOthers(packet) { events.push(['chat', a.id, packet]); } };
         a.session.fetchAccountId = () => a.session.accountId;
@@ -74,8 +76,8 @@ try {
         assert.strictEqual(f.bot.session.pvpRevenge.reason, 'mob_competition');
         assert.strictEqual(events[0][0], 'chat');
         assert.strictEqual(events[0][2].kind, 0, 'warning addresses the rival in local chat');
-        const ai = { executePvPCombat(_s, actor, target) { events.push(['attack', actor.id, target.id]); } };
-        Defense.tick(f.bot.session, f.bot, {}, ai, { now: now + 2, rng: () => 0 });
+        const generics = { attackExec(_s, actor, target) { events.push(['attack', actor.id, target.id]); } };
+        Defense.tick(f.bot.session, f.bot, generics, BotAI, { now: now + 2, rng: () => 0 });
         assert(events.some(e => e[0] === 'attack' && e[2] === f.rival.id), 'the normal PvP combat loop executes the decision');
         assert(!new Attack().blockedPvpDefense(f.bot.session, f.bot, f.rival));
         assert(!Revenge.allows(f.bot.session, character(false)), 'competition authorizes only the actual rival');
@@ -217,7 +219,7 @@ try {
         assert(!Revenge.allows(voters[1].session, votedTarget, now + 100), 'departed supporters lose their borrowed permission');
         votedTarget.flag = 1;
         Threats.record(voters[2], votedTarget, now + 101);
-        Defense.tick(voters[2].session, voters[2], {}, ai, { now: now + 102, rng: () => 0.2 });
+        Defense.tick(voters[2].session, voters[2], generics, BotAI, { now: now + 102, rng: () => 0.2 });
         assert(events.some(e => e[0] === 'attack' && e[1] === voters[2].id && e[2] === votedTarget.id),
             'a former bystander can defend against an actual attack');
 
@@ -263,7 +265,7 @@ try {
                 assert(Revenge.request(session, target, 'mob_competition', ['Back off.'], true, now, () => 0.2));
                 const objective = session.pvpRevenge;
                 if (stage === 'before_landing') {
-                    Defense.tick(session, changed[0], {}, ai, { now: now + 1, rng: () => 0.2 });
+                    Defense.tick(session, changed[0], generics, BotAI, { now: now + 1, rng: () => 0.2 });
                     assert(session.pvpDefense && !objective.startedAt);
                 }
                 const previousParty = { ...changed[1].session.coldLifeState.party };
@@ -284,7 +286,7 @@ try {
                 opponents.forEach(a => { a.session.coldLifeState.party.leaderId = opponents[0].id; });
                 World.refreshPartyMemberships([...changed, ...opponents].map(a => a.session));
                 assert(!Revenge.allows(session, target, now + 3));
-                Defense.tick(session, changed[0], {}, ai, { now: now + 3, rng: () => { throw Error('must not reroll'); } });
+                Defense.tick(session, changed[0], generics, BotAI, { now: now + 3, rng: () => { throw Error('must not reroll'); } });
                 assert(!events.slice(beforeCheck).some(e => e[0] === 'attack'), 'no new attack after revocation');
                 assert(!target.session.pvpAggressors?.size && !target.session.pvpEnemyMemory?.length,
                     'cancelled first strikes create no victim aggression history');
@@ -333,6 +335,7 @@ try {
         attack.prepareMeleeHit = () => ({ damage: 0, flags: 0 });
         attack.resolveMeleeTargets = () => [native.mob];
         Formulas.calcHitChance = () => false;
+        invoke('GameServer/Bot/CombatAI/execution/Swing').request(native.bot.session, native.bot, native.mob.id);
         attack.meleeHit(native.bot.session, native.mob);
         assert(Competition.record(native.rival, native.mob, Date.now(), () => 0), 'first swing claims the mob before its impact callback');
 

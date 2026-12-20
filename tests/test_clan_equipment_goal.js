@@ -17,7 +17,7 @@ const SpotProfiles = invoke('GameServer/Bot/Population/SpotProfiles');
 const ClanGoalService = invoke('GameServer/Clan/ClanGoalService');
 const ClanActionService = invoke('GameServer/Clan/ClanActionService');
 const PartyRequestPlanner = invoke('GameServer/Bot/Population/PartyRequestPlanner');
-const ColdSimulationCoordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
+const EconomyCoordinator = invoke('GameServer/Bot/Population/EconomyCoordinator');
 
 DataCache.init();
 
@@ -37,7 +37,7 @@ function seedDatabase() {
     const insertState = seed.prepare(`INSERT INTO bot_life_state(
         characterId, accountName, characterName, level, adena, activity, phase,
         inventorySummary, statsJson, updatedAt
-    ) VALUES (?, 'bot_pop_clan_equipment', ?, 35, 100000, 'hunting', 'cold', ?, ?, ?)`);
+    ) VALUES (?, 'bot_pop_clan_equipment', ?, 35, 100000, 'hunting', 'hot', ?, ?, ?)`);
     [4, 15, 21, 43, 11].forEach((classId, index) => {
         const id = 4700001 + index;
         insertCharacter.run(id, `ClanGear${index + 1}`, classId);
@@ -196,7 +196,7 @@ async function main() {
             LifeState.cachedState = (characterId) => Number(characterId) === Number(targetEquipped.characterId)
                 ? targetEquipped
                 : originalCachedState.call(LifeState, characterId);
-            await ColdSimulationCoordinator.afterCommit({
+            await EconomyCoordinator.afterCommit({
                 nextState: targetEquipped,
                 proposal: { result: { events: [], debug: {} }, enqueuedAt: Date.now() }
             });

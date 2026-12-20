@@ -27,6 +27,7 @@ const MarketListingPolicy = invoke('GameServer/Bot/Economy/MarketListingPolicy')
 const TradeMeetings = invoke('GameServer/AfkTrade/TradeMeetingService');
 const AfkTradeService = invoke('GameServer/AfkTrade/AfkTradeService');
 const ColdCraftingService = invoke('GameServer/Bot/Economy/ColdCraftingService');
+const LiveSupply = require('../../Economy/LiveSupply');
 const PurchaseFunding = invoke('GameServer/Bot/Economy/PurchaseFunding');
 const EconomyContext = invoke('GameServer/Bot/Economy/EconomyContext');
 const World = invoke('GameServer/World/World');
@@ -911,7 +912,7 @@ module.exports = {
         const current = () => ownsShoppingVisit(session, bot, visit);
         if (!current()) return;
         let purchaseAmount = companionErrand?.amount || 1;
-        if (Number(bot.fetchClanId?.()) > 0 && ['market_purchase', 'npc_equipment_purchase'].includes(companionErrand?.kind)) {
+        if (!companionErrand?.clanOrder && !companionErrand?.funding?.raidPreparationId && Number(bot.fetchClanId?.()) > 0 && ['market_purchase', 'npc_equipment_purchase'].includes(companionErrand?.kind)) {
             const leaf = held(session).network.activity;
             const supply = invoke('GameServer/Clan/ClanConsumableSupply');
             if (supply.isDecision(leaf) && Number(leaf.itemId) === Number(companionErrand.itemId)) {
@@ -1060,27 +1061,39 @@ module.exports = {
             let purchaseSucceeded = false;
             const { store, name: sellerName } = targetStore(companionErrand.target);
             try {
+                if (!store) throw Error('afk_trade_stock_changed');
+                // The worker updated the live buyer's money packet. Publish it
+                // before the board transaction rechecks the budget and stock.
+                if (store.afkTrade && LifeState.hotRow(bot.fetchId()) && session.botSession) {
+                    const snapshot = await LifeState.markHot(session, 'board_purchase_review');
+                    if (!current()) return;
+                    if (!snapshot) throw Error('economy_session_changed');
+                }
                 const storeItem = store?.items?.find((item) => Number(item.selfId) === Number(companionErrand.itemId)
                     && (store.afkTrade !== true || Number(item.afkTradeLineId) === Number(companionErrand.lineId)));
                 if (store?.afkTrade === true && !storeItem) throw new Error('afk_trade_stock_changed');
                 await freeStepBids(bot, companionErrand, purchaseAmount);
                 if (!current()) return;
-                let bought = store?.afkTrade === true
-                    ? await AfkTradeService.buyFromShop(
-                        bot.fetchId(), store, companionErrand.itemId, purchaseAmount,
-                        { lineId: companionErrand.lineId, expectedPrice: companionErrand.price, coldState: session.coldLifeState,
-                            funding: companionErrand.funding }
-                    )
-                    : await TradeService.buyFromStore(bot, store, companionErrand.itemId, purchaseAmount,
-                        { objectId: companionErrand.objectId, expectedUnitPrice: companionErrand.price,
-                            funding: companionErrand.funding });
+                const bought = await LiveSupply.atCounter(session, companionErrand, purchaseAmount, current, async () => {
+                    let bought = store?.afkTrade === true
+                        ? await AfkTradeService.buyFromShop(
+                            bot.fetchId(), store, companionErrand.itemId, purchaseAmount,
+                            { lineId: companionErrand.lineId, expectedPrice: companionErrand.price,
+                                coldState: LifeState.cachedState(bot.fetchId()) || session.coldLifeState,
+                                funding: companionErrand.funding }
+                        )
+                        : await TradeService.buyFromStore(bot, store, companionErrand.itemId, purchaseAmount,
+                            { objectId: companionErrand.objectId, expectedUnitPrice: companionErrand.price,
+                                funding: companionErrand.funding });
+                    if (bought.pending) {
+                        const receipt = await waitForShoppingMeeting(session, bot, bought, visit);
+                        if (receipt.interrupted) throw Error('trade_meeting_cancelled');
+                        if (receipt.outcome !== 'completed') throw Error('trade_meeting_cancelled');
+                        bought = { amount: purchaseAmount, totalPrice: purchaseAmount * companionErrand.price };
+                    }
+                    return bought;
+                });
                 if (!current()) return;
-                if (bought.pending) {
-                    const receipt = await waitForShoppingMeeting(session, bot, bought, visit);
-                    if (receipt.interrupted) return;
-                    if (receipt.outcome !== 'completed') throw Error('trade_meeting_cancelled');
-                    bought = { amount: purchaseAmount, totalPrice: purchaseAmount * companionErrand.price };
-                }
                 const boughtSummary = store?.afkTrade === true
                     ? { qty: bought.amount, name: storeItem?.name || companionErrand.itemName, totalAdena: bought.totalPrice }
                     : bought;
@@ -1090,8 +1103,9 @@ module.exports = {
                 }
                 await withdrawBuyOrderFor(bot, companionErrand.itemId);
                 if (!current()) return;
-                BotEquipmentUpgrade.applyBestUpgrades(session, { force: true });
-                clearCompletedMarketPlan(session, bot, {
+                if (!companionErrand.clanOrder || companionErrand.clanOrder.kind === 'equipment' && !companionErrand.clanOrder.delegated)
+                    BotEquipmentUpgrade.applyBestUpgrades(session, { force: true });
+                if (!companionErrand.clanOrder) clearCompletedMarketPlan(session, bot, {
                     selfId: companionErrand.itemId,
                     price: boughtSummary.totalAdena / boughtSummary.qty,
                     sourceType: companionErrand.sourceType || 'private_store',
@@ -1108,7 +1122,7 @@ module.exports = {
             }
             if (purchaseSucceeded) await invoke('GameServer/Bot/BotSkillTraining').review(session);
             if (!current()) return;
-            if (purchaseSucceeded && continueEquipmentShopping(session, bot, BotAI, companionErrand)) return;
+            if (purchaseSucceeded && !companionErrand.clanOrder && continueEquipmentShopping(session, bot, BotAI, companionErrand)) return;
             this.scheduleRestock(session, bot, Generics, BotAI);
             return;
         }
@@ -1128,19 +1142,22 @@ module.exports = {
                 if (!current()) return;
                 const seller = { ...offer, locX: Number(companionErrand.target.locX),
                     locY: Number(companionErrand.target.locY), locZ: Number(companionErrand.target.locZ) };
-                const result = await invoke('GameServer/Bot/Economy/NpcRestockPlan').purchaseForActor(bot, {
-                    town: offer.town, seller, extras: [{ selfId: companionErrand.itemId,
-                        amount: purchaseAmount, offer: seller, funding: companionErrand.funding, autoEquip: true }] });
+                const bought = await LiveSupply.atCounter(session, companionErrand, purchaseAmount, current, async () => {
+                    const result = await invoke('GameServer/Bot/Economy/NpcRestockPlan').purchaseForActor(bot, {
+                        town: offer.town, seller, extras: [{ selfId: companionErrand.itemId,
+                            amount: purchaseAmount, offer: seller, funding: companionErrand.funding, autoEquip: !companionErrand.clanOrder }] });
+                    const line = result.receipts.flatMap(row => row.lines || [])
+                        .find(row => Number(row.selfId) === Number(companionErrand.itemId));
+                    if (!result.ok || !line) throw Error(result.ok ? 'npc_line_not_funded'
+                        : result.receipts.find(row => !row.ok)?.reason || 'npc_offer_unavailable');
+                    return { qty: line.amount, name: offer.itemName, totalAdena: line.amount * line.unitPrice };
+                });
                 if (!current() || !LifeState.hotRow(bot.fetchId())) return;
-                const line = result.receipts.flatMap(row => row.lines || [])
-                    .find(row => Number(row.selfId) === Number(companionErrand.itemId));
-                if (!result.ok || !line) throw Error(result.ok ? 'npc_line_not_funded'
-                    : result.receipts.find(row => !row.ok)?.reason || 'npc_offer_unavailable');
-                const bought = { qty: line.amount, name: offer.itemName, totalAdena: line.amount * line.unitPrice };
                 await withdrawBuyOrderFor(bot, companionErrand.itemId);
                 if (!current()) return;
-                BotEquipmentUpgrade.applyBestUpgrades(session, { force: true });
-                clearCompletedMarketPlan(session, bot, {
+                if (!companionErrand.clanOrder || companionErrand.clanOrder.kind === 'equipment' && !companionErrand.clanOrder.delegated)
+                    BotEquipmentUpgrade.applyBestUpgrades(session, { force: true });
+                if (!companionErrand.clanOrder) clearCompletedMarketPlan(session, bot, {
                     selfId: companionErrand.itemId,
                     price: bought.totalAdena / bought.qty,
                     sourceType: 'npc',
@@ -1159,7 +1176,7 @@ module.exports = {
             }
             if (purchaseSucceeded) await invoke('GameServer/Bot/BotSkillTraining').review(session);
             if (!current()) return;
-            if (purchaseSucceeded && continueEquipmentShopping(session, bot, BotAI, companionErrand)) return;
+            if (purchaseSucceeded && !companionErrand.clanOrder && continueEquipmentShopping(session, bot, BotAI, companionErrand)) return;
             this.scheduleRestock(session, bot, Generics, BotAI);
             return;
         }
@@ -1177,7 +1194,8 @@ module.exports = {
             if (store && store.storeType === 3) {
                 try {
                     let result = store.afkTrade === true
-                        ? await sellInventoryToAfk(bot, store, session.coldLifeState, session.shoppingTarget.sale || null)
+                        ? await sellInventoryToAfk(bot, store, LifeState.cachedState(bot.fetchId()) || session.coldLifeState,
+                            session.shoppingTarget.sale || null)
                         : await TradeService.sellInventoryToStore(bot, store, {
                         buyerActor: buyer,
                         state: session.coldLifeState,
@@ -1252,13 +1270,13 @@ module.exports = {
                 const plan = ShotStock.planForActor(bot);
                 const expectedCost = 0;
                 const potionPlan = HealingPotionStock.purchasePotionFor(bot);
-                const potionTown = session.shoppingTarget?.town
-                    || session.coldLifeState?.currentRegion
-                    || BotAI.getClosestTown?.(
-                        bot.fetchLocX(),
-                        bot.fetchLocY(),
-                        bot.fetchLocZ()
-                    )?.name;
+                // Only quote stock in the town the buyer actually reached.
+                // A saved region can still refer to the field or a previous shop.
+                const potionTown = TownTransitPolicy.townAt(bot);
+                if (!potionTown) {
+                    restockFailure = 'seller_out_of_reach';
+                    return;
+                }
                 const potionPrice = HealingPotionStock.localNpcPrice(potionPlan, potionTown);
                 const NpcRestock = invoke('GameServer/Bot/Economy/NpcRestockPlan');
                 const shotQuote = NpcRestock.quoteFor(plan.selfId, potionTown);
@@ -1420,10 +1438,9 @@ module.exports = {
         setTimeout(() => {
             const resume = session.resumeAfterShopping;
             const workflowId = session.companionShopping?.workflowId || session.pendingResourceDelivery?.workflowId || resume?.workflowId || options.workflowId;
-            const wasSupplyErrand = session.supplyErrandPhase === 'cold' || session.supplyErrandPhase === 'shopping';
+            const wasSupplyErrand = session.supplyErrandPhase === 'escaping' || session.supplyErrandPhase === 'shopping';
             if (wasSupplyErrand) {
                 session.supplyErrandPhase = 'returning';
-                BotAI.stop?.(session);
             }
             const leaderSession = resume?.followPlayerSession;
             session.plan = session.partyCompanion === true && leaderSession?.actor?.fetchIsOnline?.()
@@ -1457,7 +1474,7 @@ module.exports = {
                 // is away. Reappear in a valid companion slot instead of
                 // making the player watch a long return route.
                 bot.setLocXYZ?.(destination);
-                BotTownTravel.returnSupplyHot(session, 'supply_errand_return', () => {
+                BotTownTravel.finishSupply(session, 'supply_errand_return', () => {
                     restoreHot();
                     TownChatter.say(session, BotAI, 'supply-return', options.deliveryReady === true
             ? Speech.lines('town.supply-return.ready')
@@ -1473,7 +1490,7 @@ module.exports = {
                 // The leader may have disconnected during the errand. Reveal
                 // through the same packet path even when there is no return
                 // target; otherwise every nearby client keeps a ghost bot.
-                BotTownTravel.returnSupplyHot(session, 'supply_errand_leader_offline', () => {
+                BotTownTravel.finishSupply(session, 'supply_errand_leader_offline', () => {
                     restoreHot();
                     if (invoke('GameServer/Bot/Population/PopulationConfig').developerDiagnostics === true) WorkflowTelemetry.recordSupply(workflowId, 'return', {
                         botId: bot.fetchId(),

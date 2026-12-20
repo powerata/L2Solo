@@ -182,6 +182,8 @@ const configLayers = [sharedConfigPath, localConfigPath, configOverridePath]
         ? ini.parse(utils.parseRawFile(configPath))
         : {}));
 
+// An explicit legacy provider must never inherit the bundled DeepSeek endpoint.
+if (configLayers.some(layer => layer.OpenRouter || layer.AI?.apiUrl)) delete defaultConfig.AI;
 global.options = {
     default: configLayers.reduce((config, layer) => mergeConfig(config, layer), defaultConfig)
 };

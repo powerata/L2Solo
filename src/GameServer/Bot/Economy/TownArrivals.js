@@ -30,7 +30,7 @@ function arrived(state, town) {
 // A committed far step (previous -> state): an arrival when it raised arrived_town. A near
 // body's row going far is no arrival (its body counted its own).
 function committed(previous, state) {
-    if (previous?.phase === 'cold' && state && invoke('GameServer/Bot/Situations').arrivesInTown(previous, state)) {
+    if (previous?.phase === 'hot' && state && invoke('GameServer/Bot/Situations').arrivesInTown(previous, state)) {
         arrived(state, state.currentRegion);
     }
 }

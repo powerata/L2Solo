@@ -3,16 +3,10 @@ const Config = require('../Population/PopulationConfig');
 const { hasPlayerClient } = require('../Population/PlayerActivitySignal');
 const { CLIENT_VISIBILITY_RADIUS, inClientView } = invoke('GameServer/World/WorldConstants');
 const ActorQueries = require('../../World/ActorSpatialQueries');
-const FULL_ENTER_RADIUS = 3500;
-const FULL_EXIT_RADIUS = 4000;
 const PROMOTION_HOLD_MS = 8000;
 const PLAYER_THREAT_HOLD_MS = 10000;
 const FULL_AMBIENT_TICK_MS = 3000;
-const FAR_VISIBLE_TICK_MS = 7000;
-const PRELOAD_TICK_MS = 30000;
-const FAR_VISIBLE_STATUS_MS = 15000;
 const FULL_STATUS_MS = 3000;
-const FAR_VISIBLE_TICK_BUDGET_MS = 6;
 
 function isRealPlayerSession(session) {
     return !!(
@@ -35,7 +29,7 @@ function distance2d(first, second) {
 
 function stateFor(session) {
     session.hotActorLod ||= {
-        tier: 'preload',
+        tier: 'full',
         reason: 'initial',
         promotedUntil: 0,
         lastPromotionReason: null,
@@ -59,9 +53,6 @@ function stats(values) {
 const telemetry = {
     counters: {
         fullTicks: 0,
-        visibleTicks: 0,
-        preloadTicks: 0,
-        deferrals: 0,
         promotions: 0,
         statusRefreshes: 0,
         packetBroadcasts: 0,
@@ -101,11 +92,13 @@ function playerContext(session, realPlayers, now, World = null) {
     if (session.hotBackgroundPartyId) {
         const group = invoke('GameServer/Bot/AI/HotBackgroundParty').roster(session);
         if (group.some(member => member.playerAutopilot)) return 'autopilot_party';
+        // A party shares player proximity. Test only connected players, not all
+        // actors in each party member's neighbourhood.
+        if (World) realPlayers = ActorQueries.humans(World, isRealPlayerSession, true);
         if (group.some(member => member.actor?.state?.fetchHits?.() || member.actor?.state?.fetchCasts?.()
             || now - Number(member.incomingThreatAt || 0) < PLAYER_THREAT_HOLD_MS
-            || (World ? ActorQueries.near(World, member.actor, CLIENT_VISIBILITY_RADIUS, isRealPlayerSession).length > 0
-                : realPlayers.some(player => inClientView(member.actor?.fetchLocX?.(), member.actor?.fetchLocY?.(),
-                    player.actor?.fetchLocX?.(), player.actor?.fetchLocY?.()))))) return 'hot_party';
+            || realPlayers.some(player => inClientView(member.actor?.fetchLocX?.(), member.actor?.fetchLocY?.(),
+                player.actor?.fetchLocX?.(), player.actor?.fetchLocY?.())))) return 'hot_party';
     }
     if (session.chatArrivalActive || session.inConversation || session.activeTrade || session.pendingPartyInvite) return 'player_interaction';
 
@@ -153,36 +146,10 @@ function evaluate(session, sessions = [], now = Date.now()) {
     const combat = !!(bot?.state?.fetchHits?.() || bot?.state?.fetchCasts?.() || bot?.state?.fetchCombats?.());
 
     const heldPromotion = Number(state.promotedUntil || 0) > now;
-    let tier;
-    let reason;
-    if (combat) {
-        tier = 'full';
-        reason = 'combat';
-    } else if (session.autopilotPermissions) {
-        tier = 'full';
-        reason = 'player_autopilot';
-    } else if (heldPromotion) {
-        tier = 'full';
-        reason = state.lastPromotionReason || 'promotion_hold';
-    } else if (nearestDistance <= FULL_ENTER_RADIUS || (state.tier === 'full' && nearestDistance <= FULL_EXIT_RADIUS)) {
-        tier = 'full';
-        reason = state.tier === 'full' && nearestDistance > FULL_ENTER_RADIUS ? 'distance_hysteresis' : 'near_player';
-    } else if (nearestDistance <= CLIENT_VISIBILITY_RADIUS) {
-        tier = 'visible';
-        reason = 'far_visible';
-    } else if (nearestDistance <= Config.keepHotRadius()) {
-        // Out of every player's view but within the radius bodies stay hot in: it lives on
-        // (hunts, rests, walks) at the far cadence. A C4 character acts unseen, and the cold
-        // simulation does not step a hot bot, so a body that waited for a player's sight
-        // here would stand frozen until it cooled or was seen.
-        tier = 'visible';
-        reason = 'out_of_view';
-    } else {
-        // Beyond the keep radius: a body about to cool (the cooldown grace) or one held hot
-        // there (a merchant, a service bot) only waits.
-        tier = 'preload';
-        reason = (nearest ? nearest.count : realPlayers.length) ? 'outer_preload' : 'no_real_players';
-    }
+    // Player visibility determines packet recipients and local chat, never whether a bot lives.
+    const tier = 'full';
+    const reason = combat ? 'combat' : session.autopilotPermissions ? 'player_autopilot'
+        : heldPromotion ? 'promotion_hold' : 'ambient';
     state.tier = tier;
     state.reason = reason;
     state.nearestPlayerDistance = Number.isFinite(nearestDistance) ? Math.round(nearestDistance) : null;
@@ -194,16 +161,15 @@ function evaluate(session, sessions = [], now = Date.now()) {
 }
 
 function nextTickDelay(session, context, random = Math.random) {
-    if (!context || context.tier === 'preload') return PRELOAD_TICK_MS;
-    if (context.tier === 'visible') return FAR_VISIBLE_TICK_MS;
+    if (!context) return FULL_AMBIENT_TICK_MS;
     if (context.highRisk || context.nearestPlayerDistance <= 1200) return 1000 + random() * 200;
     return FULL_AMBIENT_TICK_MS;
 }
 
 function shouldRefreshStatus(session, context, now = Date.now()) {
-    if (!session || context?.tier === 'preload') return false;
+    if (!session) return false;
+    const interval = FULL_STATUS_MS;
     const state = stateFor(session);
-    const interval = context?.tier === 'visible' ? FAR_VISIBLE_STATUS_MS : FULL_STATUS_MS;
     return !session.botStatus || now - Number(state.lastStatusAt || 0) >= interval;
 }
 
@@ -215,15 +181,9 @@ function recordStatusRefresh(session, durationMs, now = Date.now()) {
     if (telemetry.statusDurations.length > 512) telemetry.statusDurations.shift();
 }
 
-function budgetExceeded(context, tickStartedAt, now = Date.now()) {
-    return context?.tier === 'visible' && now - tickStartedAt >= FAR_VISIBLE_TICK_BUDGET_MS;
-}
-
-function recordDeferral() { increment('deferrals'); }
-
 function recordTick(tier, durationMs) {
     if (!Config.developerDiagnostics) return { enabled: false };
-    increment(tier === 'full' ? 'fullTicks' : tier === 'visible' ? 'visibleTicks' : 'preloadTicks');
+    increment('fullTicks');
     telemetry.tickDurations.push(Math.max(0, Number(durationMs) || 0));
     if (telemetry.tickDurations.length > 1024) telemetry.tickDurations.shift();
 }
@@ -249,11 +209,10 @@ function recordSubsystem(name, durationMs, items = 0) {
 
 function snapshot(sessions = []) {
     if (!Config.developerDiagnostics) return { enabled: false };
-    const population = { full: 0, visible: 0, preload: 0 };
+    const population = { full: 0 };
     (Array.isArray(sessions) ? sessions : []).forEach((session) => {
         if (!String(session?.accountId || '').startsWith('bot_') || !session.actor) return;
-        const tier = session.hotActorLod?.tier || 'preload';
-        population[tier] = Number(population[tier] || 0) + 1;
+        population.full++;
     });
     const delta = {};
     Object.keys(telemetry.counters).forEach((key) => { delta[key] = telemetry.counters[key] - Number(telemetry.last[key] || 0); });
@@ -263,7 +222,8 @@ function snapshot(sessions = []) {
         items: entry.items
     }]));
     const result = {
-        constants: { visibilityRadius: CLIENT_VISIBILITY_RADIUS, fullEnterRadius: FULL_ENTER_RADIUS, fullExitRadius: FULL_EXIT_RADIUS, promotionHoldMs: PROMOTION_HOLD_MS, fullAmbientTickMs: FULL_AMBIENT_TICK_MS, farVisibleTickMs: FAR_VISIBLE_TICK_MS, preloadTickMs: PRELOAD_TICK_MS, farVisibleTickBudgetMs: FAR_VISIBLE_TICK_BUDGET_MS },
+        constants: { visibilityRadius: CLIENT_VISIBILITY_RADIUS, promotionHoldMs: PROMOTION_HOLD_MS,
+            fullAmbientTickMs: FULL_AMBIENT_TICK_MS },
         population,
         counters: { ...telemetry.counters },
         delta,
@@ -278,7 +238,7 @@ function snapshot(sessions = []) {
 }
 
 module.exports = {
-    VISIBILITY_RADIUS: CLIENT_VISIBILITY_RADIUS, FULL_ENTER_RADIUS, FULL_EXIT_RADIUS, PROMOTION_HOLD_MS, FAR_VISIBLE_TICK_MS, PRELOAD_TICK_MS,
-    evaluate, nextTickDelay, promote, shouldRefreshStatus, recordStatusRefresh, budgetExceeded, recordDeferral,
+    VISIBILITY_RADIUS: CLIENT_VISIBILITY_RADIUS, PROMOTION_HOLD_MS, FULL_AMBIENT_TICK_MS,
+    evaluate, nextTickDelay, promote, shouldRefreshStatus, recordStatusRefresh,
     recordTick, recordPacketBroadcast, recordSubsystem, snapshot, isRealPlayerSession
 };

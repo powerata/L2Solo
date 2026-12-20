@@ -129,18 +129,8 @@ try {
         assert(dissolvedPartyRecovery.sql.includes('SET partyId = NULL'), 'orphan recovery must clear the persisted party id');
         assert(dissolvedPartyRecovery.sql.includes("WHEN activity = 'grouped' THEN 'hunting'"), 'orphan recovery must return grouped members to an actionable solo state');
         assert(dissolvedPartyRecovery.sql.includes("status NOT IN ('active', 'hot')"), 'active and reserved hot background parties must survive startup recovery');
-        const craftRecovery = statements.find((entry) => entry.sql.includes("startup_craft_wait_recovery"));
-        assert(craftRecovery, 'bot life init must release stale craft waits after a restart');
-        assert(craftRecovery.sql.includes("AND activity = 'crafting'"), 'only stale station waits should be recovered as hunters');
-        assert.strictEqual(craftRecovery.params[1], craftRecovery.params[0], 'recovered craft waits must be due immediately for their replan');
-        const partyWaitMigration = statements.find((entry) => entry.sql.includes("SET activity = 'hunting'")
-            && entry.sql.includes("lastReason') = 'acquisition_party_wait'"));
-        assert(partyWaitMigration, 'startup must move legacy acquisition requests back to actionable hunting');
-        assert(partyWaitMigration.sql.includes("'$.partyWaitUntil', NULL"), 'startup must clear the obsolete blocking wait deadline');
-        const passivePartyRequestCleanup = statements.find((entry) => entry.sql.includes("json_remove(COALESCE(statsJson, '{}'), '$.partyRequest')")
-            && entry.sql.includes("activity IN ('traveling', 'shopping', 'merchant', 'crafting', 'dead', 'clan_hall')"));
-        assert(passivePartyRequestCleanup, 'startup must clear party requests from passive activities that cannot join formation');
-        assert(passivePartyRequestCleanup.sql.includes("partyRequestStatus = 'open'"), 'passive cleanup must use the generated request projection');
+        assert(!statements.some(entry => /nextResolveAt|startup_craft_wait_recovery/.test(entry.sql)),
+            'startup does not reinstate simulation deadlines');
         const invalidPlanMigration = statements.find((entry) => entry.sql.includes("json_remove(COALESCE(statsJson, '{}'), '$.equipmentPlan'"));
         assert(invalidPlanMigration, 'startup must discard malformed persisted equipment plans that passive bots would not otherwise replan');
         assert(invalidPlanMigration.sql.includes("'$.equipmentPlan.target.selfId'"), 'the invalid-plan migration must validate the persisted target identity');
@@ -273,7 +263,7 @@ try {
         assert.strictEqual(reconciledPoleShield.stats.partyRequest, undefined,
             'discarding an incompatible shield plan must clear its obsolete party request');
         return BotLifeState.upsertState({
-            characterId: 42, name: 'PersistenceProbe', level: 42, phase: 'cold', activity: 'hunting',
+            characterId: 42, name: 'PersistenceProbe', level: 42, phase: 'hot', activity: 'hunting',
             timing: { activityStartedAt: 1, nextResolveAt: 2, lastResolvedAt: 1 },
             vitals: {}, stats: {
                 classId: 31,
@@ -285,234 +275,16 @@ try {
                 }
             }, inventory: {}
         }, 'persistence_probe').then(() => originalExecute([
-            'SELECT nextResolveAt, lastResolvedAt, inventorySummary FROM bot_life_state WHERE characterId = 42', []
+            'SELECT * FROM bot_life_state WHERE characterId = 42', []
         ])).then(([saved]) => {
-            assert.strictEqual(Number(saved.nextResolveAt), 2, 'persisted cold resolve timing must advance after every tick');
-            assert.strictEqual(Number(saved.lastResolvedAt), 1, 'persisted cold resolve history must survive an upsert');
-            assert.strictEqual(saved.inventorySummary, '{}', 'background drop rewards must persist after an upsert');
-        }).then(() => BotLifeState.migrateLegacyClassProgression(1).then((migrated) => {
-                assert.strictEqual(migrated.length, 1, 'legacy cold bots without progression markers must be migrated');
-                const classUpdate = classUpdates.at(-1);
-                assert(classUpdate, 'migration must persist the profession on the physical character');
-                assert.ok([36, 37].includes(classUpdate.classId), 'migration must use the physical character class as its source of truth');
-            }))
-        .then(() => {
-            const current = BotLifeState.cachedState(42);
-            return BotLifeState.upsertState({ ...current,
-                stats: { ...current.stats, partyRequest: { ...current.stats.partyRequest, status: 'open' } }
-            }, 'reopened_party_request').then(() =>
-                BotLifeState.deferUnformablePartyRequests([42], 'no_compatible_level_match')
-            ).then((deferred) => {
-                const deferUpdate = statements.at(-1);
-                assert.strictEqual(deferred, 1, 'an unformable required group must close its active requests as a batch');
-                assert(deferUpdate.sql.includes("'$.partyRequest.lastReason'"), 'unformable party cleanup must persist its reason');
-                assert.strictEqual(deferUpdate.params[0], 'no_compatible_level_match', 'unformable party cleanup must persist the classification');
-            }).then(() => BotLifeState.assignParty({
-                characterId: 43,
-                name: 'PartyWaitAssignmentProbe',
-                phase: 'cold',
-                activity: 'party_wait',
-                timing: { nextResolveAt: 9000 },
-                vitals: {},
-                stats: { lastReason: 'acquisition_party_wait', partyWaitUntil: 9000 },
-                inventory: {}
-            }, 'bgp_probe', 'healer', 42).then((assigned) => {
-                assert.strictEqual(assigned.activity, 'grouped', 'a formed party must release its waiting member into the group lifecycle');
-                assert.strictEqual(assigned.stats.partyWaitUntil, null, 'assigned members must not retain an obsolete wait deadline');
-                assert.strictEqual(assigned.stats.partyRequest, null, 'assigned members must clear the outstanding party request');
-                return BotLifeState.assignParty({
-                    characterId: 46,
-                    name: 'RestingPartyProbe',
-                    phase: 'cold',
-                    activity: 'resting',
-                    timing: { nextResolveAt: 9000 },
-                    stats: {
-                        restUntil: Date.now() + 60000,
-                        partyRequest: { status: 'open', priority: 'required' }
-                    },
-                    vitals: {},
-                    inventory: {}
-                }, 'bgp_probe', 'dps', 42).then((restingAssigned) => {
-                    assert.strictEqual(restingAssigned.activity, 'resting', 'assigning a resting requester must not wake it into combat');
-                    assert(restingAssigned.stats.restUntil > Date.now(), 'assigning a resting requester must preserve its recovery deadline');
-                    const candidateQueryStart = statements.length;
-                    return BotLifeState.coldPartyCandidates(5).then(() => {
-                        const candidates = statements.slice(candidateQueryStart)
-                            .find((entry) => entry.sql.includes('party_spots.candidateCount'));
-                        assert(candidates, 'party formation must see event-scheduled party waits without making them combat-due');
-                        const requiredRank = candidates.sql.indexOf("eligible.partyRequestPriority = 'required' THEN 0");
-                        const preferredRank = candidates.sql.indexOf("eligible.partyRequestStatus = 'open' THEN 1");
-                        const generalRank = candidates.sql.indexOf('ELSE 2');
-                        const populationRank = candidates.sql.indexOf('party_spots.candidateCount DESC');
-                        assert(requiredRank >= 0 && requiredRank < preferredRank, 'required requests must rank ahead of preferred requests');
-                        assert(preferredRank < generalRank && generalRank < populationRank, 'all open requests must rank ahead of crowded general candidate grounds');
-                        assert(candidates.sql.includes('partyObjectiveSpot AS candidateSpot'), 'party formation must use the indexed objective projection');
-                        assert(!candidates.sql.includes('json_extract'), 'party formation must not parse full JSON state while ranking candidates');
-                        assert(candidates.sql.indexOf('LIMIT 5') < candidates.sql.indexOf('SELECT states.*'), 'party formation must rank lightweight ids before loading full state blobs');
-                        assert(candidates.sql.includes('ORDER BY'), 'party candidate query must retain deterministic bounded ordering');
-                    });
-                });
-            }).then(() => BotLifeState.coldPartyCandidates(5, true)).then(() => {
-                const requiredCandidates = statements.find((entry) => entry.sql.includes('partyRequestPriority') && entry.sql.includes("'required'"));
-                assert(requiredCandidates, 'required party requests must reserve formation capacity ahead of elective hunting parties');
-                return BotLifeState.coldPartyCandidateCount(true).then(() => {
-                    const count = statements.find((entry) => entry.sql.includes('COUNT(*) AS candidateCount'));
-                    assert(count, 'party capacity planning must be able to measure the full wait backlog');
-                    return BotLifeState.coldPartyCandidatesForSpots(['cruma', 'dion'], 3, true);
-                }).then(() => {
-                    const fairCandidates = statements.find((entry) => entry.sql.includes('ROW_NUMBER() OVER') && entry.sql.includes('PARTITION BY'));
-                    assert(fairCandidates, 'party recruitment must load a bounded fair sample per active spot');
-                    assert(fairCandidates.sql.includes('PARTITION BY partyObjectiveSpot'), 'party recruitment must rank the indexed objective projection');
-                    assert(!fairCandidates.sql.includes('json_extract'), 'party recruitment must not parse JSON while ranking candidates');
-                    const clearPartyStart = statements.length;
-                    return BotLifeState.clearParty('bgp_cleanup_probe', 'ownership_aware_cleanup').then(() => {
-                        const clearPartyQuery = statements.slice(clearPartyStart)
-                            .find((entry) => entry.sql.includes('AND partyId = ?'));
-                        assert(clearPartyQuery, 'party cleanup must query the far members of the party');
-                        assert.deepStrictEqual(clearPartyQuery.params, ['bgp_cleanup_probe']);
-                    });
-                }).then(() => {
-                    const member = {
-                        characterId: 44,
-                        name: 'PartyTelemetryProbe',
-                        level: 20,
-                        phase: 'cold',
-                        simulation: { revision: 0 },
-                        updatedAt: 1000,
-                        activity: 'grouped',
-                        party: { partyId: 'bgp_probe' },
-                        timing: { nextResolveAt: 9000 },
-                        vitals: { hp: 400, maxHp: 400, mp: 200, maxMp: 200 },
-                        stats: {
-                            classId: 0,
-                            classProgressionLevel: 20,
-                            classProgressionClassId: 0,
-                            fightsWon: 4,
-                            fightsResolved: 6,
-                            deaths: 2,
-                            expEarned: 1000,
-                            spEarned: 100,
-                            adenaEarned: 500,
-                            targetCombat: { targets: {}, populationTargets: {} }
-                        },
-                        inventory: {}
-                    };
-                    return BotLifeState.applyResolve(member, {
-                        patch: {
-                            activity: 'grouped',
-                            vitals: member.vitals,
-                            // This mirrors the projected snapshot that a party
-                            // resolver returns after a fight.
-                            stats: { ...member.stats, coldCombat: { cooldowns: {} } }
-                        },
-                        materialize: { exp: 120, sp: 13, adena: 80, items: [] },
-                        nextResolveAt: 10000,
-                        debug: {
-                            partyId: 'bgp_probe',
-                            fights: 3,
-                            wins: 2,
-                            aggregate: true,
-                            populationTelemetryOwner: true,
-                            targetNpcId: 93,
-                            targetOnSpot: 1,
-                            defeatedNpcIds: [93]
-                        }
-                    }).then((resolvedMember) => {
-                        assert.strictEqual(resolvedMember.stats.fightsWon, 6, 'a projected party stats snapshot must not erase newly won fights');
-                        assert.strictEqual(resolvedMember.stats.fightsResolved, 9, 'a projected party stats snapshot must not erase newly resolved fights');
-                        assert.strictEqual(resolvedMember.stats.deaths, 2, 'a non-lethal party resolve must preserve the cumulative death count');
-                        assert.strictEqual(resolvedMember.stats.expEarned, 1120, 'a projected party stats snapshot must not erase earned EXP telemetry');
-                        assert.strictEqual(resolvedMember.stats.spEarned, 113, 'a projected party stats snapshot must not erase earned SP telemetry');
-                        assert.strictEqual(resolvedMember.stats.adenaEarned, 580, 'a projected party stats snapshot must not erase earned Adena telemetry');
-                        assert.deepStrictEqual(resolvedMember.stats.coldCombat.cooldowns, {}, 'resolver-specific cooldown patch must still survive profile normalization and the authoritative counter merge');
-                        return resolvedMember;
-                    });
-                });
-                }).then(() => {
-                    const partySave = statements.filter((entry) => entry.sql.includes('ON CONFLICT(characterId) DO UPDATE')).at(-1);
-                    const persistedStats = JSON.parse(partySave.params[27]);
-                    assert.strictEqual(persistedStats.lastResolveDebug, undefined, 'the last round\'s debug copy is not persisted');
-                    assert.strictEqual(persistedStats.targetCombat.populationTargets['93'].targetKills, 1, 'a party result must retain its shared target telemetry');
-                    assert.strictEqual(persistedStats.targetCombat.targets, undefined, 'obsolete per-bot target maps must not be persisted');
-                    const deadProbe = {
-                        characterId: 45,
-                        name: 'DeadPartyRequestProbe',
-                        level: 20,
-                        phase: 'cold',
-                        simulation: { revision: 0 },
-                        updatedAt: 1000,
-                        activity: 'hunting',
-                        exp: 500,
-                        sp: 50,
-                        adena: 100,
-                        stats: {
-                            classId: 0,
-                            classProgressionLevel: 20,
-                            classProgressionClassId: 0,
-                            fightsWon: 10,
-                            fightsResolved: 12,
-                            deaths: 2,
-                            expEarned: 100,
-                            spEarned: 20,
-                            adenaEarned: 50,
-                            partyRequest: { status: 'open', priority: 'required' }
-                        },
-                        timing: {},
-                        vitals: { hp: 100, maxHp: 100, mp: 50, maxMp: 50 },
-                        inventory: {}
-                    };
-                    return BotLifeState.applyResolve(deadProbe, {
-                        patch: {
-                            activity: 'dead',
-                            deathCount: 3,
-                            vitals: { hp: 0, maxHp: 100, mp: 0, maxMp: 50 },
-                            stats: { ...deadProbe.stats, coldCombat: { cooldowns: { 3: 9000 } } }
-                        },
-                        materialize: { exp: 40, sp: 5, adena: 30, items: [] },
-                        nextResolveAt: 10000,
-                        debug: { fights: 2, wins: 1, deaths: 1 }
-                    }).then((deadState) => {
-                        assert.strictEqual(deadState.stats.partyRequest, null, 'dead bots must not retain open party requests');
-                        assert.strictEqual(deadState.stats.fightsWon, 11, 'a lethal resolve must retain wins completed before death');
-                        assert.strictEqual(deadState.stats.fightsResolved, 14, 'a lethal resolve must retain all attempted fights');
-                        assert.strictEqual(deadState.stats.deaths, 3, 'a stale patch stats snapshot must not reset the new death count');
-                        assert.strictEqual(deadState.stats.expEarned, 140, 'a lethal resolve must retain earned EXP telemetry');
-                        assert.strictEqual(deadState.stats.spEarned, 25, 'a lethal resolve must retain earned SP telemetry');
-                        assert.strictEqual(deadState.stats.adenaEarned, 80, 'a lethal resolve must retain earned Adena telemetry');
-                        // The respawn step resolves at the death, where the dying round ended.
-                        const respawnAt = Date.now() + 1000;
-                        const recovery = BackgroundResolver.resolveSolo({ state: deadState, timestamp: respawnAt, elapsedMs: 0 });
-                        return BotLifeState.applyResolve(deadState, recovery).then((recoveredState) => {
-                            assert.strictEqual(recoveredState.stats.deaths, 3, 'death recovery must preserve the cumulative death count');
-                            assert.strictEqual(recoveredState.stats.fightsWon, 11, 'death recovery must preserve cumulative wins');
-                            assert.strictEqual(recoveredState.stats.fightsResolved, 14, 'death recovery must preserve cumulative fights');
-                            assert.strictEqual(recoveredState.stats.lastRespawnAt, respawnAt, 'resolver-specific respawn telemetry must survive the counter merge');
-                        });
-                    });
-                }));
+            assert.strictEqual(Object.hasOwn(saved, 'nextResolveAt'), false, 'a persisted actor cannot acquire a simulation deadline');
+            assert.equal(BotLifeState.cachedState(42).phase, 'hot');
+            assert.strictEqual(Number(saved.lastResolvedAt), 1, 'persisted activity history must survive an upsert');
+            assert.strictEqual(saved.inventorySummary, '{}', 'actor inventory must persist after an upsert');
         }).then(() => BotLifeState.upsertState({
-            characterId: 99,
-            name: 'StaleSummaryProbe',
-            level: 20,
-            phase: 'cold',
-            activity: 'hunting',
-            timing: { nextResolveAt: 999999 },
-            stats: {
-                equipmentPlan: {
-                    status: 'active',
-                    expectedKills: 5,
-                    rateModelVersion: GearPlanner.RATE_MODEL_VERSION - 1
-                }
-            },
-            vitals: {},
-            inventory: {}
-        }, 'summary_probe').then(() => {
-            const summary = BotLifeState.coldDueSummary(1000);
-            assert(summary.due >= 1, 'cold due telemetry must include stale hunting plans before their persisted deadline');
-        })).then(() => BotLifeState.upsertState({
             characterId: 72,
             name: 'LevelLessHistogramProbe',
-            phase: 'cold',
+            phase: 'hot',
             activity: 'hunting',
             timing: { nextResolveAt: 999999 },
             stats: {},
@@ -526,13 +298,13 @@ try {
         ])).then(([histogram, rows]) => {
             const expected = new Map();
             for (const row of rows) {
-                const key = `${row.phase || 'cold'}:${Number(row.level || 1)}`;
+                const key = `${row.phase || 'hot'}:${Number(row.level || 1)}`;
                 expected.set(key, (expected.get(key) || 0) + Number(row.count));
             }
             const counted = new Map(histogram.levels.map((row) => [`${row.phase}:${row.level}`, row.count]));
             assert.deepStrictEqual([...counted].sort(), [...expected].sort(), 'the cache histogram must count what the table groups');
             assert.strictEqual(histogram.total, [...expected.values()].reduce((sum, count) => sum + count, 0));
-            assert(counted.get('cold:1') >= 1, 'a state without a level must count as level 1');
+            assert(counted.get('hot:1') >= 1, 'a state without a level must count as level 1');
             assert.deepStrictEqual(histogram.levels.map((row) => row.level), histogram.levels.map((row) => row.level).sort((x, y) => x - y),
                 'levels must come ascending');
         }).then(() => {

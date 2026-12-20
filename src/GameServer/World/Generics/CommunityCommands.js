@@ -17,11 +17,12 @@ const fields = {
 const pages = {
     party: ['Party and companions',
         { key: 'invite', label: 'Invite bot (.invite)', fields: ['name'], valid: name },
-        { key: 'joinparty', label: 'Lead their party (.joinparty)', fields: ['name'], valid: name },
+        { key: 'joinparty', label: 'Join their hunt (.joinparty)', fields: ['name'], valid: name },
         { key: 'kick', label: 'Dismiss bot (.kick)', fields: ['name'], valid: name, confirm: value => 'Dismiss ' + value + '?' },
-        { key: 'nearest', label: 'Lead nearest party (.joinparty)', text: () => '.joinparty' },
+        { key: 'nearest', label: 'Join nearest party (.joinparty)', text: () => '.joinparty' },
         { key: 'bot', label: 'Companion controls (.bot)', window: true },
-        { key: 'botparty', label: 'Find companions (.botparty)', window: true },
+        { key: 'lfp', label: 'Look for a party worldwide (.lfp)' },
+        { key: 'botparty', label: 'Party finder (.botparty)', window: true },
         { group: 'social', label: 'Friends, messages and bot status' },
         { key: 'leave', label: 'Leave party (.leave)', confirm: (_, session) => session.playerClanParty
             ? 'Leave the hunting party?' : 'Dismiss your main and additional parties?' },
@@ -50,6 +51,7 @@ const pages = {
         })),
         { group: 'command', label: 'Additional parties' }],
     social: ['Bot friends and messages',
+        { key: 'lfpoff', label: 'Stop party offers (.lfp off)', text: () => '.lfp off' },
         { key: 'botfriends', label: 'Friends and constant party (.botfriends)', window: true },
         { key: 'add', label: 'Find new friends (.botfriends add)', text: () => '.botfriends add', window: true },
         { key: 'tell', label: 'Send a private message (.tell)', fields: ['tell'], valid: /^[\p{L}\d_-]{1,32} .+$/u },

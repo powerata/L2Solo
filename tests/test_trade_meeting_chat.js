@@ -1,6 +1,7 @@
 'use strict';
 const assert = require('node:assert/strict');
 require('../src/Global');
+invoke('GameServer/Bot/Population/PopulationConfig').speechLanguage = 'en';
 const Response = invoke('GameServer/Network/Response');
 const Service = require('../src/GameServer/AfkTrade/TradeMeetingService');
 const originalInvoke = global.invoke, savedWarn = utils.infoWarn;
@@ -17,7 +18,7 @@ const native = {
 };
 global.invoke = name => ({ Database: native, 'GameServer/Network/Response': Response,
     'GameServer/Bot/Population/BotLifeState': { cachedState: id => states.get(id) },
-    'GameServer/Bot/Population/ColdSimulationCoordinator': { notifyState() {} },
+    'GameServer/Bot/Population/EconomyCoordinator': { notifyState() {} },
     'GameServer/World/World': { registeredActorById: id => sessions.has(id) ? { session: sessions.get(id) } : null },
     'GameServer/AfkTrade/AfkTradeService': { syncOnlineInventory: async () => {} }
 })[name] || originalInvoke(name);

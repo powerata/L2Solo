@@ -13,7 +13,7 @@ function taxQuote(siege, price) {
 function distributeTax(siege, residence, tax) {
     const income = [];
     const otherCastles = [];
-    const aden = require('./Runtime').battlefield(5);
+    const aden = invoke('GameServer/Siege/Runtime').battlefield(5);
     const tribute = aden?.state.owner && aden !== siege ? taxQuote(aden, tax) : 0;
     function credit(castle, data, amount) {
         const current = data.treasury || 0;
@@ -33,7 +33,7 @@ function distributeTax(siege, residence, tax) {
 }
 
 function territoryTax(seller, base) {
-    const siege = seller && base > 0 ? require('./Runtime').battlefield(territoryCastleId(seller)) : null;
+    const siege = seller && base > 0 ? invoke('GameServer/Siege/Runtime').battlefield(territoryCastleId(seller)) : null;
     return siege?.state.owner ? { siege, owner: siege.state.owner, tax: taxQuote(siege, base) } : { owner: 0, tax: 0 };
 }
 

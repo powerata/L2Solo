@@ -13,7 +13,7 @@ const Life = invoke('GameServer/Bot/Population/BotLifeState');
 const Enchant = invoke('GameServer/Bot/Economy/ColdSafeEnchantService');
 const Warehouse = invoke('GameServer/Bot/Economy/BotWarehouseService');
 const Economy = invoke('GameServer/Bot/Economy/EconomyContext');
-const Coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
+const Coordinator = invoke('GameServer/Bot/Population/EconomyCoordinator');
 const nativeDecision = require('./helpers/workerEconomyDecision');
 const id = 730180;
 

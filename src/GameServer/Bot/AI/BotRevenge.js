@@ -46,7 +46,8 @@ function eligible(session, target) {
     return !!bot && !!target && bot !== target && Threats.alive(bot) && Threats.alive(target) &&
         !session.arenaEphemeral && !Arena.isArenaParticipant(bot) && !Arena.isArenaParticipant(target) &&
         Arena.canInteract(bot, target) && !Threats.inPeace(bot) && !Threats.inPeace(target) &&
-        !Risk.sameParty(session, target.session) && !Risk.sameClan(bot, target);
+        !Risk.sameParty(session, target.session) && !Risk.sameClan(bot, target)
+        && !require('../../Clan/ClanResourceDiplomacy').protects(bot, target);
 }
 
 function allows(session, target, now = Date.now()) {
@@ -205,7 +206,8 @@ function territory(session, target, order, warn, now) {
     const allyAllowed = member => Number(member.actor.fetchClanId?.()) === order.clanId
         && Participation.supports(participation, member) && Participation.available(member, now);
     const risk = Risk.defenseDecision(session, [target], { key, allyAllowed });
-    if (risk.action !== 'fight' || risk.verdict === 'weaker' || Threats.protectedTarget(session, target, now)) return refused;
+    if (risk.action !== 'fight' || risk.verdict === 'weaker') return { ok: false, outmatched: true };
+    if (Threats.protectedTarget(session, target, now)) return refused;
     if (warn) {
         if (!session.dataSendToOthers || !Budget.canSend(session, 'territory', now)) return refused;
         const name = String(target.fetchName?.() || '').replace(/[\x00-\x1f]/g, '').slice(0, 24);
@@ -316,6 +318,7 @@ function onAttack(attacker, target, now = Date.now(), rng = Math.random) {
     }
     if (!objective.startedAt) {
         objective.startedAt = now;
+        if (objective.reason === 'territory') Territory.strike(objective.territory, attacker, now);
         if (!Participation.valid(objective.participation, objective.initiator, target, now)) {
             objective.participation = { blocked: true };
         }

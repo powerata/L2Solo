@@ -3,21 +3,12 @@ const posture = invoke('GameServer/Actor/Generics/Posture');
 const ClanRules = require('../../Clan/ClanRules');
 const NpcIndex = require('../../World/NpcObjectIndex');
 const Service = invoke('GameServer/Clan/ClanAmbitionService');
-const { ITEM, MOB, NPC } = Rules;
+const { ITEM, MOB } = Rules;
 const MANAGER = 7191; // High Priest Hollint's Oren dialog offers clan services.
 const NPC_STEPS = { 1: 'meet_martien', 3: 'second', 4: 'meet_smith', 6: 'third', 7: 'meet_rodemai',
     8: 'riddle', 9: 'cemetery', 11: 'return_scepter', 12: 'finish' };
 const world = () => invoke('GameServer/World/World');
 const moves = () => invoke('GameServer/Bot/AI/ClanAllianceQuestAI');
-const activationRetry = new Map();
-const pendingActivations = new Map();
-const transientActivationRefusals = new Set([
-    'in_transit', 'activation_pending', 'player_invite_pending', 'cold_pvp_settling',
-    'party_transition_pending', 'party_not_ready', 'no_safe_activation_placement',
-    'activation_prepare_failed', 'craft_recipe_sync_failed',
-    'encounter_transition_pending', 'encounter_not_ready', 'encounter_fence_failed', 'encounter_changed',
-    'encounter_no_safe_placement', 'encounter_spawn_failed', 'encounter_expired_during_spawn'
-]);
 const COST = ClanRules.LEVEL_REQUIREMENTS[4].sp;
 
 function nearest(bot, npcs) {
@@ -147,28 +138,10 @@ async function requestLeader(clan) {
     const id = Number(clan.leaderId);
     const leader = clan.members.find(member => Number(member.characterId) === id);
     if (!leader || leader.level < Rules.BOT_MIN_LEVEL || !String(leader.accountName).startsWith('bot_')) return;
-    const life = invoke('GameServer/Bot/Population/BotLifeState').cachedState(id);
-    if (life?.phase !== 'cold') {
-        activationRetry.delete(id);
-        return;
-    }
-    const sealHeld = Object.values(leader.inventory || {}).some(item => Number(item.selfId) === ITEM.seal);
-    if (sealHeld && life.sp < COST) return;
-    const dueAt = activationRetry.get(id);
-    if (dueAt > Date.now()) return dueAt;
-    activationRetry.delete(id);
-    const retryLater = () => {
-        const next = Date.now() + invoke('GameServer/Clan/ClanSimulationConfig').actionRetryMs;
-        activationRetry.set(id, next);
-        return next;
-    };
-    if (life.stats?.playerPartyTakeover || life.stats?.tradeMeeting) return retryLater();
-    if (pendingActivations.has(id)) return pendingActivations.get(id);
-    const pending = invoke('GameServer/Bot/Population/PopulationService').requestActivation(life, 'clan_ambition')
-        .then(result => result?.ok === false && transientActivationRefusals.has(result.reason) ? retryLater() : undefined)
-        .finally(() => pendingActivations.delete(id));
-    pendingActivations.set(id, pending);
-    return pending;
+    const session = world().registeredActorById(id)?.session;
+    if (!session?.actor || session.populationStaging || session.partyCompanion || session.tradeMeetingPresence)
+        return Date.now() + invoke('GameServer/Clan/ClanSimulationConfig').actionRetryMs;
+    invoke('GameServer/Bot/BotAI').wakeup(session);
 }
 
 module.exports = { tick, requestLeader, release };

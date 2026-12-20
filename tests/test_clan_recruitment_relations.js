@@ -27,7 +27,7 @@ async function main() {
     seed.prepare(`INSERT INTO characters(id, username, name, classId, race, level, maxHp, maxMp, sex, face, hair, hairColor,
         locX, locY, locZ) VALUES (?, 'bot_pop_recruit', 'Candidate', 0, 0, 30, 500, 250, 0, 0, 0, 0, 0, 0, 0)`).run(CANDIDATE);
     seed.prepare(`INSERT INTO bot_life_state(characterId, accountName, characterName, level, adena, activity, phase,
-        inventorySummary, statsJson, updatedAt) VALUES (?, 'bot_pop_recruit', 'Candidate', 30, 0, 'hunting', 'cold', '{}', '{"generatedCold":true}', 1)`).run(CANDIDATE);
+        inventorySummary, statsJson, updatedAt) VALUES (?, 'bot_pop_recruit', 'Candidate', 30, 0, 'hunting', 'hot', '{}', '{"generatedCold":true}', 1)`).run(CANDIDATE);
     seed.close();
     isolated.assertConfigured(options.default);
     Database.init();

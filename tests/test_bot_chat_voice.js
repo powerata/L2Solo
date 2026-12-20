@@ -1,6 +1,7 @@
 const assert = require('assert');
 require('./helpers/databaseIsolation');
 require('../src/Global');
+invoke('GameServer/Bot/Population/PopulationConfig').speechLanguage = 'en';
 const Voice = invoke('GameServer/Bot/AI/BotChatVoice');
 const Persona = invoke('GameServer/Bot/AI/BotPersona');
 const Speech = invoke('GameServer/Bot/AI/BotSpeechTemplates');

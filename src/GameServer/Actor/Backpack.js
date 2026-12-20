@@ -111,6 +111,7 @@ class Backpack extends BackpackModel {
             if (!this.ownerId && session?.persistenceMode !== 'ephemeral') {
                 refuse('unowned_bag_write', `item ${item.fetchSelfId()}`);
             }
+            if (diagnosticReason === 'potion') require('../Clan/ClanResources').expense(session, item.fetchSelfId(), amount);
             if (total > 0) {
                 // Update memory state instantly
                 item.setAmount(total);
@@ -165,6 +166,7 @@ class Backpack extends BackpackModel {
         if (cost > 0 && found && found.fetchAmount() >= cost) {
             const diagnosticBefore = DiagnosticConfig.developerDiagnostics === true && session?.accountId?.startsWith?.('bot_') ? found.fetchAmount() : null;
             this.deleteItem(session, found.fetchId(), cost, () => {
+                require('../Clan/ClanResources').expense(session, found.fetchSelfId(), cost);
                 if (diagnosticBefore !== null) ConsumptionDiagnostics.hot(session, found.fetchSelfId(), diagnosticBefore, diagnosticBefore - cost, 'soulshot');
                 callback(true, this.shotChargeInfo(found.fetchSelfId()));
             });
@@ -185,6 +187,7 @@ class Backpack extends BackpackModel {
         if (cost > 0 && found && found.fetchAmount() >= cost) {
             const diagnosticBefore = DiagnosticConfig.developerDiagnostics === true && session?.accountId?.startsWith?.('bot_') ? found.fetchAmount() : null;
             this.deleteItem(session, found.fetchId(), cost, () => {
+                require('../Clan/ClanResources').expense(session, found.fetchSelfId(), cost);
                 if (diagnosticBefore !== null) ConsumptionDiagnostics.hot(session, found.fetchSelfId(), diagnosticBefore, diagnosticBefore - cost, 'spiritshot');
                 callback(true, this.shotChargeInfo(found.fetchSelfId()));
             });

@@ -9,17 +9,19 @@ const Heal = invoke('GameServer/Bot/AI/SoloSelfHeal');
 const Rules = invoke('GameServer/Skills/C4SkillRules');
 const HuntCycle = invoke('GameServer/Bot/AI/HuntCycle');
 const ColdCombatProfile = invoke('GameServer/Bot/Population/ColdCombatProfile');
-const ColdClassPolicy = invoke('GameServer/Bot/Population/ColdClassPolicy');
+const Recovery = invoke('GameServer/Bot/CombatAI/input/RecoveryFacts');
 
 // A healer at the edge the rule reads (the hot actor's API): one heal of
 // `power` HP for `mp` MP, cast in about a second, ready in `readyInMs`.
-function healer({ hp, maxHp = 1000, mp = 500, maxMp = 500, power = 300, cost = 30, seatedHp = 0.01, seatedMp = 0.01, classId = 0, readyInMs = 0 }) {
+const healer = options => Recovery.live(nativeHealer(options));
+function nativeHealer({ hp, maxHp = 1000, mp = 500, maxMp = 500, power = 300, cost = 30, seatedHp = 0.01, seatedMp = 0.01, classId = 15, readyInMs = 0 }) {
     const skill = { fetchSelfId: () => 1011, fetchPassive: () => false, fetchSpell: () => true, fetchHitTime: () => 1000,
         fetchPower: () => power, fetchConsumedMp: () => cost, fetchReuseTime: () => 0, fetchTargetKind: () => 'friendly',
         fetchSemantic: () => ({ skillType: Rules.HEAL, target: 'friendly' }) };
     return { fetchHp: () => hp, fetchMaxHp: () => maxHp, fetchMp: () => mp, fetchMaxMp: () => maxMp, fetchClassId: () => classId,
-        fetchLevel: () => 40, fetchCastSpd: () => 333, fetchAtkSpd: () => 300, fetchSeatedHpPerMs: () => seatedHp,
-        fetchSeatedMpPerMs: () => seatedMp, skillReadyInMs: () => readyInMs, canUseSkill: () => readyInMs <= 0,
+        fetchLevel: () => 40, fetchCastSpd: () => 333, fetchAtkSpd: () => 300,
+        automation: {fetchRevHpAmount: () => seatedHp * invoke('GameServer/Formulas').REGEN_TICK_MS,
+            fetchRevMpAmount: () => seatedMp * invoke('GameServer/Formulas').REGEN_TICK_MS}, skillReadyInMs: () => readyInMs, canUseSkill: () => readyInMs <= 0,
         skillset: { skills: [skill] } };
 }
 
@@ -50,14 +52,14 @@ assert.equal(Heal.betweenFights(healer({ hp: 500, seatedHp: 0.01, readyInMs: 100
 // A level-5 Human Mystic (Self Heal: reuse 10 s, cast 5 s) at 30% HP, its
 // Self Heal back in 4 s, sitting at about 1 HP a second.
 const mystic = ColdCombatProfile.profileFor(HuntCycle.referenceState(10, 5), 0, { store: false });
-const wounded = ColdClassPolicy.actorFor(mystic, { hp: mystic.maxHp * 0.3, mp: mystic.maxMp, cooldowns: { 1216: 4000 }, time: 0 });
+const wounded = Recovery.cold(mystic, { hp: mystic.maxHp * 0.3, mp: mystic.maxMp, cooldowns: { 1216: 4000 }, time: 0 });
 assert.equal(Heal.betweenFights(wounded), null, 'between fights the mystic walks on');
 const coming = Heal.betweenFights(wounded, { wait: true });
-assert.equal(coming?.skill.fetchSelfId(), 1216, 'where it would sit, the mystic waits for its Self Heal');
+assert.equal(coming?.skill.selfId, 1216, 'where it would sit, the mystic waits for its Self Heal');
 assert.equal(coming.waitMs, 4000, 'the wait is the reuse left');
 // At 50% HP and 15% MP the mystic sits for MP anyway, and that rest brings
 // its HP back too: no heal, ready or on its reuse.
-const drained = (cooldowns) => ColdClassPolicy.actorFor(mystic, { hp: mystic.maxHp * 0.5, mp: mystic.maxMp * 0.15, cooldowns, time: 0 });
+const drained = (cooldowns) => Recovery.cold(mystic, { hp: mystic.maxHp * 0.5, mp: mystic.maxMp * 0.15, cooldowns, time: 0 });
 assert.equal(Heal.betweenFights(drained({ 1216: 9000 }), { wait: true }), null, 'at 15% MP the mystic does not wait for its heal');
 assert.equal(Heal.betweenFights(drained({}), { wait: true }), null, 'at 15% MP the mystic does not cast its ready heal');
 
@@ -71,19 +73,19 @@ const generics = { skillExec: (session, bot, data) => casts.push(data) };
 const mob = { fetchId: () => 7, fetchHp: () => 1000 };
 // The bot's HP fell from 500 to 400 in the fight's last second, the mob's did not.
 const fightTurn = (actor) => Heal.tryInFight({ selfHealPace: { targetId: 7, at: Date.now() - 1000, hp: 500, mobHp: 1000, healed: 0 } }, actor, mob, generics);
-assert.equal(fightTurn(hot(healer({ hp: 400 }))), true, 'unsilenced it heals in the fight');
+assert.equal(fightTurn(hot(nativeHealer({ hp: 400 }))), true, 'unsilenced it heals in the fight');
 assert.equal(casts.length, 1);
 casts.length = 0;
-assert.equal(fightTurn(silence(hot(healer({ hp: 400 })))), false, 'silenced it fights on');
-assert.equal(Heal.tryBetweenFights({}, silence(hot(healer({ hp: 500 }))), generics), false, 'silenced it does not stop to heal between fights');
+assert.equal(fightTurn(silence(hot(nativeHealer({ hp: 400 })))), false, 'silenced it fights on');
+assert.equal(Heal.tryBetweenFights({}, silence(hot(nativeHealer({ hp: 500 }))), generics), false, 'silenced it does not stop to heal between fights');
 assert.deepEqual(casts, [], 'no refused cast is sent');
 
-// The same rule reads a cold profile (ColdClassPolicy.actorFor): a level-40 Bishop between fights.
+// The same rule reads a cold profile (Recovery.cold): a level-40 Bishop between fights.
 const bishop = HuntCycle.referenceState(16, 40);
 const profile = ColdCombatProfile.profileFor(bishop, 0, { store: false });
-const actor = ColdClassPolicy.actorFor(profile, { hp: profile.maxHp * 0.4, mp: profile.maxMp, cooldowns: {}, time: 0 });
+const actor = Recovery.cold(profile, { hp: profile.maxHp * 0.4, mp: profile.maxMp, cooldowns: {}, time: 0 });
 const skill = Heal.betweenFights(actor)?.skill;
 assert.ok(skill, 'a cold Bishop at 40% HP heals between fights');
-assert.ok(Heal.healAmount(actor, skill, skill.fetchSemantic(), true) <= profile.maxHp * 0.6, 'its heal does not overheal');
+assert.ok(Heal.healAmount(actor, skill, true) <= profile.maxHp * 0.6, 'its heal does not overheal');
 
 console.log('Solo self-heal checks passed');

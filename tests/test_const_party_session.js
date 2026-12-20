@@ -23,9 +23,9 @@ async function seed(id, activity = 'hunting', extra = {}) {
     if (id === 9001) return;
     const at = Date.now();
     await query(`INSERT INTO bot_life_state(characterId,accountName,characterName,level,phase,activity,
-        locX,locY,locZ,activityStartedAt,nextResolveAt,lastResolvedAt,updatedAt,statsJson,inventorySummary)
-        VALUES (?,?,?,20,'cold',?,10,20,30,?,?,?,?,?,'{}')`,
-    [id, account, `Const${id}`, activity, at - 1000, at + 60000, at - 1000, at, JSON.stringify(extra)]);
+        hp,maxHp,locX,locY,locZ,activityStartedAt,lastResolvedAt,updatedAt,statsJson,inventorySummary)
+        VALUES (?,?,?,20,'hot',?,100,100,10,20,30,?,?,?,?,'{}')`,
+    [id, account, `Const${id}`, activity, at - 1000, at - 1000, at, JSON.stringify(extra)]);
     await query("INSERT INTO bot_friendships(playerId,botId,status,createdAt,updatedAt) VALUES (9001,?,'accepted',?,?)", [id, at, at]);
     Life.acceptLifecycleRow(await row(id));
 }
@@ -47,33 +47,33 @@ async function main() {
     const initial = await row(101);
     let paused = await DB.pauseConstPartyActivity({ characterId: 101, playerId: 9001 });
     assert(paused.ok); assert.equal(paused.rows[0].phase, 'hot'); assert.equal(stats(paused.rows[0]).travel, undefined);
-    const stale = await DB.handoffColdSimulationToMain({ characterId: 101, expectedRevision: initial.simulationRevision });
-    assert.equal(stale.reason, 'stale_revision', 'a worker forecast cannot mutate the paused activity');
+    assert(Number(paused.rows[0].simulationRevision) > Number(initial.simulationRevision),
+        'pausing invalidates decisions made before the player took command');
     await query('UPDATE bot_life_state SET level=25,exp=12345,adena=999 WHERE characterId=101');
     let result = await DB.releaseConstPartyActivity({ characterId: 101, playerId: 9001 });
     let restored = result.rows[0], resumed = stats(restored), elapsed = restored.updatedAt - stats(paused.rows[0]).constPartySession.saved.at;
-    assert.equal(restored.activity, 'traveling'); assert.equal(restored.phase, 'cold');
+    assert.equal(restored.activity, 'traveling'); assert.equal(restored.phase, 'hot');
     assert.equal(resumed.travel.arrivalAt, travel.arrivalAt + elapsed);
     assert.equal(resumed.travel.run.endAt, travel.run.endAt + elapsed);
-    assert.equal(restored.nextResolveAt, initial.nextResolveAt + elapsed);
+    assert(!Object.hasOwn(restored, 'nextResolveAt'));
     assert.equal(restored.level, 25); assert.equal(restored.exp, 12345); assert.equal(restored.adena, 999);
     assert.equal(resumed.constPartySession, undefined); assert.equal(resumed.equipmentPlan.strategy, 'market');
 
     // A session saved with fractional clocks resumes whole: a bot takes no command otherwise.
     await seed(191);
-    await query(`UPDATE bot_life_state SET activityStartedAt=activityStartedAt+0.7,nextResolveAt=?,
-        statsJson=json_set(statsJson,'$.restUntil',?) WHERE characterId=191`, [at + 600000.5, at + 600000.5]);
+    await query(`UPDATE bot_life_state SET activityStartedAt=activityStartedAt+0.7,
+        statsJson=json_set(statsJson,'$.restUntil',?) WHERE characterId=191`, [at + 600000.5]);
     assert.equal((await DB.pauseConstPartyActivity({ characterId: 191, playerId: 9001 })).ok, true);
     await DB.releaseConstPartyActivity({ characterId: 191, playerId: 9001 });
     const wholeClocks = await row(191);
     assert(Number.isSafeInteger(Number(wholeClocks.activityStartedAt)), `resumed start is whole (${wholeClocks.activityStartedAt})`);
-    assert(Number.isSafeInteger(Number(wholeClocks.nextResolveAt)), `resumed due is whole (${wholeClocks.nextResolveAt})`);
+    assert(!Object.hasOwn(wholeClocks, 'nextResolveAt'));
     assert(Number.isSafeInteger(stats(wholeClocks).restUntil), `resumed rest deadline is whole (${stats(wholeClocks).restUntil})`);
 
     for (const id of [201, 202, 203]) await seed(id, 'grouped', { role: 'dps', leaderId: 201, backgroundPartyId: 'const-group' });
     await query("UPDATE bot_life_state SET partyId='const-group' WHERE characterId IN (201,202,203)");
-    await query(`INSERT INTO bot_background_parties(partyId,leaderId,memberIdsJson,status,nextResolveAt,statsJson)
-        VALUES ('const-group',201,'[201,202,203]','active',?,'{"objective":{"kind":"raid","npcId":123}}')`, [at + 60000.5]);
+    await query(`INSERT INTO bot_background_parties(partyId,leaderId,memberIdsJson,status,statsJson)
+        VALUES ('const-group',201,'[201,202,203]','hot','{"objective":{"kind":"raid","npcId":123}}')`, []);
     paused = await DB.pauseConstPartyActivity({ characterId: 201, playerId: 9001 });
     assert.equal(paused.rows.length, 3); assert.equal(paused.party.status, 'const_paused');
     assert(paused.rows.every(row => row.phase === 'hot' && !row.partyId));
@@ -81,9 +81,9 @@ async function main() {
     result = await DB.releaseConstPartyActivity({ characterId: 201, playerId: 9001 });
     assert(result.waiting, 'the original group stays paused while another member is with a player');
     result = await DB.releaseConstPartyActivity({ characterId: 202, playerId: 9001 });
-    assert.equal(result.party.status, 'active'); assert.equal(JSON.parse(result.party.statsJson).objective.npcId, 123);
-    assert(Number.isSafeInteger(Number(result.party.nextResolveAt)), `resumed party due is whole (${result.party.nextResolveAt})`);
-    assert(result.rows.every(row => row.partyId === 'const-group' && row.phase === 'cold' && row.activity === 'grouped'));
+    assert.equal(result.party.status, 'hot'); assert.equal(JSON.parse(result.party.statsJson).objective.npcId, 123);
+    assert(!Object.hasOwn(result.party, 'nextResolveAt'));
+    assert(result.rows.every(row => row.partyId === 'const-group' && row.phase === 'hot' && row.activity === 'grouped'));
     assert.equal((await DB.pauseConstPartyActivity({ characterId: 201, playerId: 9001 })).ok, true);
     assert.equal(await DB.recoverConstPartyActivities(), 3, 'a restart also resumes unselected paused group members');
     assert.equal((await row(203)).partyId, 'const-group');
@@ -96,7 +96,7 @@ async function main() {
     assert.equal(paused.party.status, 'const_paused'); assert.equal(paused.rows.length, 2);
     assert(paused.rows.every(row => !stats(row).playerPartyTakeover), 'const ownership replaces the previous player takeover');
     result = await DB.releaseConstPartyActivity({ characterId: 211, playerId: 9001 });
-    assert.equal(result.party.status, 'active');
+    assert.equal(result.party.status, 'hot');
     assert(result.rows.every(row => row.partyId === 'inherited-const' && !stats(row).playerPartyTakeover));
 
     await seed(301, 'merchant', { marketStore: { storeType: 1, items: [{ selfId: 1867, count: 5, price: 100 }] } });
@@ -114,7 +114,7 @@ async function main() {
     await DB.close(); DB.init();
     assert.equal(await DB.recoverConstPartyActivities(), 1);
     restored = await row(301);
-    assert.equal(restored.activity, 'merchant'); assert.equal(restored.phase, 'cold');
+    assert.equal(restored.activity, 'merchant'); assert.equal(restored.phase, 'hot');
     assert.equal(stats(restored).marketStore.items[0].selfId, 1867);
 
     // Exercise the public friend invite, native pause and detach/resume path.
@@ -129,8 +129,8 @@ async function main() {
     patch(Life, 'markHot', async session => Life.cachedState(session.actor.fetchId()));
     const cancellations = [];
     patch(invoke('GameServer/AfkTrade/TradeMeetingService'), 'prepareForPlayerParty', async id => { cancellations.push(id); return true; });
-    patch(invoke('GameServer/Bot/Population/ColdSimulationCoordinator'), 'fenceBot', async () => ({ ok: true }));
-    patch(invoke('GameServer/Bot/Population/ColdSimulationCoordinator'), 'notifyState', () => {});
+    patch(invoke('GameServer/Bot/Population/EconomyCoordinator'), 'fenceBot', async () => ({ ok: true }));
+    patch(invoke('GameServer/Bot/Population/EconomyCoordinator'), 'notifyState', () => {});
     patch(World, 'removeUser', () => {});
     patch(World, 'user', { sessions: [player] });
     patch(invoke('GameServer/Bot/AI/BotEventJournal'), 'record', async () => {});
@@ -149,8 +149,8 @@ async function main() {
     assert.equal(invitations, 1, 'repeated Form does not interrupt an existing companion');
     assert.equal(Companion.clearCompanion(bot), true);
     await bot.constPartyResumePromise;
-    restored = await row(401); assert.equal(restored.activity, 'shopping'); assert.equal(restored.phase, 'cold');
-    assert.equal(stats(restored).equipmentPlan.strategy, 'market'); assert.equal(bot.actor, null);
+    restored = await row(401); assert.equal(restored.activity, 'shopping'); assert.equal(restored.phase, 'hot');
+    assert.equal(stats(restored).equipmentPlan.strategy, 'market'); assert(bot.actor, 'the bot stays in the world after leaving the player group');
     assert.equal(stats(restored).supplyErrand.workflowId, 'paused-supply');
 
     await seed(402, 'traveling', { travel });
@@ -158,20 +158,13 @@ async function main() {
     patch(invoke('GameServer/Bot/AI/BotPvpDefense'), 'clear', () => {});
     patch(invoke('GameServer/Bot/AI/BotSocialMemory'), 'recordEvent', async () => {});
     patch(Manager, 'botTell', () => {});
-    patch(invoke('GameServer/Bot/Population/ActivationPlacement'), 'resolve', () => ({ loc: { locX: 10, locY: 20, locZ: 30 } }));
-    patch(invoke('GameServer/Bot/Population/PopulationService'), 'requestActivation', (state, reason, options) => {
-        assert(options.constParty, 'the const priority reaches cold activation');
-        return invoke('GameServer/Bot/Population/HotActivation').activate(state, reason, options);
-    });
-    patch(Manager, 'loadAndSpawnBot', async (accountId, options) => {
-        const session = { actor: actor(options.coldLifeState.characterId), accountId, plan: options.plan, coldLifeState: options.coldLifeState };
-        Manager.sessions.push(session); return session;
-    });
+    Manager.sessions.push({ actor: actor(402), accountId: 'bot_const_402',
+        plan: 'hunting', coldLifeState: Life.cachedState(402) });
     patch(Companion, 'attach', (leader, session) => {
         session.followPlayerSession = leader; session.partyCompanion = true; session.plan = 'following'; return true;
     });
     assert.equal(await World.inviteFriendByName(player, player.actor, 'Const402', undefined, 'friend_const'), true,
-        'a paused cold traveller spawns and joins through the real remote invitation path');
+        'a live traveller joins through the real remote invitation path');
     const remote = Manager.findSessionById(402);
     assert(Companion.isActiveCompanion(remote, player));
     assert.equal(Companion.clearCompanion(remote), true); await remote.constPartyResumePromise;
@@ -185,7 +178,7 @@ async function main() {
         plan: 'hunting', hotBackgroundPartyId: 'hot-const-group', coldLifeState: Life.cachedState(id) }));
     Manager.sessions = groupSessions.slice();
     assert.equal(await World.inviteFriendByName(player, player.actor, 'Const501', undefined, 'friend_const'), true);
-    assert.equal(groupSessions[1].actor, null, 'paused peers leave the world so NPCs cannot keep attacking them');
+    assert(groupSessions[1].actor, 'the bot stays in the world after leaving the player group');
     assert.equal(Companion.clearCompanion(groupSessions[0]), true); await groupSessions[0].constPartyResumePromise;
     assert.equal((await row(501)).partyId, 'hot-const-group'); assert.equal((await row(502)).partyId, 'hot-const-group');
 
@@ -254,9 +247,9 @@ async function main() {
     const newcomer = { actor: actor(9002), dataSendToMe() {} };
     await assert.rejects(World.inviteFriendByName(newcomer, newcomer.actor, 'Const1001', undefined, 'friend_const'), /trade_cancellation_failed/);
     restored = await row(1001);
-    assert.equal(restored.phase, 'cold'); assert.equal(restored.activity, 'hunting');
+    assert.equal(restored.phase, 'hot'); assert.equal(restored.activity, 'hunting');
     assert.equal(stats(restored).constPartySession, undefined, 'a failed transfer releases the old checkpoint too');
-    assert.equal(transfer.actor, null, 'a bot displaced by a failed transfer cannot remain frozen in the world');
+    assert(transfer.actor, 'the bot stays in the world after leaving the player group');
     patch(invoke('GameServer/AfkTrade/TradeMeetingService'), 'prepareForPlayerParty', async () => true);
 
     for (const id of [1101, 1102]) await seed(id, 'hunting', { leaderId: 9001,
@@ -268,7 +261,7 @@ async function main() {
         plan: 'following', partyCompanion: true, followPlayerSession: player, coldLifeState: Life.cachedState(id) }));
     Manager.sessions = inherited.slice();
     await Const.prepareFormation(player, player.actor, [{ characterId: 1101 }]);
-    assert.equal(inherited[1].actor, null, 'Form preserves the whole inherited roster before removing unselected companions');
+    assert(inherited[1].actor, 'the bot stays in the world after leaving the player group');
     assert.equal(await World.inviteFriendByName(player, player.actor, 'Const1101', undefined, 'friend_const'), true);
     assert.equal(inherited[0].constActivityPaused, false);
     Companion.clearCompanion(inherited[0], { rebuildWindow: false, refreshPanel: false }); await inherited[0].constPartyResumePromise;
@@ -293,7 +286,7 @@ async function main() {
         return result;
     });
     await Const.prepareFormation(player, originalActor, [{ characterId: 1201 }]);
-    assert.equal((await row(1201)).phase, 'cold'); assert.equal((await row(1201)).partyId, 'cancelled-inherited');
+    assert.equal((await row(1201)).phase, 'hot'); assert.equal((await row(1201)).partyId, 'cancelled-inherited');
     assert.equal(stats(await row(1201)).constPartySession, undefined, 'cancelled pre-formation cannot leave an active checkpoint without a leader');
     assert(nextCharacterCompanion.partyCompanion && nextCharacterCompanion.followPlayerSession === player,
         'a stale Form cannot detach companions belonging to the newly selected character');
@@ -318,7 +311,7 @@ async function main() {
         return ticket;
     });
     await invoke('GameServer/World/Generics/NpcBypasses/NativeFriends')(player, ['native-friends', 'form']);
-    assert.equal((await row(1201)).phase, 'cold');
+    assert.equal((await row(1201)).phase, 'hot');
     assert.equal(stats(await row(1201)).constPartySession, undefined, 'the UI also rolls back cancellation after preparation returned');
     assert.equal(player.nativeFriendsBusy, false);
     console.log('Const party: trust six, durable pause, worker fence, travel clocks, progress preservation, whole-group resume, restart, trade cancellation and detach passed');

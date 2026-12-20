@@ -9,7 +9,7 @@ const hash = value => crypto.createHash('sha256').update(JSON.stringify(value)).
 // Diagnostic of actual native inputs/selection. It never supplies a leaf,
 // money packet, desired target, fabricated price or class/wealth/stock change.
 async function capture(state, options = {}, label = '') {
-    const Coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
+    const Coordinator = invoke('GameServer/Bot/Population/EconomyCoordinator');
     const Needs = invoke('GameServer/Bot/Goals/NeedsEvaluator');
     const Funding = invoke('GameServer/Bot/Economy/PurchaseFunding');
     const Economy = invoke('GameServer/Bot/Economy/EconomyContext');

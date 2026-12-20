@@ -40,7 +40,7 @@ const db = {
     }
 };
 global.invoke = name => ({ Database: db, 'GameServer/Bot/Population/BotLifeState': Life,
-    'GameServer/Bot/Population/ColdSimulationCoordinator': { notifyState: (state, options) => snapshots.push({ state, options }) },
+    'GameServer/Bot/Population/EconomyCoordinator': { notifyState: (state, options) => snapshots.push({ state, options }) },
     'GameServer/World/World': { registeredActorById: () => null, subscribeUserChanges: () => () => {} },
     'GameServer/AfkTrade/AfkTradeService': { subscribeBoardChanges: () => () => {} }
 })[name] || originalInvoke(name);

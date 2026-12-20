@@ -51,8 +51,8 @@ async function run() {
         replace(Memory, 'ensureMany', async () => { await onMemory(); });
         replace(Memory, 'assess', () => ({ ready, personal: hostile ? { trust: -10, hostility: 20 } : null }));
         replace(Life, 'findByName', async () => { await onLookup(); return state; });
-        // Every camp is financially unattractive: a player invitation never
-        // consults these autonomous earning forecasts.
+        // A known spot can make grouping less attractive, even for an outgoing hunter.
+        replace(invoke('GameServer/Bot/Population/SpotProfiles'), 'findById', id => id === 'costly' ? { id } : null);
         replace(Economy, 'stateForActor', (value, session) => ({
             ...session.coldLifeState, characterId: value.fetchId(), stats: {},
             spotId: session.currentSpot?.id
@@ -64,8 +64,9 @@ async function run() {
         replace(Population, 'requestActivation', async (value, reason, options) => {
             assert.equal(value, state);
             assert.equal(reason, 'remote_invite');
-            assert.equal(options.forceNearPlayer, true);
-            assert.equal(options.interruptBackgroundActivity, true);
+            assert.equal(options.forceNearPlayer, false);
+            assert.equal(options.playerLoc, undefined, 'the player activation ring must not constrain a remote invitation');
+            assert.equal(options.interruptBackgroundActivity, false);
             activations++;
             hot = { actor: actor(state.characterId, state.name), accountId: 'bot_remote_companion',
                 plan: 'hunting', coldLifeState: state, persona: state.persona,
@@ -93,10 +94,27 @@ async function run() {
         };
         const invite = () => World.inviteBotByName(player, player.actor, state.name, 1, 'botparty');
 
-        assert.equal(await invite(), true, 'an accepted remote invite must survive the change of spot during activation');
+        assert.equal(await invite(), false, 'without a fare the walk is too long for this bot');
+        assert.equal(events.at(-1).detail, 'long_trip');
+        assert.equal(activations, 0);
+        reset();
+        state.loc = { locX: 18100, locY: 210, locZ: -300 };
+        onActivation = () => { hot.actor.fetchLocX = () => state.loc.locX; };
+        assert.equal(await invite(), true, 'a consenting recruit can start outside the activation radius');
+        assert.equal(hot.actor.fetchLocX(), 18100);
+        assert.equal(attachments, 1);
+        reset();
+        state.loc = { locX: 110, locY: 210, locZ: -300 };
+        state.spotId = 'costly';
+        assert.equal(await invite(), false);
+        assert.deepEqual(reviews, ['costly']);
+        assert.equal(activations, 0);
+        reset();
+        state.spotId = 'home';
+        assert.equal(await invite(), true, 'a nearby consenting bot materializes at its own position');
         assert.equal(activations, 1);
         assert.equal(attachments, 1);
-        assert.deepEqual(reviews, [], 'player invitations never ask the autonomous economic/persona policy');
+        assert.deepEqual(reviews, [], 'there is no forecast for an unknown spot');
         assert.deepEqual(events.map(event => event.event), ['invite_attempt', 'party_formed']);
         timers.splice(0).forEach(callback => callback());
         assert.equal(replies.length, 1);
@@ -137,8 +155,8 @@ async function run() {
                 player.actor.isDead = () => true;
                 memory = { recentlyAbandonedAt: Date.now() };
             };
-            assert.equal(await invite(), true, `${activity} must not veto a player invitation`);
-            assert.equal(attachments, 1);
+            assert.equal(await invite(), false, `${activity} or death during activation must veto a player invitation`);
+            assert.equal(attachments, 0);
         }
         state.activity = 'hunting';
 
@@ -167,17 +185,12 @@ async function run() {
         for (const phase of ['hot', 'cold']) {
             reset(); tradeReady = false; interrupted = 0;
             if (phase === 'hot') materialize();
-            assert.equal(await invite(), true, `${phase} player invitations interrupt personal trade`);
-            assert.equal(interrupted, 1);
-            assert.equal(attachments, 1);
-            assert.equal(events.filter(e => e.event === 'invite_attempt').length, 1, 'trade preparation is one invitation');
+            assert.equal(await invite(), false, 'an agreed trade must not be interrupted');
+            assert.equal(interrupted, 0);
+            assert.equal(attachments, 0);
+            assert.equal(events.at(-1).detail, 'working');
         }
-        reset(); tradeReady = false;
-        onTrade = () => { player.actor = actor(91003, 'Replacement'); };
-        assert.equal(await invite(), false);
-        assert.equal(attachments, 0);
-        assert.equal(Party.releaseCapacity(player, state), false, 'trade interruption releases a stale invite reservation');
-        onTrade = () => {};
+        tradeReady = true;
 
         replace(Friends, 'isFriend', async () => true);
         replace(Party, 'detach', () => { throw Error('friend invitation must not steal another party member'); });

@@ -19,7 +19,7 @@ module.exports = function ({
     inPreparedTransaction,
     inPreparedTransactionBatch,
     withCharacterFlush,
-    updateColdInventorySnapshotUnsafe,
+    writeInventorySnapshot,
     rememberClanContributionUnsafe
 }) {
     function ensure(timestamp) {
@@ -271,13 +271,27 @@ module.exports = function ({
         );
         return true;
     }
-    // A member's wallet as the dues read it (its adena item rows), or null while
-    // another owner holds the member (a party or a live actor): it pays next time.
-    function memberWallet(id) {
+    // Validate the actor again inside the transaction, after the write queue flush.
+    // Publish the exact committed stacks before the next queued operation can run.
+    function memberWallet(id, clanId) {
         const life = one('SELECT * FROM bot_life_state WHERE characterId=?', [id]);
-        if (!life || life.phase !== 'cold' || life.partyId) return null;
-        const rows = all('SELECT id,amount FROM items WHERE characterId=? AND selfId=57 ORDER BY id', [id]);
-        return { id, life, rows, amount: rows.reduce((s, r) => s + n(r.amount), 0) };
+        if (!life || life.phase !== 'hot' || life.partyId) return null;
+        const record = invoke('GameServer/World/World').registeredActorById(id);
+        const actor = record?.actor, session = record?.session;
+        if (!session || session.actor !== actor || session.populationStaging || session.partyCompanion
+            || session.hotBackgroundPartyId || session.activeTrade || session.trade || session.activeNegotiation
+            || session.botTradeReservations?.size || actor.fetchPrivateStoreType?.() || actor.isDead?.()
+            || Number(actor.fetchClanId()) !== clanId) return null;
+        const rows = all('SELECT id,amount FROM items WHERE characterId=? AND selfId=57 AND amount>0 ORDER BY id', [id]);
+        const bag = actor.backpack.fetchItems().filter(item => item.fetchSelfId() === 57 && item.fetchAmount() > 0);
+        if (rows.length !== bag.length || rows.some(row => !bag.some(item =>
+            Number(item.fetchId()) === row.id && Number(item.fetchAmount()) === row.amount))) return null;
+        return { id, life, actor, rows, amount: rows.reduce((s, r) => s + n(r.amount), 0) };
+    }
+    function walletTransaction(fn, tag) {
+        let publish;
+        return inTransaction(() => trackTransactionChanges(() => fn(commit => { publish = commit; })),
+            'clan-hall:' + tag, () => publish?.()).then(committedChanges);
     }
     // Pays (delta < 0) or credits (delta > 0) a wallet read by memberWallet.
     function changeWallet(w, delta, clanId, timestamp) {
@@ -291,13 +305,23 @@ module.exports = function ({
             write('UPDATE items SET amount=amount-? WHERE id=?', [take, r.id]);
             left -= take;
         }
-        const updated = updateColdInventorySnapshotUnsafe(
-            w.id,
-            57,
-            { clanId, selfId: 57, amount: delta, at: timestamp },
-            Number(w.life.simulationRevision || 0)
-        );
-        if (!updated.ok) throw Error('Clan dues snapshot changed');
+        writeInventorySnapshot(w.id, w.life, [57], null, {
+            lastClanWarehouseTransfer: { clanId, selfId: 57, amount: delta, at: timestamp }
+        });
+        const rows = all('SELECT * FROM items WHERE characterId=? AND selfId=57 AND amount>0 ORDER BY id', [w.id]);
+        return () => {
+            const bag = w.actor.backpack;
+            const byId = new Map(rows.map(row => [Number(row.id), row]));
+            bag.items = bag.items.filter(item => {
+                if (item.fetchSelfId() !== 57) return true;
+                const row = byId.get(Number(item.fetchId()));
+                if (!row) return false;
+                item.setAmount(row.amount);
+                byId.delete(Number(row.id));
+                return true;
+            });
+            for (const row of byId.values()) bag.insertItem(row.id, 57, row);
+        };
     }
     // What a one-off investment is for: the next level's fund below level 2, then
     // the clan hall the clan is saving for.
@@ -549,7 +573,7 @@ module.exports = function ({
         payClanMember({ clanId, characterId, amount, kind, moveMark = true, progressionGoal = null, timestamp = Date.now() }) {
             const pay = Math.trunc(Number(amount) || 0);
             return withCharacterFlush(Number(characterId), () =>
-                tx(() => {
+                walletTransaction(onCommit => {
                     const c = clan(Number(clanId)),
                         id = Number(characterId);
                     if (!c || c.mode !== 'autonomous' || !pay) return { ok: false, code: 'clan_payment_invalid' };
@@ -570,11 +594,11 @@ module.exports = function ({
                     const maintenance = residence ? Policy.reserve(Policy.definition(residence.id), json(residence.functionsJson)) : 0;
                     const budget = progressionPurchase ? Math.max(0, available(c.id) - maintenance) : spendable(c);
                     if (pay > 0 && budget < pay) return { ok: false, code: 'clan_funds_short' };
-                    const member = memberWallet(id);
+                    const member = memberWallet(id, Number(c.id));
                     if (!member) return { ok: false, code: 'member_busy' };
                     if (pay < 0 && member.amount < -pay) return { ok: false, code: 'member_funds_short' };
                     money(c.id, -pay, 0, kind, timestamp, id);
-                    changeWallet(member, pay, c.id, timestamp);
+                    onCommit(changeWallet(member, pay, c.id, timestamp));
                     if (moveMark) write('UPDATE clan_hall_earnings SET highWater=MAX(0, highWater+?) WHERE clanId=? AND characterId=?', [pay, c.id, id]);
                     return { ok: true, amount: pay, row: one('SELECT * FROM bot_life_state WHERE characterId=?', [id]) };
                 }, 'clan-payment')
@@ -601,13 +625,13 @@ module.exports = function ({
                 const funding = invoke('GameServer/Bot/Economy/PurchaseFunding');
                 const freeBudget = funding.spendable(personal, 0, { free: true });
                 const reserve = invoke('GameServer/Clan/ClanContributionPolicy').personalReserve(personal);
-                return tx(() => {
+                return walletTransaction(onCommit => {
                     const c = clan(Number(clanId)),
                         id = Number(characterId),
                         m = one('SELECT clanId,level FROM characters WHERE id=?', [id]);
                     if (!c || c.mode !== 'autonomous' || m?.clanId !== c.id) return { ok: false, code: 'member_busy' };
                     const level = n(c.level);
-                    const payer = memberWallet(id);
+                    const payer = memberWallet(id, Number(c.id));
                     if (!payer) return { ok: false, code: 'member_busy' };
                     const cursor = one('SELECT * FROM clan_hall_earnings WHERE clanId=? AND characterId=?', [c.id, id]);
                     const wealth = payer.amount + n(cursor?.contributed),
@@ -622,7 +646,7 @@ module.exports = function ({
                         : 0;
                     const amount = dues + investment;
                     if (amount) {
-                        changeWallet(payer, -amount, c.id, timestamp);
+                        onCommit(changeWallet(payer, -amount, c.id, timestamp));
                         money(c.id, amount, 0, 'clan_dues', timestamp, id);
                         if (level <= 1) {
                             const ledger = write(`INSERT INTO clan_contributions

@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 require('../src/Global');
 invoke('GameServer/DataCache').init();
 const Population = invoke('GameServer/Bot/Population/PopulationService');
-const Coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
+const Coordinator = invoke('GameServer/Bot/Population/EconomyCoordinator');
 const Config = invoke('GameServer/Bot/Population/PopulationConfig');
 const Database = invoke('Database');
 const Life = invoke('GameServer/Bot/Population/BotLifeState');
@@ -19,7 +19,7 @@ function stub(target, name, value) {
 }
 const timestamp = Date.now();
 const members = [901, 902].map(characterId => ({ characterId, name: `GoalPopulation${characterId}`,
-    level: 40, phase: 'cold', activity: 'party_wait', updatedAt: timestamp,
+    level: 40, phase: 'hot', activity: 'party_wait', updatedAt: timestamp,
     party: { partyId: null, role: 'dps', leaderId: null }, inventory: {}, adena: 10000,
     stats: { classId: 0, role: 'dps', partyRequest: { status: 'open', priority: 'required',
         requestedAt: timestamp - 1000, spotId: 'goal-spot', npcId: 123 } },
@@ -38,9 +38,17 @@ const spot = { id: 'goal-spot', name: 'Goal spot', center: { locX: 1, locY: 1, l
     stub(Population, 'realPlayerSessions', () => []);
     stub(Database, 'isReady', () => false); stub(Database, 'stats', () => ({ pending: 0 }));
     stub(Metrics, 'currentEventLoopLag', () => 0);
+    stub(Coordinator, 'ready', true);
+    stub(Coordinator, 'snapshotsLoaded', true);
     stub(Coordinator, 'snapshot', () => ({ ready: true, snapshotsLoaded: true, queue: {} }));
     // A player is online (protected): forming runs its one path, the roster's goal awaits the worker.
     stub(Life, 'cachedState', id => members.find(member => member.characterId === Number(id)));
+    const sessions = new Map(members.map(m => [m.characterId, {
+        actor: { fetchIsOnline: () => true, isDead: () => false, fetchId: () => m.characterId },
+        plan: 'hunting'
+    }]));
+    stub(invoke('GameServer/World/World'), 'registeredActorById', id => ({ session: sessions.get(id) }));
+    stub(invoke('GameServer/Bot/BotAI'), 'wakeup', () => {});
     stub(Parties, 'admitted', () => []); stub(Parties, 'counts', () => ({ active: 0 }));
     stub(Profiles, 'findById', () => spot);
     // The formation announcement commits with the party in one transaction.
@@ -74,6 +82,8 @@ const spot = { id: 'goal-spot', name: 'Goal spot', center: { locX: 1, locY: 1, l
     const formed = await formation;
     assert.equal(formed.length, 1, JSON.stringify({ queries, writes, announcements }));
     assert.equal(announcements, 1);
+    const resetSessions = () => sessions.forEach(s => { s.hotBackgroundPartyId = null; });
+    resetSessions();
     const count = writes;
     Coordinator.requestPartyGoals = async () => ({ ok: false, reason: 'worker_not_ready' });
     assert.deepEqual(await Population.formBackgroundParties(members), []);
@@ -84,6 +94,7 @@ const spot = { id: 'goal-spot', name: 'Goal spot', center: { locX: 1, locY: 1, l
     assert.equal(busyFormed[0].stats.objective.spotId, 'goal-spot', 'formation keeps its own objective');
     assert.equal(busyFormed[0].stats.memberGoals.length, 2);
     assert.equal(announcements, 2);
+    resetSessions();
     // A player online: recruiting may use up the pass's small budget; the pass still tries
     // its one group, so forming is not starved while a player plays.
     const recruit = Population.recruitBackgroundMembers;
@@ -95,6 +106,7 @@ const spot = { id: 'goal-spot', name: 'Goal spot', center: { locX: 1, locY: 1, l
         Population.recruitBackgroundMembers = recruit;
     }
     assert.equal(announcements, 3);
+    resetSessions();
 
     const materialMembers = members.map((member, index) => ({ ...member, level: 65,
         stats: { ...member.stats, equipmentPlan: { target: { selfId: 5726 + index } },

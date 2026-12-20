@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
 require('../src/Global');
-const Protocol = require('../src/GameServer/Bot/Population/ColdSimulationProtocol');
+const Protocol = require('../src/GameServer/Bot/Population/EconomyProtocol');
 const Decisions = require('../src/GameServer/Bot/Population/ColdEconomyDecision');
 const StateWire = require('../src/GameServer/Bot/Population/ColdStateWire');
 const ClanDyeStock = require('../src/GameServer/Clan/ClanDyeStock');
@@ -13,7 +13,7 @@ const { rowOf, SELL } = require('../src/GameServer/AfkTrade/BoardIndex');
 
 async function runWorker(state, predicate, followUp = null, init = {}) {
     const epoch = `economy-publication-${state.characterId}`, received = [];
-    const worker = new Worker(path.resolve(__dirname, '../src/GameServer/Bot/Population/ColdSimulationWorker.js'),
+    const worker = new Worker(path.resolve(__dirname, '../src/GameServer/Bot/Population/EconomyWorker.js'),
         { workerData: { sharedGeodata: Geodata.sharedDescriptor(), workerEpoch: epoch }, resourceLimits: { maxOldGenerationSizeMb: 256 } });
     let failure, exited = false;
     worker.on('error', error => { failure = error; });

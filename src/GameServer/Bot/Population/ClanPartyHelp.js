@@ -48,7 +48,7 @@ function request(characterId, clanId, now = Date.now()) {
 }
 
 function available(state, grouped = false, requestingHelp = false) {
-    return state?.phase === 'cold' && !Identity.isStaticService(state)
+    return state?.phase === 'hot' && !Identity.isStaticService(state)
         && ['hunting', 'resting', 'party_wait', ...(grouped ? ['grouped'] : [])].includes(state.activity)
         && Number(state.vitals?.hp || 0) > 0
         && !state.stats?.coldCompetition?.wait && !state.stats?.pvpEncounter && !state.stats?.travel
@@ -75,7 +75,7 @@ function dutyOf(requester, clanId) {
 }
 // A clan help party that could take one more member (its members' clan is checked at the try).
 function openHelpParty(party) {
-    return party?.status === 'active' && party.memberIds.length < Number(Config.partyMaxSize || 5)
+    return party?.status === 'hot' && party.memberIds.length < Number(Config.partyMaxSize || 5)
         && !party.stats?.objective?.clanGoalKey && !party.stats?.travel && !party.stats?.acquisitionGoal?.clanGoal;
 }
 // A member who could answer this plea now, read from its published row: a clan

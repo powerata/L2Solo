@@ -161,7 +161,10 @@ async function run() {
     await budgetPool.shutdown();
 
     if (process.env.L2NODE_SKIP_RAW_GEODATA_TESTS !== '1') {
-        const realPool = new BoundedPathfindingWorkerPool({ size: 1, queueLimit: 2 });
+        const GeodataEngine = invoke('GameServer/Geodata/GeodataEngine');
+        const slicedWorker = cancelAfterSlice => new Worker(path.join(__dirname, 'helpers/pathWorkerClock.js'),
+            { workerData: { sharedGeodata: GeodataEngine.sharedDescriptor(), cancelAfterSlice } });
+        const realPool = new BoundedPathfindingWorkerPool({ size: 1, queueLimit: 2, workerFactory: () => slicedWorker(false) });
         const realPath = await realPool.request({
             startX: 53027,
             startY: 102938,
@@ -174,9 +177,8 @@ async function run() {
         assert.deepStrictEqual(realPath, [{ locX: 53027, locY: 102938, locZ: -1064 }],
             'the real worker boundary must return a structured-clone-safe geodata path');
 
-        // A Rune town corridor whose search is several times one 150 ms
-        // worker turn: it continues over turns instead of failing.
-        const GeodataEngine = invoke('GameServer/Geodata/GeodataEngine');
+        // Force multiple 150 ms turns with the worker clock. A faster search
+        // must not fail the accounting check by finishing in one real turn.
         const giran = { startX: 83384, startY: 149256, startZ: -3400, goalRadius: 64, townCorridor: true };
         const rune = { startX: 38208, startY: -48048, startZ: 896, goalRadius: 64, townCorridor: true };
         const longCorridor = { ...rune, endX: 44704, endY: -47472, endZ: -792, maxNodes: 150000,
@@ -191,8 +193,7 @@ async function run() {
 
         // A search cancelled after its first turn. An unreachable goal keeps
         // the search running (maxNodes) far past the moment it is stopped.
-        const worker = new Worker(path.join(__dirname, '../src/GameServer/Geodata/PathfindingWorker.js'),
-            { workerData: { sharedGeodata: GeodataEngine.sharedDescriptor() } });
+        const worker = slicedWorker(true);
         try {
             const replies = [];
             let wake = null;
@@ -213,9 +214,8 @@ async function run() {
 
             const cancelFlag = new Int32Array(new SharedArrayBuffer(4));
             send(2, unreachable, cancelFlag);
-            await new Promise((resolve) => setTimeout(resolve, 250));
-            Atomics.store(cancelFlag, 0, 1);
             const cancelled = await reply(2);
+            assert.strictEqual(Atomics.load(cancelFlag, 0), 1, 'the worker yielded before cancellation');
             assert.strictEqual(cancelled.code, 'STALE_PATH', 'a search cancelled after its first turn must end as stale');
 
             assert.deepStrictEqual(replies.map((message) => message.id), [1, 2],

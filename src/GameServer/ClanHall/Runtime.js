@@ -113,7 +113,7 @@ async function settleDues(db, id, level) {
         [
             `SELECT c.id, p.traitsJson FROM characters c JOIN bot_life_state l ON l.characterId=c.id
         LEFT JOIN bot_personas p ON p.characterId=c.id
-        WHERE c.clanId=? AND l.phase='cold' AND c.username NOT LIKE 'bot_craft_%' ORDER BY c.id`,
+        WHERE c.clanId=? AND l.phase='hot' AND c.username NOT LIKE 'bot_craft_%' ORDER BY c.id`,
             [id]
         ],
         'clan-hall:contributors'

@@ -7,7 +7,7 @@ require('../src/Global');
 fixture.assertConfigured(options.default);
 const Database = invoke('Database');
 const Life = invoke('GameServer/Bot/Population/BotLifeState');
-const Protocol = invoke('GameServer/Bot/Population/ColdSimulationProtocol');
+const Protocol = invoke('GameServer/Bot/Population/EconomyProtocol');
 const Checkpoint = invoke('GameServer/Bot/Population/NativeWriteCheckpoint');
 const Native = require('./helpers/nativeMarketFixture');
 async function run() {

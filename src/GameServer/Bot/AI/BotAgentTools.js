@@ -802,7 +802,8 @@ function partyCandidates(playerSession, currentSession = null) {
     const sessions = (World.user?.sessions || [])
         .filter((candidate) => candidate && candidate !== currentSession &&
             candidate.accountId && String(candidate.accountId).startsWith('bot_') && candidate.actor);
-    return BotAvailability.listForPlayer(playerSession, sessions)
+    const invitations = require('./PartyInvitationPolicy');
+    return BotAvailability.listForPlayer(playerSession, sessions.filter(s => invitations.seeking(invitations.stateOf(s), s)))
         .slice(0, 5)
         .map(({ bot, availability }) => ({
             id: Number(bot.fetchId?.() || 0),
@@ -880,7 +881,7 @@ function registerTools() {
         equip_candidate: 'Equip one validated inventory upgrade through the native backpack persistence path.',
         optimize_equipment: 'Equip all currently safe inventory upgrades through the native backpack path.',
         list_party_candidates: 'List up to five real bot candidates with server-owned availability, level, and distance.',
-        request_player_join_party: 'Ask this autonomous bot party to accept the requesting player and transfer the full roster to that player as leader. The server validates roster, level eligibility, clan membership, relationships, and current activity.',
+        request_player_join_party: 'Ask this autonomous bot party to accept the requesting player as a guest under the current leader. The server validates roster, level eligibility, clan membership, relationships, and current activity.',
         propose_trade: 'Open a native trade window with the authorized party leader before offering any resources.',
         give_resources: 'Open native trade and display the validated resource offer. The player must confirm it.',
         offer_resources: 'Reserve and display safe bot inventory resources in the open native trade window.',
@@ -1024,20 +1025,20 @@ function rejectionReply(result = {}) {
         case 'not_a_party_companion': return botText("I can only change hot party policy while I am your companion.");
         case 'party_companion_cannot_shop_now': return botText("I need to stay with the party; I cannot leave for town right now.");
         case 'target_not_in_autonomous_party': return botText("I am not in an autonomous party you can join.");
-        case 'player_party_not_empty': return botText("You already have a bot party. Make room before taking over ours.");
+        case 'player_party_not_empty': return botText("You already have a bot party. Leave it before joining ours.");
         case 'invalid_party_roster':
         case 'party_roster_changed':
         case 'party_membership_changed':
         case 'party_changed':
         case 'member_changed': return botText("Our roster changed while we were deciding. Ask again.");
-        case 'party_member_unavailable': return botText("One of us is unavailable, so we cannot hand over the party safely.");
+        case 'party_member_unavailable': return botText("One of us is unavailable.");
         case 'party_special_operation':
-        case 'party_busy': return botText("We are committed to a special operation and cannot change leaders now.");
+        case 'party_busy': return botText("We are committed to a special operation.");
         case 'level_mismatch': return botText("The level spread is too wide for everyone to share experience, so we will pass.");
         case 'relationship_hostile': return botText("Someone in the party does not trust you enough to accept.");
         case 'recently_abandoned': return botText("Someone in the party remembers being abandoned. Not this time.");
         case 'activation_failed': return botText("We agreed, but the whole party could not reach you safely.");
-        case 'persistence_failed': return botText("We could not transfer party ownership safely. Ask again in a moment.");
+        case 'persistence_failed': return botText("We could not confirm the hunt. Ask again in a moment.");
         case 'unsupported_supply_item': return botText("I cannot identify that item in the server shop catalog.");
         case 'invalid_supply_amount': return botText("Tell me a supply amount between 1 and 5,000.");
         case 'non_stackable_supply_amount': return botText("That item is not stackable; request one at a time.");

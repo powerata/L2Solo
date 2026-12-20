@@ -16,8 +16,8 @@ const Life = invoke('GameServer/Bot/Population/BotLifeState');
 const Afk = invoke('GameServer/AfkTrade/AfkTradeService');
 const Shots = require('../src/GameServer/Bot/Economy/ColdShotEconomyService');
 const Policy = require('../src/GameServer/Bot/Economy/ShotCraftPolicy');
-const Protocol = require('../src/GameServer/Bot/Population/ColdSimulationProtocol');
-const { npcPlanningCatalogRows } = require('../src/GameServer/Bot/Population/ColdSimulationCoordinator');
+const Protocol = require('../src/GameServer/Bot/Population/EconomyProtocol');
+const { npcPlanningCatalogRows } = require('../src/GameServer/Bot/Population/EconomyCoordinator');
 const root = path.resolve(__dirname, '..');
 const Config = require('../src/GameServer/Bot/Population/PopulationConfig');
 Config.decisionTrace = true;
@@ -122,9 +122,9 @@ parentPort.on('message', message => {
         state = await Life.upsertState(state, 'shot_plan_measured_income');
         const epoch = 'native:shot-plan', messages = []; let fault;
         worker = new Worker(wrapper, { eval: true, workerData: { sharedGeodata: Geodata.sharedDescriptor(), workerEpoch: epoch,
-            workerPath: root + '/src/GameServer/Bot/Population/ColdSimulationWorker.js', observer } });
-        const { ColdSimulationCoordinator } = require('../src/GameServer/Bot/Population/ColdSimulationCoordinator');
-        const diagnosticCoordinator = new ColdSimulationCoordinator(); diagnosticCoordinator.worker = worker; diagnosticCoordinator.workerEpoch = epoch;
+            workerPath: root + '/src/GameServer/Bot/Population/EconomyWorker.js', observer } });
+        const { EconomyCoordinator } = require('../src/GameServer/Bot/Population/EconomyCoordinator');
+        const diagnosticCoordinator = new EconomyCoordinator(); diagnosticCoordinator.worker = worker; diagnosticCoordinator.workerEpoch = epoch;
         worker.on('message', message => {
             messages.push(message);
             if (message.type === 'decision_trace') diagnosticCoordinator.onMessage(message, worker, epoch);
@@ -194,7 +194,7 @@ parentPort.on('message', message => {
             adena: Number((await Database.fetchItems(sellerId)).find(row => row.selfId === 57)?.amount || 0), inventory: Life.inventorySummaryFromItems(await Database.fetchItems(sellerId)),
             loc: state.loc, vitals: { hp: 187, maxHp: 187, mp: 74, maxMp: 74 }, stats: { classId: 0 } }, 'shot_supplier_fixture');
         state = await Life.upsertState({ ...result.state, activity: 'shopping', currentRegion: 'Giran' }, 'shot_plan_accepted_fixture');
-        const coordinator = new ColdSimulationCoordinator();
+        const coordinator = new EconomyCoordinator();
         coordinator.fenceBot = () => { throw Error('economic_fence_forbidden'); };
         const Market = require('../src/GameServer/Bot/Economy/BotAfkMarketService');
         const wallet = state.adena;

@@ -42,11 +42,16 @@ function hotOutcome(npc, status, at, participants) {
 function recordHotVictory(npc, killer, rewards, at = Date.now()) {
     // A second wing may fight without sharing the killer's EXP.
     const participants = new Map(npc.raidMemoryAttackers);
-    markParticipant(participants, killer);
+    const credited = new Map();
+    markParticipant(credited, killer);
     for (const { session, exp, sp } of rewards) {
-        if (exp > 0 || sp > 0) markParticipant(participants, session);
+        if (exp > 0 || sp > 0) markParticipant(credited, session);
     }
+    for (const [id, bot] of credited) participants.set(id, bot);
     const outcome = hotOutcome(npc, 'defeated', at, participants);
+    outcome.winningParticipantIds = [...credited.keys()];
+    try { require('../../Clan/ClanRaidControl').victory(npc, killer, outcome.winningParticipantIds, at); }
+    catch (error) { require('../../../FailureLog').note('clan.raid_outcome', error); }
     if (!outcome.bots.length) return Promise.resolve();
     return invoke('Database').recordBotRaidOutcome(outcome);
 }

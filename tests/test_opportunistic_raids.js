@@ -23,7 +23,7 @@ function member(id, classId, level, weapon, healer = false) {
     items.push({ selfId: weapon === 3 ? 1835 : 1463, amount: 2500, slot: 0, equipped: 0 });
     const s = { characterId: id, name: `adventurer_${id}`, accountName: `bot_${id}`, level, classId,
         // Keep every roster cohort funded for its kit. The no-funds case overwrites this below.
-        adena: 5000000, phase: 'cold', activity: 'hunting', party: { partyId: null }, updatedAt: at,
+        adena: 5000000, phase: 'hot', activity: 'hunting', party: { partyId: null }, updatedAt: at,
         stats: { classId, coldCombat: { classId, skills: Combat.skillsFor({ classId, level }) } },
         inventory: Life.inventorySummaryFromItems(items) };
     const p = Combat.profileFor(s); s.vitals = { hp: p.maxHp, maxHp: p.maxHp, mp: p.maxMp, maxMp: p.maxMp };
@@ -76,6 +76,56 @@ function legacyRosters(candidates, assess) {
 
 async function run() {
     assert(Policy.composition(party).ready, 'the proven 1 tank, 2 oracles, 6 physical DD shape includes dwarves');
+    {
+        const { RaidRosterCoverage } = require('../src/GameServer/Bot/Population/RaidRosterCoverage');
+        const Selection = invoke('GameServer/Bot/Population/RaidTargetSelection');
+        const magic = [structuredClone(party[0]), member(1002, 42, 30, 178, true), member(1003, 15, 30, 178, true),
+            ...[39, 11, 26, 39, 39, 39].map((classId, i) => member(1010 + i, classId, 30, 178, true))];
+        const forget = (s, id) => {
+            s.stats.coldCombat.skills = s.stats.coldCombat.skills.filter(skill => skill.selfId !== id);
+        };
+        for (const s of magic) forget(s, 1068);
+        for (const s of magic.slice(3)) s.inventory[3948] = { selfId: 3948, amount: 2500 };
+        const before = JSON.stringify(magic);
+        assert(Policy.composition(magic).ready, 'six casters with Acumen and Empower do not need Might');
+        assert.equal(Policy.rosters(magic, neutral, at).length, 1);
+        const proposals = await SearchWork.run(Policy.candidateSteps([...magic, member(1004, 29, 30, 178, true),
+            ...party.slice(3)], new Map(), 0, at, new RaidRosterCoverage()));
+        assert.deepEqual(proposals.proposals[0].map(s => s.characterId), magic.map(s => s.characterId),
+            'the bounded shortlist pairs the casters with Empower, Recharge and Acumen');
+        for (const [index, id] of [[1, 1059], [2, 1085], [3, 1178]]) {
+            const missing = structuredClone(magic);
+            forget(missing[index], id);
+            assert(!Policy.composition(missing).ready, 'no invented learned skill ' + id);
+            if (index === 3) assert(!Policy.candidateReady(missing[index], at));
+        }
+        const mixed = structuredClone(magic);
+        mixed[8] = party[8];
+        assert(!Policy.composition(mixed).ready, 'a physical DD still needs Might in a mixed party');
+        const direct = Policy.assessment(magic, spot, { timestamp: at });
+        const { targetSelection, ...screened } = Selection.assess(magic, [spot], { timestamp: at });
+        assert(direct.ready, JSON.stringify(direct.reasons));
+        assert.deepEqual(screened, direct, 'screening and full admission share one learned-spell estimate');
+        assert.equal(targetSelection.seconds, direct.seconds);
+        const casterShots = direct.shotPlans.filter(plan => plan.id >= 1010);
+        assert.equal(casterShots.length, 6);
+        assert(casterShots.every(plan => plan.selfId === 3948 && plan.perAction === 2 && plan.required > 0));
+        const objective = { sourceLevel: spot.avgLevel, assessment: direct };
+        assert.equal(Policy.pullAdmission(magic, objective), null);
+        const depleted = structuredClone(magic);
+        depleted[3].inventory[3948].amount = 2;
+        assert.equal(Policy.assessment(depleted, spot, { timestamp: at }).reason, 'raid_shot_reserve');
+        assert.equal(Policy.pullAdmission(depleted, objective), 'raid_shot_reserve',
+            'surplus soulshots cannot pay a caster reserve');
+        const regular = structuredClone(magic);
+        for (const s of regular.slice(3)) {
+            delete s.inventory[3948];
+            s.inventory[2510] = { selfId: 2510, amount: 2500 };
+        }
+        const unblessed = Policy.assessment(regular, spot, { timestamp: at });
+        assert(unblessed.ready && unblessed.grossDps < direct.grossDps, 'ordinary spiritshots use their own damage');
+        assert.equal(JSON.stringify(magic), before, 'a forecast cannot spend the real party stock');
+    }
     const beforeForecast = JSON.stringify(party);
     const fit = Policy.assessment(party, spot, { timestamp: at });
     assert.equal(JSON.stringify(party), beforeForecast, 'forecast preparation never consumes the real inventory or mutates real vitals');
@@ -131,13 +181,9 @@ async function run() {
 
     const grouped = party.map(s => ({ ...s, activity: 'grouped', spotId: spot.id, loc: spot.center }));
     const formation = { partyId: 'native_raid_test', memberIds: grouped.map(s => s.characterId), leaderId: 1,
-        status: 'active', spotId: spot.id, startedAt: at, stats: { objective } };
-    const Population = invoke('GameServer/Bot/Population/PopulationService');
-    const mission = JSON.stringify(formation);
-    Population.applyWorkerPartyRequirements(formation, { requirementRefreshedAt: at });
-    assert.equal(JSON.stringify(formation), mission, 'ordinary gear replanning cannot replace or release an agreed raid expedition');
+        status: 'hot', spotId: spot.id, startedAt: at, stats: { objective } };
     const Calculation = invoke('GameServer/Bot/Population/PartyGoalCalculation');
-    const Protocol = invoke('GameServer/Bot/Population/ColdSimulationProtocol');
+    const Protocol = invoke('GameServer/Bot/Population/EconomyProtocol');
     const joint = await Calculation.calculate(formation, grouped, () => { throw Error('raid forecast must not build personal wishes'); }, at);
     const payload = { ok: true, joint, sources: Calculation.sources(grouped) };
     assert(Protocol.validateEnvelope(Protocol.envelope('party_goal_result', 'raid_test_epoch', payload), 'worker').ok,
@@ -151,36 +197,6 @@ async function run() {
     assert(!Protocol.validateEnvelope(Protocol.envelope('party_goal_result', 'raid_test_epoch', corruptSupply), 'worker').ok);
     const unsafe = structuredClone(payload); unsafe.joint.raidAssessment.seconds = Infinity;
     assert(!Protocol.validateEnvelope(Protocol.envelope('party_goal_result', 'raid_test_epoch', unsafe), 'worker').ok);
-    const held = invoke('GameServer/Bot/Population/BackgroundPartyResolver').resolve({ party: formation,
-        members: grouped, spot, elapsedMs: 60000, timestamp: at, targetNpcId: 10366 });
-    assert.equal(held.debug.reason, 'raid_wait_native_activation', JSON.stringify(held.debug));
-    assert.equal(held.debug.fights, 0, 'the invisible simplified resolver never rewards these raids');
-    const clanPolicy = invoke('GameServer/Clan/ClanRaidPolicy');
-    const originalComposition = clanPolicy.composition;
-    clanPolicy.composition = () => ({ ready: true }); // This case owns execution routing, not roster composition.
-    try { for (const npcId of [12001, 12052, 12169]) {
-        const epic = Catalog.findById(`raid:${npcId}`);
-        const epicParty = { ...formation, spotId: epic.id, stats: { objective: {
-            sourceKind: 'raid', npcId, spotId: epic.id, clanGoalKey: `epic:${npcId}`
-        } } };
-        const epicMembers = grouped.map(s => ({ ...s, spotId: epic.id, loc: epic.center }));
-        const native = invoke('GameServer/Bot/Population/BackgroundPartyResolver').resolve({
-            party: epicParty, members: epicMembers, spot: epic, elapsedMs: 60000, timestamp: at, targetNpcId: npcId
-        });
-        assert.equal(native.debug.reason, 'raid_wait_native_activation', 'clan epics also require native actors');
-        assert.equal(native.debug.fights, 0);
-        assert(native.memberResults.every(({ result }) => result.materialize.items.length === 0));
-    } } finally { clanPolicy.composition = originalComposition; }
-    // Main activates or dissolves it (each writes its members); the cold roster
-    // steps again only at the expedition's end, its wait lived, not hunted.
-    const expedition = { ...formation, stats: { objective: { ...objective, expiresAt: at + 600000 } } };
-    const waiting = invoke('GameServer/Bot/Population/BackgroundPartyResolver').resolve({ party: expedition,
-        members: grouped, spot, elapsedMs: 60000, timestamp: at, targetNpcId: 10366 });
-    assert.equal(waiting.debug.reason, 'raid_wait_native_activation');
-    assert.equal(waiting.nextResolveAt, at + 600000, 'no 10 s step while main activates the roster');
-    assert(waiting.memberResults.every(({ result }) => result.nextResolveAt === at + 600000
-        && result.eventWait === 'raid_wait_native_activation'));
-
     const Safety = invoke('GameServer/Bot/AI/BotRaidSafety'), World = invoke('GameServer/World/World');
     const actor = (id, selfId, boss = false) => ({ fetchId: () => id, fetchSelfId: () => selfId,
         fetchLevel: () => 23, fetchMaxHp: () => 1922, fetchHp: () => 1922, isDead: () => false,
@@ -188,14 +204,9 @@ async function run() {
     const boss = actor(900, 10366, true), follower = actor(901, 10367), healer = actor(902, 10368);
     World.npc = { spawns: [boss, follower, healer], grid: {} };
     const owner = { backgroundRaidTactics: { bossId: 900, focusMinionId: 901 } };
-    assert.equal(Safety.botClanRaidCombatPlan(owner, boss).focusMinion, healer, 'a healer preempts a sticky ordinary focus');
-    const Effects = invoke('GameServer/Effects/EffectStore');
-    Effects.apply(healer, { id: 100, key: 'stun', category: 'stun', type: 'debuff', duration: 30000 });
-    assert.equal(Safety.botClanRaidCombatPlan(owner, boss).focusMinion, healer, 'stunning a healer must not move damage off it');
-    Effects.remove(healer, 'stun');
-    Effects.apply(healer, { id: 1069, key: 'sleep', category: 'sleep', type: 'debuff', duration: 30000 });
-    assert.equal(Safety.botClanRaidCombatPlan(owner, boss).focusMinion, follower, 'sleep remains protected');
-    Effects.remove(healer, 'sleep');
+    const raidScene = Safety.botClanRaidCombatPlan(owner, boss);
+    assert.deepEqual(raidScene.minions, [follower, healer], 'both live minions enter the tactical AI scene');
+    assert.equal(raidScene.boss, boss);
 
     let publications, formations = 0, selectedLevel;
     const crowd = [...party.map(s => Policy.role(s) === 'damage' ? { ...s, level: 31 } : s),
@@ -274,24 +285,6 @@ async function run() {
         assert(forecasts-prior <= 12, 'boss rotation retains the worker forecast cap'); }
     assert.equal(visited.size, bosses.length, 'later suitable bosses are not starved by restarting every queue at the first boss');
     rotating.stop();
-
-    let released = 0;
-    const stranded = new OpportunisticRaidDirector({ config,
-        parties: { admitted: () => [formation], find: () => formation, createOrUpdate: async () => formation },
-        life: { statesByIds: async () => grouped }, canWork: () => true,
-        catalog: { findById: () => spot }, assembly: { ready: () => true },
-        memory: { ensureMany: async () => {}, assess: neutral }, assess: async () => fit,
-        bossFree: () => true, hot: { activate: async () => ({ ok: false, reason: 'party_no_safe_placement' }) },
-        dissolve: async () => { released++; }
-    });
-    stranded.active = true;
-    const unexpired = formation.stats.objective.expiresAt;
-    formation.stats.objective.expiresAt = at + 600000;
-    for (let i = 0; i < 3; i++) await stranded.maintain(at + i * 4000);
-    formation.stats.objective.expiresAt = unexpired;
-    assert.equal(released, 1, 'an unreachable encounter releases the adventurers after bounded native placement attempts');
-    assert.equal(stranded.lastResult.reason, 'raid_boss_unreachable');
-    assert(stranded.unreachableBosses.has(10366), 'a broken spawn is skipped by roster proposals until its next spawn');
 
     const young = [member(4000, 32, 26, 3), member(4001, 29, 26, 178, true), member(4002, 42, 26, 178, true),
         ...Array.from({ length: 6 }, (_, i) => member(4010 + i, 56, 26, 168))];

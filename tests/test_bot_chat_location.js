@@ -1,5 +1,6 @@
 const assert = require('assert');
 require('../src/Global');
+invoke('GameServer/Bot/Population/PopulationConfig').speechLanguage = 'en';
 const Location = invoke('GameServer/Bot/AI/BotChatLocation');
 const SpotService = invoke('GameServer/Bot/AI/SpotService');
 const RemoteChat = invoke('GameServer/Bot/AI/BotRemoteChat');

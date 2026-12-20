@@ -1,12 +1,12 @@
 const assert = require('assert');
 
 require('../src/Global');
+const { speech } = invoke('GameServer/Bot/AI/BotSpeechLanguage');
 
 // E298 (as E292 option 2): the companion panel "Call" and "Regroup" commands
 // leave a party companion on a hidden supply errand (phases cold and
 // shopping) alone. The errand's return places it beside the leader. Other
-// companions are still summoned, and an errand companion is neither moved,
-// told "Summoned to your side!", nor counted for a regroup slot.
+// companions walk back to the leader. A supply errand keeps its destination.
 // E301: the panel Hold (single stay and hold-all) and the stay_party tool
 // (PartyCompanionService.holdParty) skip it too: no botStay, no stayLocation
 // (the hidden town position), no "Holding this position." reply; an ordinary
@@ -156,9 +156,9 @@ async function runCase(phaseWanted, failures) {
 
         // Call on an ordinary companion still works.
         CompanionControl(leader, ['companion-control', 'summon', 'Ardis']);
-        check(log.includes('teleport:Ardis'), 'summon ordinary: the ordinary companion was not summoned');
-        check(counters.said.includes('bot_2:Summoned to your side!'), `summon ordinary: reply is '${counters.said}'`);
-        check(a.stayLocation.locX === 1060 && a.stayLocation.locY === 2060, `summon ordinary: Hold anchor is ${JSON.stringify(a.stayLocation)}`);
+        check(!log.includes('teleport:Ardis'), 'Call never teleports');
+        check(counters.said.includes('bot_2:' + speech('On my way.')), 'Call acknowledges travel');
+        check(!a.botStay && !a.stayLocation, 'Call clears Hold so the bot can walk');
 
         // Panel Regroup is the leader's Regroup order (beginRegroup): the supply
         // errand companion is left alone, the others are called to the formation.
@@ -204,7 +204,7 @@ async function runCase(phaseWanted, failures) {
 
         CompanionControl(leader, ['companion-control', 'stay', 'Ardis']);
         holds(a, 'stay ordinary');
-        check(counters.said.includes('bot_2:Holding this position.'), `stay ordinary: reply is '${counters.said}'`);
+        check(counters.said.includes('bot_2:' + speech('Holding this position.')), `stay ordinary: reply is '${counters.said}'`);
 
         freeHold();
         CompanionControl(leader, ['companion-control', 'movement', 'hold']);

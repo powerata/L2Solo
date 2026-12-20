@@ -81,6 +81,23 @@ function npcGridChecks() {
     const found = World.fetchNpcsInRadius(center[0], center[1], 6000);
     assert.deepStrictEqual(new Set(found), new Set(visible),
         'a radius search finds every NPC within the visibility radius, across cell borders');
+
+    let x = 0;
+    const moving = { fetchLocX: () => x, fetchLocY: () => 0 };
+    World.npc.spawns = [moving, ...visible, ...hidden];
+    World.indexSpawnsInGrid();
+    assert.equal(World.npc.gridKeys.get(moving), 0);
+    assert.deepStrictEqual(World.fetchNpcsInRadius(...center, 6000), found, 'same traversal order on the live grid');
+    assert.deepStrictEqual(World.fetchNpcsInRadius(0, 0, 0), [moving]);
+    assert.deepStrictEqual(World.fetchNpcsInRadius(0, 0, -1), []);
+    x = -6001;
+    World.addNpcToGrid(moving);
+    assert(!World.npc.grid.get(0)?.includes(moving), 'leaving sector zero removes its old entry');
+    assert.deepStrictEqual(World.fetchNpcsInRadius(x, 0, 0), [moving]);
+    const movedKey = World.npc.gridKeys.get(moving);
+    x = 12345;
+    assert(World.removeNpcFromGrid(moving));
+    assert(!World.npc.grid.has(movedKey), 'remove from the last indexed sector even after another move');
 }
 
 try {

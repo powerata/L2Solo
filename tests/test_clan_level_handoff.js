@@ -38,7 +38,7 @@ async function fixture(clanId, level, sp, funded = true) {
         [leaderId, `Handoff${clanId}`, clanId, sp]);
     await sql(`INSERT INTO bot_life_state(characterId,accountName,characterName,level,sp,adena,
         activity,phase,inventorySummary,statsJson,updatedAt)
-        VALUES(?,'bot_clan_handoff',?,25,?,100000000,'hunting','cold',?, ?,1)`,
+        VALUES(?,'bot_clan_handoff',?,25,?,100000000,'hunting','hot',?, ?,1)`,
         [leaderId, `Handoff${clanId}`, sp, JSON.stringify({ 57: { selfId: 57, amount: 100000000 } }),
             JSON.stringify({ generatedCold: true, classId: 4, clanId, classProgressionLevel: 25, classProgressionClassId: 4 })]);
     await sql(`INSERT INTO items(selfId,name,amount,equipped,slot,characterId)
@@ -94,12 +94,12 @@ async function noContribution(clanId) {
 }
 
 async function coldSp(leaderId, sp, replay = false) {
-    const { ColdSimulationCoordinator } = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
+    const { EconomyCoordinator } = invoke('GameServer/Bot/Population/EconomyCoordinator');
     const old = Life.cachedState(leaderId);
     const proposal = { characterId: leaderId, revision: old.simulation.revision,
         ...InventorySummary.bagChange(old.inventory, old.inventory),
         nextState: { ...Life.cachedState(leaderId), sp }, options: { allowLifecycle: true }, result: {}, priority: 'P1' };
-    const coordinator = new ColdSimulationCoordinator();
+    const coordinator = new EconomyCoordinator();
     let emitted = 0, results = [];
     // Keep the real prepare, physical commit, cache acceptance and callback
     // boundary. Other gameplay callbacks are exercised by their own tests.

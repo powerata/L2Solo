@@ -66,6 +66,8 @@ function socialRelations(characterId, now = Date.now()) {
 
 function normalizeCandidate(row = {}) {
     const stats = SavedStats.body(row.statsJson);
+    const live = invoke('GameServer/World/World').registeredActorById?.(row.characterId)?.session;
+    if (live?.partyHistory) stats.partyHistory = live.partyHistory;
     const storedPersona = row.traitsJson
         ? {
             characterId: Number(row.characterId),

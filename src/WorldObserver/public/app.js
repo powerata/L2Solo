@@ -254,8 +254,6 @@ function restartWorldBootstrap(epoch = null) {
 
 const COLORS = {
     hot: '#63d37b',
-    warm: '#e2a84f',
-    cold: '#7aa7ff',
     player: '#57c7e8',
     merchant: '#d8b96d',
     dead: '#e66d61',
@@ -265,8 +263,6 @@ const COLORS = {
 
 const PHASE_LABELS = Object.freeze({
     hot: observerText('Active'),
-    warm: observerText('Elsewhere'),
-    cold: observerText('Elsewhere'),
     player: observerText('Player'),
     players: observerText('Players'),
     raidbosses: observerText('Raid bosses')
@@ -388,6 +384,7 @@ const els = {
     clansModal: document.querySelector('#clansModal'),
     clanCount: document.querySelector('#clanCount'),
     clanSummary: document.querySelector('#clanSummary'),
+    clanAiBudget: document.querySelector('#clanAiBudget'),
     clanSortTabs: document.querySelector('#clanSortTabs'),
     clanSearch: document.querySelector('#clanSearch'),
     clanScope: document.querySelector('#clanScope'),
@@ -597,7 +594,7 @@ function phaseColor(item) {
     if (item.kind === 'player') return COLORS.player;
     if (item.mode === 'merchant') return COLORS.merchant;
     if (item.blockers?.includes('dead')) return COLORS.dead;
-    return COLORS[item.phase] || COLORS.cold;
+    return COLORS[item.phase] || COLORS.hot;
 }
 
 // Each world delta replaces changed rows and retains the other row objects.
@@ -812,7 +809,7 @@ function rankingValue(actor, metric = state.rankingMetric) {
 }
 
 function rankingActorMeta(actor) {
-    const phase = actor.kind === 'player' ? observerText('Online player') : phaseLabel(actor.phase || 'cold');
+    const phase = actor.kind === 'player' ? observerText('Online player') : phaseLabel(actor.phase || 'hot');
     return `${Leaderboards.raceName(actor) || observerText('Unknown race')} · ${phase}`;
 }
 
@@ -987,8 +984,27 @@ function clanCrestMarkup(clan, size = 'small') {
     return `<span class="clan-crest clan-crest-${size}"><img src="${escapeHtml(clan.crestUrl)}" alt="${escapeHtml(label)}" loading="lazy"></span>`;
 }
 
+function renderClanBudget(budget) {
+    const panel = els.clanAiBudget;
+    if (!panel) return;
+    panel.hidden = !budget;
+    if (!budget) return;
+    const { month, limits, used } = budget;
+    const usd = n => '$' + Number(n).toFixed(4);
+    panel.querySelector('summary').textContent = budget.error ? 'DeepSeek · учёт расходов недоступен'
+        : `DeepSeek · ${month} · ${usd(used.total)} из $${limits.total}`;
+    panel.querySelector('div').textContent = budget.error ? 'Запросы приостановлены.' : [
+        `Стратегия  ${usd(used.strategy)} · базово $${limits.strategy} + остаток`,
+        `Дипломатия  ${usd(used.diplomacy)} из $${limits.diplomacy}`,
+        `Разговоры и проверки  ${usd(used.chat)} из $${limits.chat}`,
+        `Осталось  ${usd(Math.max(0, limits.total - used.total))} · запросов ${used.requests}`,
+        `Оценка за месяц по UTC. Включая резерв ${usd(used.reserved)}.`
+    ].join('\n');
+}
+
 function renderClans({ renderDetail = true } = {}) {
     const directory = state.clanDirectory;
+    renderClanBudget(directory?.aiBudget);
     const totals = directory?.totals || { members: 0, bots: 0, players: 0, online: 0, autonomous: 0, playerManaged: 0 };
     const clans = filteredClans();
     if (els.clanCount) els.clanCount.textContent = Number(directory?.total || 0).toLocaleString(globalThis.WorldObserverI18n?.locale);
@@ -1036,6 +1052,7 @@ function clanStrategyMarkup(strategy) {
         <div class="clan-strategy-progress"><span>${number(strategy.progress)} / ${number(strategy.required)} ${text(observerText(strategy.unit))}</span><b>${percent}%</b></div>
         <p>${observerText('Clan progress ·')} <strong>${observerText('{0} upgrades completed overall', number(strategy.achievements?.upgrades))}</strong></p>
         <p>${text(reasons[strategy.reason] || reasons.leader_preference)}</p>
+        ${strategy.announcement ? `<p>«${text(strategy.announcement)}»</p>` : ''}
         <details><summary>${observerText('Decision details')}</summary><p>${observerText('{0} · Requests: {1} · Input tokens: {2} · Output tokens: {3}',
             strategy.source === 'llm' ? observerText('Model decision') : observerText('Automatic fallback'),
             number(strategy.inference?.requests), number(strategy.inference?.promptTokens), number(strategy.inference?.completionTokens))}</p></details>
@@ -1592,6 +1609,7 @@ function renderClanDetail() {
     if (!els.clanDetail) return;
     const scrollTop = els.clanDetail.scrollTop;
     const expandedSettings = [...els.clansModal.querySelectorAll('[data-clan-order-option][open]')].map((element) => element.dataset.clanOrderOption);
+    const expandedResources = [...els.clanDetail.querySelectorAll('[data-resources][open]')].map(el => el.dataset.resources);
     state.clanDetailDeferredRender = false;
     const detail = state.clanDetail;
     if (state.clanDetailLoading && !detail) {
@@ -1625,6 +1643,8 @@ function renderClanDetail() {
             </div>
         </div>
         ${clanStrategyMarkup(clan.strategy)}
+        <div data-clan-resources>${window.WorldObserverClanResources.render(detail.resources, { clans: clanItems(), relative: formatRelative,
+            locale: globalThis.WorldObserverI18n?.locale, expanded: expandedResources })}</div>
         <section class="clan-warfare" data-clan-wars aria-label="${observerText('Clan wars')}"></section>
         <div class="clan-briefing">
             <section class="clan-goal-brief">
@@ -2058,6 +2078,18 @@ function renderClanWars() {
     if (expanded) panel.querySelector('details')?.setAttribute('open', '');
 }
 
+function refreshClanResources(snapshot) {
+    const detail = state.clanDetail;
+    if (!snapshot.resourceClanId || snapshot.resourceClanId !== Number(detail?.clan?.id)
+        || snapshot.resourceClanId !== Number(state.selectedClanId)) return;
+    detail.resources = snapshot.resources;
+    const panel = els.clanDetail?.querySelector('[data-clan-resources]');
+    if (!panel) return;
+    const expanded = [...panel.querySelectorAll('[data-resources][open]')].map(el => el.dataset.resources);
+    panel.innerHTML = window.WorldObserverClanResources.render(detail.resources, {
+        clans: clanItems(), relative: formatRelative, locale: globalThis.WorldObserverI18n?.locale, expanded });
+}
+
 async function loadClanWars({ force = false } = {}) {
     if (!state.clanOpen || document.hidden || !state.live || state.clanWarLoading
         || !force && Date.now() - state.clanWarLoadedAt < 10000) return;
@@ -2066,12 +2098,14 @@ async function loadClanWars({ force = false } = {}) {
     state.clanWarLoadedAt = Date.now();
     const controller = new AbortController(), timeout = window.setTimeout(() => controller.abort(), 10000);
     try {
-        const response = await fetch('/observer/api/clans/wars', { cache: 'no-store', signal: controller.signal });
+        const query = state.selectedClanId ? '?resources=' + Number(state.selectedClanId) : '';
+        const response = await fetch('/observer/api/clans/wars' + query, { cache: 'no-store', signal: controller.signal });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const snapshot = await response.json();
         if (!Array.isArray(snapshot?.declarations)) throw new Error(observerText('Invalid war snapshot'));
         if (epoch !== state.worldEpoch) { state.clanWarLoadedAt = 0; return; }
         state.clanWars = snapshot;
+        if (snapshot.resourceClanId) refreshClanResources(snapshot);
         state.clanWarError = null;
         state.clanWarLoadedAt = Date.now();
     } catch (error) { state.clanWarError = error.message; }
@@ -2192,8 +2226,7 @@ function actorSearchText(actor) {
 }
 
 function isVisible(actor) {
-    if (state.phase === 'cold' && !['cold', 'warm'].includes(actor.phase)) return false;
-    if (!['all', 'players', 'cold'].includes(state.phase) && actor.phase !== state.phase) return false;
+    if (!['all', 'players'].includes(state.phase) && actor.phase !== state.phase) return false;
     if (state.phase === 'players' && actor.kind !== 'player') return false;
     if (state.search && !actorSearchText(actor).includes(state.search)) return false;
     return ActorFilters.matches(actor, state);
@@ -2716,8 +2749,6 @@ function renderFilterCounts() {
     const counts = {
         all: items.length,
         hot: items.filter((actor) => actor.phase === 'hot').length,
-        warm: items.filter((actor) => actor.phase === 'warm').length,
-        cold: items.filter((actor) => ['cold', 'warm'].includes(actor.phase)).length,
         players: items.filter((actor) => actor.kind === 'player').length,
         raidbosses: state.clanMapScope ? 0 : Number(state.snapshot?.raidBosses?.counts?.alive || 0)
     };
@@ -2795,7 +2826,6 @@ function renderPopulation() {
     const phases = [
         { key: 'active', label: observerText('Active'), className: 'hot', count: active },
         { key: 'services', label: observerText('Services'), className: 'services', count: services },
-        { key: 'cold', label: phaseLabel('cold'), className: 'cold', count: Number(population.cold || 0) + Number(population.warm || 0) }
     ];
     const phaseTotal = Math.max(1, phases.reduce((sum, phase) => sum + phase.count, 0));
     els.phaseBars.innerHTML = phases.map((phase) => {
@@ -2884,7 +2914,7 @@ function renderRoster() {
         els.actorList.innerHTML = `<div class="list-empty">${observerText('Raid bosses are shown on the map. Open the Raid bosses panel for full status.')}</div>`;
         return;
     }
-    const phaseRank = { hot: 0, warm: 1, cold: 2, player: 3 };
+    const phaseRank = { hot: 0, player: 1 };
     const roster = filteredActors()
         .sort((a, b) => (phaseRank[a.phase] ?? 9) - (phaseRank[b.phase] ?? 9) || Number(b.level || 0) - Number(a.level || 0) || String(a.name).localeCompare(String(b.name)));
     const list = roster.slice(0, 30);
@@ -3409,7 +3439,7 @@ function renderInspector() {
                     <strong>${observerText('{0} actors in this cluster', number(scoped.length))}</strong>
                     <p>${observerText('{0} · roster is scoped to this area.', text(state.clusterScope.label))}</p>
                     <div class="cluster-phase-counts">
-                        ${['hot', 'warm', 'cold', 'players'].filter((phase) => counts[phase]).map((phase) => `<span><i class="legend-dot ${phase === 'players' ? 'player' : phase}"></i>${phaseLabel(phase)} <strong>${number(counts[phase])}</strong></span>`).join('')}
+                        ${['hot', 'players'].filter((phase) => counts[phase]).map((phase) => `<span><i class="legend-dot ${phase === 'players' ? 'player' : phase}"></i>${phaseLabel(phase)} <strong>${number(counts[phase])}</strong></span>`).join('')}
                     </div>
                     <button class="selection-clear" type="button" data-clear-cluster>${observerText('Show all actors')}</button>
                 </div>
@@ -3455,7 +3485,7 @@ function renderInspector() {
         <div class="inspector-hero">
             <div class="inspector-avatar" style="--avatar-color:${phaseColor(actor)}">${text(String(actor.name || '?').slice(0, 1).toUpperCase())}</div>
             <div class="inspector-name"><strong>${text(actor.isPk ? `PK ${actor.name}` : actor.name)}</strong><span>${observerText('Lv {0} · {1} · {2}', number(actor.level, '?'), text(family), text(roleLabel(actor.role || '—')))}</span></div>
-            <span class="phase-badge ${text(actor.phase || 'cold')}">${text(displayActivity(actor))}</span>
+            <span class="phase-badge ${text(actor.phase || 'hot')}">${text(displayActivity(actor))}</span>
         </div>
         ${document.body.dataset.view === 'profile' ? `<div class="profile-tabs" role="tablist" aria-label="${observerText('Profile sections')}">${['overview', 'economy', 'equipment', 'inventory', 'warehouse', 'skills', 'pvp', 'board', 'relationships', 'progress'].filter((tab) => !['relationships', 'economy'].includes(tab) || state.selectedId?.kind === 'bot').map((tab) => `<button type="button" role="tab" id="profile-tab-${tab}" aria-controls="profile-panel-${tab}" aria-selected="${state.profileTab === tab}" data-profile-tab="${tab}">${tab === 'pvp' ? 'PvP' : tab[0].toUpperCase() + tab.slice(1)}</button>`).join('')}</div>` : `<a class="app-button profile-quick-link" href="${Router.href({ name: 'actor', kind: state.selectedId.kind, id: state.selectedId.id })}" data-app-route>${observerText('Open profile ↗')}</a>`}
         <div data-profile-panel="overview" id="profile-panel-overview" role="tabpanel" aria-labelledby="profile-tab-overview">

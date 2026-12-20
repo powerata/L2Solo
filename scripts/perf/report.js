@@ -9,7 +9,6 @@ const fs = require('fs');
 const path = require('path');
 const CpuProfile = require('../../src/Perf/CpuProfile');
 const HeapProfile = require('../../src/Perf/HeapProfile');
-const StepLateness = require('../../src/GameServer/Bot/Population/StepLateness');
 
 const MB = 1048576;
 const round = (value, digits = 0) => Math.round(value * 10 ** digits) / 10 ** digits;
@@ -37,7 +36,7 @@ function load(dir) {
 const SUBSYSTEMS = [
     ['perf recorder', /^src\/Perf\//],
     ['bot AI, goals', /^src\/GameServer\/Bot\/(AI\/|BotAI\.js|Goals\/|BotManager\.js|BotSession\.js)/],
-    ['population, cold, transitions', /^src\/GameServer\/Bot\/Population\//],
+    ['live population', /^src\/GameServer\/Bot\/Population\//],
     ['economy, trade', /^src\/GameServer\/(Bot\/Economy\/|AfkTrade\/)/],
     ['database', /^src\/(Database|HistoryStore|DatabaseStatements)|^src\/GameServer\/Persistence\//],
     ['network, packets', /^src\/(GameServer\/Network\/|Packet\/|Server\.js)|^src\/GameServer\/Session\.js/],
@@ -153,54 +152,8 @@ function playerSummary(lines) {
         limits: PLAYER_LIMITS, over };
 }
 
-// cold <-> hot transitions over the window (PopulationMetrics, with developerDiagnostics): how many
-// (the counters, uncapped) and how long one took (the timed samples, at most 200 per 30 s window, so
-// avg is of those; p95 and max are the worst of the 30 s windows).
-// How late the worker's steps committed past their due (StepLateness), over the health lines'
-// windows: boot (before the perf window) and steady (inside it); drainedS: from the first line to
-// the first one whose window's latest step was at most 1 s late (the boot backlog gone).
-function workerDueSummary(lines, start, end) {
-    const part = list => {
-        const counts = StepLateness.empty();
-        let maxMs = 0, maxBot = null;
-        for (const line of list) {
-            const window = line.coordinator?.stepLate;
-            if (!window) continue;
-            StepLateness.add(counts, window.counts);
-            if (Number(window.maxMs) > maxMs) [maxMs, maxBot] = [Number(window.maxMs), window.maxBot || null];
-        }
-        return { ...StepLateness.summary(counts, maxMs), maxBot };
-    };
-    const windows = lines.filter(line => line.coordinator?.stepLate?.steps > 0);
-    const drained = windows.find(line => line.coordinator.stepLate.maxMs <= 1000);
-    return {
-        boot: part(lines.filter(line => Date.parse(line.t) <= start)),
-        steady: part(lines.filter(line => Date.parse(line.t) > start && Date.parse(line.t) <= end)),
-        drainedS: drained && lines.length ? Math.round((Date.parse(drained.t) - Date.parse(lines[0].t)) / 1000) : null
-    };
-}
-
-function transitionsSummary(lines) {
-    const metrics = lines.map(line => line.population?.metrics).filter(Boolean);
-    if (!metrics.length) return null;
-    const delta = (key) => metrics.reduce((sum, m) => sum + (Number(m.delta?.[key]) || 0), 0);
-    const of = (kind, counter) => {
-        const windows = metrics.map(m => m.transitions?.[kind]).filter(t => t?.count);
-        const timed = windows.reduce((sum, t) => sum + t.count, 0);
-        return { count: delta(counter), avgMs: timed ? round(windows.reduce((sum, t) => sum + t.avgMs * t.count, 0) / timed) : 0,
-            p95Ms: Math.max(0, ...windows.map(t => t.p95Ms)), maxMs: Math.max(0, ...windows.map(t => t.maxMs)) };
-    };
-    // Refused activations by reason (HotActivation), summed over the windows.
-    const refusalReasons = {};
-    metrics.forEach(m => Object.entries(m.activationRefusalReasons || {}).forEach(([reason, count]) => {
-        refusalReasons[reason] = (refusalReasons[reason] || 0) + (Number(count) || 0);
-    }));
-    return { activation: of('activation', 'activations'), cooldown: of('cooldown', 'cooldowns'), handoffs: delta('coldOwnerHandoffs'),
-        refusals: { count: delta('activationRefusals'), reasons: refusalReasons } };
-}
-
 // The live server's context over the window (PopulationStatus.vitals, the recorder's files and
-// machine readings): load, the database and its WAL, the commit queue, failures and repairs.
+// machine readings): load, the database and its WAL, economic decisions and failures.
 function contextSummary(summaries, timeline, start, end) {
     // Counters that only grow are taken from the last line before the window to the last one in it.
     const before = timeline.filter(line => line.type === 'summary' && Date.parse(line.t) <= start).at(-1);
@@ -215,7 +168,6 @@ function contextSummary(summaries, timeline, start, end) {
     const avg = (list) => (list.length ? round(list.reduce((a, b) => a + b, 0) / list.length, 1) : null);
     const max = (list) => (list.length ? Math.max(...list) : null);
     const min = (list) => (list.length ? Math.min(...list) : null);
-    const queue = summaries.map(line => line.coordinator?.queue).filter(Boolean);
     const failures = summaries.map(line => line.coordinator?.failures).filter(Boolean);
     // Database operations by time spent (cumulative counters, diagnostics on): the window's share.
     const ops = vitals.map(v => v.database?.operations).filter(Boolean);
@@ -249,23 +201,21 @@ function contextSummary(summaries, timeline, start, end) {
             if (Date.parse(mark.t) >= start) restarts.push(mark.thread);
         }
     }
-    if (!vitals.length && !queue.length) return null;
+    if (!vitals.length) return null;
     return {
-        load: { hotAvg: avg(values(line => line.vitals?.bots?.hot)), coldAvg: avg(values(line => line.vitals?.bots?.cold)),
+        load: { hotAvg: avg(values(line => line.vitals?.bots?.hot)),
             playersMax: max(values(line => line.vitals?.players)), lagSustainedMaxMs: max(values(line => line.vitals?.lag?.sustainedMs)) },
         database: { pendingMax: max(values(line => line.vitals?.database?.pending)), maxPending: max(values(line => line.vitals?.database?.maxPending)),
             walMb: range(values(line => line.files?.walMb)), worldMb: range(values(line => line.files?.worldMb)),
             historyWalMb: range(values(line => line.files?.historyWalMb)), checkpoints: Math.max(0, checkpoints.size - 1), operations,
             walTruncate: { last: reset(lastCheckpoint.lastResetAttempt), lastEmptied: reset(lastCheckpoint.lastReset) }, maintenanceRefusals: refusals, overBudgetJobs },
-        commitQueue: { depthMax: max(queue.map(q => q.depth)), bytesMaxKb: max(queue.map(q => Math.round((q.bytes || 0) / 1024))),
-            oldestMaxMs: max(queue.map(q => q.oldestMs)), pausedShare: queue.length ? round(queue.filter(q => q.paused).length / queue.length, 2) : 0 },
         failures: { workerFaults: grown(line => line.coordinator?.failures?.workerFaults), faultBots: max(failures.map(f => (f.faultBackoff || 0) + (f.faultQuarantined || 0))),
             quarantinedMax: max(failures.map(f => f.faultQuarantined || 0)), commandDbErrors: grown(line => line.coordinator?.failures?.commandDbErrors),
-            lastFault: failures.at(-1)?.lastFault || null, afterCommitErrors: grown(line => line.coordinator?.queue?.failures?.afterCommitErrors),
+            lastFault: failures.at(-1)?.lastFault || null,
             // Failures the code survived (FailureLog by site, main + worker): grown in the window, and the sites.
             swallowed: grown(line => (line.coordinator?.failures?.swallowed ? swallowedTotal(line.coordinator.failures.swallowed) : NaN)),
             swallowedSites: failures.at(-1)?.swallowed || null,
-            safetyRepairs: vitals.at(-1)?.safetyRepairs || null, pathQueueMax: max(values(line => line.vitals?.pathWorkers?.queue)),
+            pathQueueMax: max(values(line => line.vitals?.pathWorkers?.queue)),
             restarts },
         memory: { mainHeapAfterGcMb: range(values(line => line.vitals?.mainHeap?.afterGc)),
             mainGc: gcPauses(summaries.map(line => ({ t: Date.parse(line.t), gc: line.main?.gc })), before && { t: Date.parse(before.t), gc: before.main?.gc }),
@@ -354,11 +304,8 @@ function summarize(dir) {
         windowMinutes: round(seconds / 60, 1),
         processCores: seconds ? round(cpuMs / 1000 / seconds, 2) : 0,
         recorderMainPct: seconds ? round(100 * recorderMs / 1000 / seconds, 2) : 0,
-        coldDueMax: Math.max(0, ...summaries.map(line => line.coldQueue?.overdue || 0)),
-        workerDue: workerDueSummary(data.timeline.filter(line => line.type === 'summary'), start, end),
         turns: turnsSummary(data.timeline, start, end),
         player: playerSummary(data.timeline.filter(line => line.type === 'player' && Date.parse(line.t) > start && Date.parse(line.t) <= end)),
-        transitions: transitionsSummary(summaries),
         e2e: data.timeline.some(line => line.type === 'e2e' || line.type === 'e2e-done') ? {
             steps: data.timeline.filter(line => line.type === 'e2e').map(({ step, ok, ms, error, packets }) => ({ step, ok, ms, error, packets })),
             done: data.timeline.find(line => line.type === 'e2e-done') || null } : null,
@@ -377,13 +324,7 @@ function print(s) {
     const r = s.run;
     console.log(`${r.folder}: ${r.sha}${r.dirty ? ' (uncommitted changes)' : ''}, ${r.scenario}, ${r.save.name}`);
     console.log(`  bots ${JSON.stringify(r.bots)}, ${r.warmupMinutes} min warm-up, window ${s.windowMinutes} min`
-        + `; process ${s.processCores} cores, recorder ${s.recorderMainPct} % of main, cold due max ${s.coldDueMax}`);
-    if (s.workerDue) {
-        const due = (x) => `p50 ${x.p50Ms} / p99 ${x.p99Ms} / max ${x.maxMs} ms${x.maxBot ? ` (bot ${x.maxBot.characterId}`
-            + `${x.maxBot.eventWaitMs ? `, ${x.maxBot.eventWaitMs} ms event wait off` : ''})` : ''} over ${x.steps} steps`;
-        console.log(`  worker due (commit past due): steady ${due(s.workerDue.steady)}; boot ${due(s.workerDue.boot)}`
-            + `, drained ${s.workerDue.drainedS ?? '-'} s`);
-    }
+        + `; process ${s.processCores} cores, recorder ${s.recorderMainPct} % of main`);
     const turn = (x) => (x ? `p99 ${x.p99Ms} (median window ${x.p99MedianMs}) / max ${x.maxMs} ms over ${x.windows} windows` : '-');
     console.log(`  turns (loop delay): main ${turn(s.turns.main)}; worker ${turn(s.turns.worker)}`);
     const pauses = (gc) => Object.entries(gc).map(([kind, p]) => `${kind} ${p.perMin} (${p.msPerMin} ms, longest ${p.maxMs} ms)`).join(', ');
@@ -405,12 +346,6 @@ function print(s) {
             + `${p.failedMoves ? `, ${p.failedMoves} failed` : ''}${p.deaths ? `, ${p.deaths} death(s) revived` : ''}`
             + `${p.wanted > p.players ? `; only ${p.players} of ${p.wanted} player(s) spawned` : ''}`);
     }
-    if (s.transitions) {
-        const t = s.transitions, line = (x) => `${x.count} (avg ${x.avgMs} / p95 ${x.p95Ms} / max ${x.maxMs} ms)`;
-        const refused = Object.entries(t.refusals?.reasons || {}).map(([reason, count]) => `${reason} ${count}`).join(', ');
-        console.log(`\ntransitions: cold -> hot ${line(t.activation)}; hot -> cold ${line(t.cooldown)}; handoffs ${t.handoffs}; `
-            + `refused ${t.refusals?.count || 0}${refused ? ` (${refused})` : ''}`);
-    } else if (s.run.scenario === 'hot') console.log('\ntransitions: none recorded (run with --diagnostics)');
     if (s.run.scenario === 'hot' && !s.player) console.log('\nplayer: none in the window: the hot scenario did not start (server.log, "hot scenario")');
     // A short window (a script that ends before a CPU chunk does) has no chunk of its own to show.
     const shown = Object.entries(s.threads).filter(([, t]) => t.minutes > 0 || t.starvedChunks > 0);
@@ -434,7 +369,7 @@ function print(s) {
     }
     const c = s.context, span = (v) => (v ? `${v.start}->${v.end} (max ${v.max})` : '-');
     if (c) {
-        console.log(`\ncontext: hot ${c.load.hotAvg ?? '-'} / cold ${c.load.coldAvg ?? '-'} bots avg, players max ${c.load.playersMax ?? '-'},`
+        console.log(`\ncontext: hot ${c.load.hotAvg ?? '-'} bots avg, players max ${c.load.playersMax ?? '-'},`
             + ` sustained lag max ${c.load.lagSustainedMaxMs ?? '-'} ms; main heap after GC ${span(c.memory.mainHeapAfterGcMb)} MB,`
             + ` geodata ${span(c.memory.geodataMb)} MB, free memory min ${c.memory.freeMemMinMb ?? '-'} MB, major page faults ${c.memory.majorPageFaults}`);
         if (c.memory.mainGc) console.log(`main GC pauses per minute: ${pauses(c.memory.mainGc)}`);
@@ -447,11 +382,10 @@ function print(s) {
         if (d.overBudgetJobs?.length) console.log(`  jobs past the 12 ms drain slice: ${d.overBudgetJobs.slice(0, 6)
             .map(row => `${row.op} ${row.count}x (max since start ${row.maxMs} ms)`).join(', ')}`);
         for (const op of d.operations.slice(0, 6)) console.log(`  ${String(op.runMs).padStart(8)} ms run, ${String(op.waitMs).padStart(8)} ms wait  ${op.count}x ${op.op}`);
-        const q = c.commitQueue, f = c.failures;
-        console.log(`commit queue: depth max ${q.depthMax ?? '-'}, ${q.bytesMaxKb ?? '-'} KB, oldest ${q.oldestMaxMs ?? '-'} ms, paused ${Math.round(100 * q.pausedShare)} % of lines`);
+        const f = c.failures;
         console.log(`failures: worker faults ${f.workerFaults} (${f.faultBots ?? 0} bots held, ${f.quarantinedMax ?? 0} quarantined${f.lastFault ? `; last ${f.lastFault.stage}: ${f.lastFault.reason}` : ''}),`
-            + ` command DB errors ${f.commandDbErrors ?? 0}, afterCommit errors ${f.afterCommitErrors},`
-            + ` swallowed ${f.swallowed ?? 0}${f.swallowedSites && Object.keys(f.swallowedSites).length ? ` ${JSON.stringify(f.swallowedSites)}` : ''}, safety repairs ${JSON.stringify(f.safetyRepairs)}, path queue max ${f.pathQueueMax ?? '-'}`
+            + ` command DB errors ${f.commandDbErrors ?? 0},`
+            + ` swallowed ${f.swallowed ?? 0}${f.swallowedSites && Object.keys(f.swallowedSites).length ? ` ${JSON.stringify(f.swallowedSites)}` : ''}, path queue max ${f.pathQueueMax ?? '-'}`
             + `${f.restarts.length ? `, restarted: ${f.restarts.join(', ')}` : ''}`);
     }
     const m = s.memory, line = (v) => (v ? `${v.start}->${v.end} MB (max ${v.max})` : '-');

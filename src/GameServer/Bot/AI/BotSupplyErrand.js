@@ -1,4 +1,3 @@
-const FailureLog = require('../../../FailureLog');
 const refreshPartyMemberships = require('../../World/PartyMembershipPublication');
 const ItemTemplateIndex = require('../../Item/ItemTemplateIndex');
 const DataCache = invoke('GameServer/DataCache');
@@ -8,7 +7,6 @@ const ServerResponse = invoke('GameServer/Network/Response');
 const TownPathfinder = invoke('GameServer/Bot/AI/TownPathfinder');
 const TownRespawn = invoke('GameServer/World/TownRespawn');
 const WorkflowTelemetry = invoke('GameServer/Bot/AI/BotWorkflowTelemetry');
-const LifeState = invoke('GameServer/Bot/Population/BotLifeState');
 const PurchaseFunding = invoke('GameServer/Bot/Economy/PurchaseFunding');
 
 const MAX_REQUEST_AMOUNT = 5000;
@@ -25,7 +23,7 @@ function itemTemplate(selfId) {
     return ItemTemplateIndex.find(DataCache.items, selfId) || null;
 }
 
-function townDestination(offer, bot, BotAI) {
+function townDestination(offer) {
     if (Number.isFinite(Number(offer?.locX)) && Number.isFinite(Number(offer?.locY)) && Number.isFinite(Number(offer?.locZ))) {
         return { name: offer.town, x: Number(offer.locX), y: Number(offer.locY), z: Number(offer.locZ) };
     }
@@ -48,7 +46,7 @@ function townDestination(offer, bot, BotAI) {
 // at that time.
 function ownsCompanion(session) {
     return session?.supplyErrandHidden === true
-        && (session.supplyErrandPhase === 'cold' || session.supplyErrandPhase === 'shopping');
+        && (session.supplyErrandPhase === 'escaping' || session.supplyErrandPhase === 'shopping');
 }
 
 function hideForSupply(session, bot) {
@@ -160,7 +158,6 @@ function request(session, playerSession, itemSelfId, requestedAmount) {
             announce: false,
             onArrival: () => {
                 session.supplyErrandPhase = 'shopping';
-                BotAI.init?.(session);
                 BotAI.wakeup?.(session, { urgent: true });
             }
         }
@@ -176,15 +173,7 @@ function request(session, playerSession, itemSelfId, requestedAmount) {
         return { ok: false, reason: travel === 'unpaid' ? 'no_travel_fare' : 'unsafe_combat_state' };
     }
     if (travel === 'escape') {
-        session.supplyErrandPhase = 'cold';
-        BotAI.stop?.(session);
-        const workflowId = session.companionShopping.workflowId;
-        Promise.resolve().then(() => LifeState.markCold(session, 'supply_errand')).then((state) => {
-            if (state && session.companionShopping?.workflowId === workflowId) {
-                session.coldLifeState = state;
-                refreshPartyMemberships([session], invoke);
-            }
-        }).catch(error => FailureLog.note('population.mark_cold', error));
+        session.supplyErrandPhase = 'escaping';
     }
     if (invoke('GameServer/Bot/Population/PopulationConfig').developerDiagnostics === true) WorkflowTelemetry.recordSupply(session.companionShopping.workflowId, 'requested', {
         botId: bot.fetchId(),

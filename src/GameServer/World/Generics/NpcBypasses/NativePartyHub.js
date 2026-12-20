@@ -68,7 +68,7 @@ function recruitmentRows(session, hub) {
     const range = finder().LEVEL_RANGES.find(r => r.key === hub.level);
     const role = finder().ROLE_FILTERS.find(r => r.key === hub.role);
     const additional = hub.scope !== 'main';
-    const candidates = finder().catalog(session).filter(c => (!hub.query || c.name.toLowerCase().includes(hub.query.toLowerCase()))
+    const candidates = finder().catalog(session, hub.source === 'clan').filter(c => (!hub.query || c.name.toLowerCase().includes(hub.query.toLowerCase()))
         && (!range || c.level >= range.min && c.level <= range.max)
         && (hub.role === 'all' || (hub.role === 'spoiler' ? c.profession.role === 'spoiler' : role?.roles.includes(c.profession.role)))
         && (hub.source !== 'clan' || sameClan(session, c.subject)));
@@ -96,7 +96,8 @@ function recruitmentRows(session, hub) {
         const owned = ownedIds.has(botId);
         const canInvite = available(c);
         return { id: botId, name: c.name, level: c.level, classId: c.profession.classId,
-            detail: c.profession.className, note: owned ? 'In party' : canInvite ? c.phase === 'hot' ? 'Active' : 'Background' : availability.reasonText,
+            detail: c.profession.className, hunt: c.ad?.partyId,
+            note: c.ad ? require('../../../Bot/AI/PartyFinder').note(c) : owned ? 'In party' : canInvite ? c.phase === 'hot' ? 'Active' : 'Background' : availability.reasonText,
             actions: canInvite ? A.INVITE : 0 };
     });
     return { rows, pages, total: candidates.length };
@@ -170,7 +171,8 @@ async function render(session, message = '') {
     const snapshot = { ...hub, revision, open: true, leader: leader(session), pages: data.pages, total: data.total,
         groupPages, groupTotal: all.length, selectedCount, combat: currentSettings.combatMode,
         movement: selectedGroup?.movement || currentSettings.movementMode,
-        pull: currentSettings.pullMode, loot: currentSettings.lootPickupEnabled !== false, message,
+        pull: currentSettings.pullMode, loot: currentSettings.lootPickupEnabled !== false,
+        message: message || (view.tab === 'recruit' && view.source === 'finder' ? require('../../../Bot/AI/PartyFinder').status(session) : ''),
         busy: !!session.partyHubOperation || !!session.partyPresetOperation,
         canCreate: leader(session) && party().membersForLeader(session).length > 0, saved: data.saved };
     const packet = invoke('GameServer/Network/Response').npcHtml(id(session), Protocol.encode(snapshot, groups, data.rows));
@@ -236,6 +238,10 @@ async function inviteRow(session, hub, row, current) {
         command().handleCommand(session, `.invite-${hub.scope} ${state.name}`, current);
         await selected.pending;
         return command().current(selected) && command().roster(selected).some(member => id(member) === row.id) ? 'Joined.' : 'Unavailable.';
+    }
+    if (row.hunt) {
+        if ((subject.hotBackgroundPartyId || state.party?.partyId) !== row.hunt) return 'Party changed.';
+        return await world().requestJoinBotPartyByName(session, actor, state.name, 'party_hub') ? 'Joined the hunt.' : 'Unavailable.';
     }
     const accepted = hub.source === 'friends'
         ? await world().inviteFriendByName(session, actor, state.name, undefined, 'party_hub_friend', { isCurrent: current })

@@ -7,9 +7,9 @@ const path = require('path');
 const { compare } = require('../scripts/perf/compare');
 
 const summary = (busy, heapEnd, cpuSelf, save = 's1') => ({
-    run: { folder: `run-${busy}`, sha: 'abc', dirty: false, scenario: 'cold', save: { id: save, name: 'w' },
+    run: { folder: `run-${busy}`, sha: 'abc', dirty: false, scenario: 'world', save: { id: save, name: 'w' },
         windowMinutes: 10, warmupMinutes: 5, diagnostics: false },
-    processCores: 0.5, coldDueMax: 0, recorderMainPct: 0.3,
+    processCores: 0.5, recorderMainPct: 0.3,
     threads: { main: { busyPct: busy, gcPct: 1, longTurnsPerMin: 60, longestMs: 300, chunkLongestP95Ms: 250, cpuSelf } },
     memory: { mainHeapUsedMb: { start: 300, end: heapEnd, max: heapEnd }, rssMb: { start: 1000, end: 1000, max: 1000 },
         heaps: {}, growth: {} }

@@ -333,7 +333,7 @@ class Controller extends EventEmitter {
         this.aiTestRun = run;
         this.aiTestAbort = new AbortController();
         this.aiTestFingerprint = this.aiFingerprint(config);
-        this.aiTestPromise = runAiTest(config, { fetcher: this.fetcher, signal: this.aiTestAbort.signal, onProgress: result => {
+        this.aiTestPromise = runAiTest(config, { root: this.state.root, fetcher: this.fetcher, signal: this.aiTestAbort.signal, onProgress: result => {
             if (this.aiTestRun !== run) return;
             this.state.aiTest = result;
             this.publish();

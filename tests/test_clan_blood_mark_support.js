@@ -29,7 +29,7 @@ function seedDatabase() {
     const insertState = seed.prepare(`INSERT INTO bot_life_state(
         characterId, accountName, characterName, level, adena, activity, phase, spotId,
         inventorySummary, statsJson, updatedAt
-    ) VALUES (?, 'bot_pop_blood_support', ?, 60, 100000, 'hunting', 'cold', 'blood-mark-ready', ?, ?, ?)`);
+    ) VALUES (?, 'bot_pop_blood_support', ?, 60, 100000, 'hunting', 'hot', 'blood-mark-ready', ?, ?, ?)`);
     const addBot = (id, classId, name, updatedAt = id) => {
         insertCharacter.run(id, name, classId);
         insertState.run(id, name,

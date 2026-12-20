@@ -165,8 +165,10 @@ function sellingStore(session) {
         && actor.fetchIsOnline?.() !== false && !actor.isDead?.() ? store : null;
 }
 
+const ActorQueries = require('../../World/ActorSpatialQueries');
+
 function privateOffers(selfId, town) {
-    return (World.user?.sessions || []).flatMap((session) => {
+    return ActorQueries.presence(World, 'store').flatMap((session) => {
         const store = sellingStore(session);
         if (!store) return [];
         const physicalTown = () => TownTransitPolicy.townAt(session.actor);
@@ -253,7 +255,7 @@ function bestHotOffer(selfId, options = {}) {
 // never adds a live shop to the cold workers' remote settlement index.
 function liveBuyBoard(town, excludeOwner = 0) {
     const board = AfkTrade.boardIndex(), bids = new Map();
-    for (const session of World.user?.sessions || []) {
+    for (const session of ActorQueries.presence(World, 'store')) {
         const actor = session.actor, store = actor?.fetchPrivateStore?.();
         if (store?.kind !== 'player' || Number(store.storeType) !== 3 || Number(actor.fetchPrivateStoreType?.()) !== 3
             || Number(actor.fetchId()) === Number(excludeOwner) || actor.isDead?.() || actor.fetchIsOnline?.() === false

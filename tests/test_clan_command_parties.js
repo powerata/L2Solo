@@ -9,7 +9,7 @@ const Clans = invoke('GameServer/Clan/ClanService'), Manager = invoke('GameServe
 const World = invoke('GameServer/World/World'), Party = invoke('GameServer/Bot/AI/PartyCompanionService');
 const Availability = invoke('GameServer/Bot/AI/BotAvailability');
 const Parties = invoke('GameServer/Bot/Population/BackgroundPartyState');
-const Coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
+const Coordinator = invoke('GameServer/Bot/Population/EconomyCoordinator');
 const AI = invoke('GameServer/Bot/BotAI');
 const restores = [];
 function patch(object, key, value) { const old = object[key]; restores.push(() => { object[key] = old; }); object[key] = value; }

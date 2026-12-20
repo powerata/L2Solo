@@ -61,9 +61,9 @@ function claim({ one, all, write, row: getRow, now, settleAgreement }, request) 
         payment = settleAgreement(party, proposed);
         const coverage = require('./BackgroundPartyComposition').roleCoverage(dissolve ? []
             : remaining.map(row => ({ stats: SavedStats.merge(row.statsJson, row.mindJson) })));
-        write(`UPDATE bot_background_parties SET memberIdsJson=?,leaderId=?,status=?,nextResolveAt=?,
+        write(`UPDATE bot_background_parties SET memberIdsJson=?,leaderId=?,status=?,
             roleCoverageJson=?,statsJson=?,updatedAt=?,revision=revision+1 WHERE partyId=?`,
-        [proposed.memberIdsJson, leaderId, proposed.status, dissolve ? null : party.nextResolveAt,
+        [proposed.memberIdsJson, leaderId, proposed.status,
             JSON.stringify(coverage), payment.row.statsJson, timestamp, partyId]);
     }
     for (const original of rows) {
@@ -72,7 +72,7 @@ function claim({ one, all, write, row: getRow, now, settleAgreement }, request) 
         let stats = SavedStats.merge(row.statsJson, row.mindJson);
         const checkpoint = stats.constPartySession;
         const released = active || dissolve;
-        let activity = row.activity, spotId = row.spotId, phase = row.phase;
+        let activity = row.activity, spotId = row.spotId;
         if (released) {
             const next = Lifecycle.releaseMember({ characterId: row.characterId, phase: row.phase, activity,
                 spotId, party: { partyId: row.partyId }, stats }, timestamp, 'clan_leader_invite', partyStats.objective);
@@ -86,7 +86,6 @@ function claim({ one, all, write, row: getRow, now, settleAgreement }, request) 
                 saved: { ...checkpoint.saved, partyId: null,
                     fields: { ...checkpoint.saved.fields, backgroundPartyId: null, leaderId: null } } };
             if (!active && checkpoint && !checkpoint.active) {
-                phase = 'cold';
                 activity = 'hunting';
             }
         } else {
@@ -102,10 +101,10 @@ function claim({ one, all, write, row: getRow, now, settleAgreement }, request) 
             stats.leaderId = null;
         }
         const columns = SavedStats.statsColumns(stats);
-        write(`UPDATE bot_life_state SET phase=?,activity=?,partyId=?,spotId=?,nextResolveAt=?,statsJson=?,mindJson=?,
+        write(`UPDATE bot_life_state SET phase=?,activity=?,partyId=?,spotId=?,statsJson=?,mindJson=?,
             updatedAt=?,simulationRevision=simulationRevision+1 WHERE characterId=?`,
-        [active ? 'hot' : phase, activity, released ? null : row.partyId, spotId,
-            active ? null : row.nextResolveAt || timestamp + 1000, columns.statsJson, columns.mindJson, timestamp, row.characterId]);
+        ['hot', activity, released ? null : row.partyId, spotId,
+            columns.statsJson, columns.mindJson, timestamp, row.characterId]);
         changedIds.add(Number(row.characterId));
     }
     // A running clan operation no longer owns the summoned member.

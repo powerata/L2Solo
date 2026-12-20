@@ -12,7 +12,7 @@ const traits = { assertiveness: 1, commitment: 1, ambition: 1, caution: 0 };
 const actor = clanId => ({ fetchId: () => ({ 10: 1, 20: 16, 30: 31 }[clanId]), fetchClanId: () => clanId });
 const command = (own, enemy, action) => War.transition(actor(own), enemy, action, { announce: false });
 const social = { clans: new Map() };
-const states = [1, 2, 3].map(characterId => ({ characterId, accountName: 'bot_ceasefire', phase: 'cold',
+const states = [1, 2, 3].map(characterId => ({ characterId, accountName: 'bot_ceasefire', phase: 'hot',
     activity: 'hunting', spotId: 'home', loc: { locX: 50000, locY: 15000, locZ: -5000 },
     vitals: { hp: 1000, maxHp: 1000, mp: 500, maxMp: 500 }, stats: { clanId: 10 } }));
 const createDirector = () => new ClanWarDirector({ database: DB, clans: Clans, war: War, social,

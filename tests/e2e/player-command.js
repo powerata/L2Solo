@@ -29,9 +29,9 @@ module.exports = {
         const Events = invoke('GameServer/Bot/AI/DecisionEvents');
         const Spots = invoke('GameServer/Bot/AI/SpotService');
         const told = new Set();
-        const crowd = await step('a crowd of cold hunters exists', () => {
+        const crowd = await step('a crowd of live hunters exists', () => {
             const place = world.crowd();
-            if (!place || place.bots < 2) throw new Error(`no crowd of 2+ cold hunters (${JSON.stringify(place)})`);
+            if (!place || place.bots < 2) throw new Error(`no crowd of 2+ live hunters (${JSON.stringify(place)})`);
             return place;
         });
         await step('the player arrives at the crowd', async () => {

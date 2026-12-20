@@ -1,7 +1,7 @@
 'use strict';
 
 // Window runs: the live recorder ([Perf] live) on a fixed world for a bounded time, so two commits
-// can be compared. Scenarios: cold (no player: every bot cold) and hot (src/Perf/HotCrowd: one player
+// can be compared. Scenarios: world (no player) and hot (src/Perf/HotCrowd: one player
 // where the most bots hunt, the crowd around them heated by the normal activation, and a probe of
 // what that player feels). The world is a launcher save (scripts/saved-games.js): `prepare` grows one and
 // saves it, `run` loads a save into its own folder, so the save itself is never touched and every
@@ -136,15 +136,15 @@ async function prepare(flags) {
 
 async function run(flags) {
     geodataDir();
-    const scenario = flags.scenario || 'cold';
-    if (!['cold', 'hot', 'script'].includes(scenario)) throw new Error('Use --scenario=cold|hot|script');
+    const scenario = flags.scenario || 'world';
+    if (!['world', 'hot', 'script'].includes(scenario)) throw new Error('Use --scenario=world|hot|script');
     const script = scenario === 'script' ? path.resolve(ROOT, String(flags.script || '')) : null;
     if (scenario === 'script' && (!flags.script || !fs.existsSync(script))) throw new Error('Use --scenario=script --script=<tests/e2e/name.js>');
     if (!flags.save) throw new Error('Use --save=<id> (node scripts/perf.js saves lists them)');
     const warmup = Number(flags.warmup || 5), minutes = Number(flags.minutes || 10);
     if (!(warmup >= 0) || !(minutes > 0)) throw new Error('Use --warmup=<min> --minutes=<min>');
     // The transition counters and timings live in PopulationMetrics behind developerDiagnostics: on
-    // by default for hot (--diagnostics=false turns it off), off for cold.
+    // by default for hot (--diagnostics=false turns it off), off for world.
     const diagnostics = flags.diagnostics === undefined ? scenario === 'hot' : flags.diagnostics !== 'false';
     const crowd = scenario === 'hot' ? { players: Number(flags.players || 1), route: Number(flags.route || 0),
         routeMinutes: Number(flags['route-minutes'] || 3) } : null;
@@ -162,8 +162,7 @@ async function run(flags) {
         startedAt: new Date().toISOString() };
     fs.writeFileSync(path.join(dir, 'run.json'), `${JSON.stringify(meta, null, 2)}\n`);
     say(`${path.relative(ROOT, dir)}: ${save.name}, bots ${JSON.stringify(bots)}; ${warmup} min warm-up, ${minutes} min window`);
-    // No seeding: the world is the save's, the same rows in every run.
-    const server = startServer(dir, { BOT_POPULATION_SEED_DELAY_MS: String(86400000), L2NODE_PERF_SCENARIO: scenario,
+    const server = startServer(dir, { L2NODE_PERF_SCENARIO: scenario,
         ...(script ? { L2NODE_PERF_SCRIPT: script } : {}),
         ...(diagnostics ? { BOT_DEVELOPER_DIAGNOSTICS: '1' } : {}),
         ...(crowd ? { L2NODE_PERF_PLAYERS: String(crowd.players), L2NODE_PERF_ROUTE: String(crowd.route),

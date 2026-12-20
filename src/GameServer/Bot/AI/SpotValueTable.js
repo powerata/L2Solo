@@ -473,7 +473,7 @@ function load() {
     return table;
 }
 
-// The table for a worker (main: ColdSimulationCoordinator, ClanPlanningCoordinator).
+// The table for a worker (main: EconomyCoordinator, ClanPlanningCoordinator).
 function sharedDescriptor() {
     load();
     return shared;

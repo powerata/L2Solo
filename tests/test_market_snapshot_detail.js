@@ -1,4 +1,5 @@
 const assert = require('assert');
+process.env.BOT_GLOBAL_MARKET = 'true';
 
 require('../src/Global');
 
@@ -107,7 +108,7 @@ const book = MarketSnapshot.afkStores([
 assert.strictEqual(book[0].kind, 'buy_ad');
 assert.strictEqual(book[0].loc, null);
 assert.strictEqual(book[0].expiresAt, now + 1000);
-assert.strictEqual(book[1].loc.locX, 15000);
+assert.strictEqual(book[1].loc, null);
 const publicBook = MarketSnapshot.buildDetail({ states, stores: [...book, stores[2]], transactions, now, itemsById });
 assert.deepStrictEqual(publicBook.items[0].publicDemand, {
     offers: 2, units: 25, reservedUnits: 3, conditionalUnits: 22, towns: { Giran: 22, Dion: 3 }
@@ -151,9 +152,15 @@ const originalUser = World.user;
     Database.fetchAfkTradeShops = () => Promise.resolve([]);
     World.user = { sessions: [] };
     Config.globalMarket = true;
+    const shop = { id: 82, ownerId: 31, ownerAccount: 'bot_miner', town: 'Elven Village',
+        locX: 10, locY: 20, locZ: 30, storeType: 1, lines: [{ selfId: 1864, count: 1, price: 99 }] };
+    const location = account => MarketSnapshot.afkStores([{ ...shop, ownerAccount: account }], itemsById)[0].loc;
+    assert.strictEqual(location(shop.ownerAccount), null);
+    assert.equal(location('player').locX, 10);
     assert.deepStrictEqual((await MarketSnapshot.detail()).stores, []);
     assert.deepStrictEqual(MarketSnapshot.snapshot().fixed, { wts: 0, wtb: 0 });
     Config.globalMarket = false;
+    assert.equal(location(shop.ownerAccount).locX, 10);
     const liveDetail = await MarketSnapshot.detail();
     assert(liveDetail.stores.some((store) => store.source === 'fixed'), 'the live market endpoint must include fixed traders');
     assert(liveDetail.items.some((item) => item.selfId === 1864), 'the live market endpoint must merge active planned demand');

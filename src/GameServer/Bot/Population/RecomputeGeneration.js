@@ -11,7 +11,7 @@ const SHA = /^[a-f0-9]{40}$/;
 // (EconomyContext.captureEventProof). A held build is served only under the
 // identity it was built with. local: the code has no published identity (a
 // branch checkout, or no checkout and no install marker): the identity is this process's own (main
-// makes it, the worker gets it with the rest, ColdSimulationCoordinator), so
+// makes it, the worker gets it with the rest, EconomyCoordinator), so
 // held builds hold within the process, but no proof outlives it (restorable).
 function configure(value) {
     initialized = true;

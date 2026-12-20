@@ -89,8 +89,8 @@ async function stored() {
     // The leader's step that ran on a copy of the row taken before the pending
     // join writes the row blind: the pending join outlives it; a step that
     // read the pending join answers it and writes the row without it.
-    const { ColdSimulationCoordinator } = require('../src/GameServer/Bot/Population/ColdSimulationCoordinator');
-    const coordinator = new ColdSimulationCoordinator();
+    const { EconomyCoordinator } = require('../src/GameServer/Bot/Population/EconomyCoordinator');
+    const coordinator = new EconomyCoordinator();
     coordinator.step = async (name, owner, work) => name === 'party' ? work() : undefined;
     const workerCopy = { ...Parties.find('material-recruit') };
     workerCopy.stats = { ...workerCopy.stats }; delete workerCopy.stats.pendingRecruits;

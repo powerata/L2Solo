@@ -34,7 +34,7 @@ async function main() {
             .run(id, `Membership${index}`, index < 3 ? clanId : 0);
         seed.prepare(`INSERT INTO bot_life_state(characterId,accountName,characterName,level,activity,phase,partyId,
             locX,locY,locZ,hp,mp,maxHp,maxMp,inventorySummary,statsJson,updatedAt)
-            VALUES (?,'bot_membership_test',?,20,'hunting','cold',?,100,100,0,321,123,500,250,?,?,1)`)
+            VALUES (?,'bot_membership_test',?,20,'hunting','hot',?,100,100,0,321,123,500,250,?,?,1)`)
             .run(id, `Membership${index}`, index < 2 ? 'old-personal' : index === 2 ? 'clan-production' : null,
                 JSON.stringify(inventory), JSON.stringify({ classId: 4, generatedCold: true,
                     clanId: index === 1 || index === 2 ? clanId : 0,

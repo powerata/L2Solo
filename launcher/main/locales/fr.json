@@ -274,6 +274,7 @@
     "Participation": "Participation",
     "Schedule": "Calendrier",
     "Provider connection": "Connexion au fournisseur",
+    "DeepSeek Flash": "DeepSeek Flash",
     "Models": "Modèles",
     "Clan AI features": "Fonctions d’IA des clans",
     "Model responses": "Réponses du modèle",
@@ -634,21 +635,17 @@
       "label": "Enchantement maximal des bijoux",
       "description": "Niveau maximal autorisé pour les bijoux. La valeur 0 désactive ce plafond."
     },
+    "BotPopulation.globalMarket": {
+      "label": "Marché mondial",
+      "description": "Permet les échanges entre villes. Redémarrez le serveur après toute modification."
+    },
+    "BotPopulation.marketFeePercent": {
+      "label": "Commission du marché",
+      "description": "Pourcentage prélevé sur chaque vente."
+    },
     "BotPopulation.maxPlayingPopulation": {
       "label": "Population maximale de bots",
-      "description": "Nombre cible de bots dynamiques actifs et simulés en arrière-plan, hors services fixes. La limite est de 2000. Un objectif élevé consomme davantage de mémoire et de CPU."
-    },
-    "BotPopulation.starterBotsPerRace": {
-      "label": "Bots initiaux par race",
-      "description": "Moyenne par race à chaque vague. Un total de cinq fois ce nombre est réparti entre les régions de départ selon la répartition des classes."
-    },
-    "BotPopulation.generatedColdBatchSize": {
-      "label": "Bots d’arrière-plan par lot",
-      "description": "Nombre maximal de bots générés examinés par lot de peuplement. Les grands lots peuplent le monde plus vite et augmentent la charge au démarrage."
-    },
-    "BotPopulation.generatedColdSeedDelayMs": {
-      "label": "Intervalle entre les vagues",
-      "description": "Délai en millisecondes entre deux vagues de peuplement. Il détermine à quelle vitesse un nouveau monde atteint la population cible."
+      "description": "Objectif de 0 à 1 000 aventuriers actifs. Les services fixes sont comptés séparément. Réduire ce nombre conserve les personnages existants."
     },
     "BotPopulation.pvpAggression": {
       "label": "Agressivité JcJ",
@@ -881,6 +878,22 @@
     "Sieges.durationMinutes": {
       "label": "Durée du siège (minutes)",
       "description": "Durée programmée en minutes des nouveaux sièges."
+    },
+    "AI.monthlyUsd": {
+      "label": "Plafond mensuel (USD)",
+      "description": "Total par mois UTC. La stratégie peut aussi utiliser le solde disponible."
+    },
+    "AI.diplomacyUsd": {
+      "label": "Diplomatie (USD)",
+      "description": "Plafond mensuel pour les guerres et les alliances."
+    },
+    "AI.chatUsd": {
+      "label": "Discussion (USD)",
+      "description": "Plafond mensuel pour les discussions et les tests de l’API."
+    },
+    "AI.strategyThinking": {
+      "label": "Raisonnement stratégique",
+      "description": "Active le raisonnement pour choisir un objectif du clan et augmente le coût en jetons."
     },
     "AI.enabled": {
       "label": "Activer l’IA",

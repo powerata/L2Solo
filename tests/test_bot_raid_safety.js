@@ -8,7 +8,8 @@ const BotRaidSafety = invoke('GameServer/Bot/AI/BotRaidSafety');
 const BackgroundPartyState = invoke('GameServer/Bot/Population/BackgroundPartyState');
 const BotAI = invoke('GameServer/Bot/BotAI');
 const PartyAwareness = invoke('GameServer/Bot/AI/PartyAwareness');
-const PartyClassTactics = invoke('GameServer/Bot/AI/PartyClassTactics');
+const LiveCombat = invoke('GameServer/Bot/CombatAI/LiveCombat');
+const Skill = invoke('GameServer/Model/Skill');
 const SpotService = invoke('GameServer/Bot/AI/SpotService');
 const BotHuntingTargetPolicy = invoke('GameServer/Bot/AI/BotHuntingTargetPolicy');
 const FleeingState = invoke('GameServer/Bot/AI/States/FleeingState');
@@ -36,10 +37,15 @@ function actor(id, options = {}) {
         fetchAttackable: () => options.attackable === true,
         fetchIsRaidBoss: () => options.raidBoss === true,
         fetchDestId: () => options.targetId,
+        setDestId: id => { options.targetId = id; },
+        fetchMostHated: options.attackable ? () => null : undefined,
         fetchIsOnline: () => true,
         isDead: () => false,
         state: {
             fetchDead: () => false,
+            fetchAnimated: () => false,
+            fetchSeated: () => false,
+            fetchPickinUp: () => false,
             fetchTowards: () => false,
             fetchHits: () => options.hits === true,
             fetchCasts: () => options.casts === true,
@@ -119,14 +125,14 @@ assert.strictEqual(BotHuntingTargetPolicy.canHunt({ model: { template: { title: 
 assert.strictEqual(BotRaidSafety.isProtectedRaidEntity(boss), true, 'a live raid boss must be protected');
 assert.strictEqual(BotRaidSafety.isProtectedRaidEntity(minion), true, 'a live linked raid minion must be protected');
 assert.strictEqual(BotRaidSafety.isProtectedRaidEntity({ selfId: 10002 }), true,
-    'a cold raid minion template must be protected without a live boss object');
+    'a raid minion template must be protected without a live boss object');
 assert.strictEqual(BotRaidSafety.isProtectedRaidEntity({ template: { kind: 'Boss' } }), true,
     'legacy grandboss templates must be protected even without a raidBoss flag');
 assert.strictEqual(BotRaidSafety.isProtectedRaidEntity(regular), false, 'ordinary monsters must remain eligible');
 assert.strictEqual(BotHuntingTargetPolicy.isSiegeGuard(siegeGuard), true,
     'runtime castle defenders must retain their sourced siege identity');
 assert.strictEqual(BotHuntingTargetPolicy.isSiegeGuard({ clan: { clanName: 'Door, Oren Siege' } }), true,
-    'cold castle-defender records must retain their sourced siege identity');
+    'castle-defender templates must retain their sourced siege identity');
 assert.strictEqual(BotHuntingTargetPolicy.canHunt({ template: { name: 'Oren Royal Gatekeeper' } }), false,
     'misclassified castle teleporters must not keep castle sectors in the hunting atlas');
 assert.strictEqual(BotHuntingTargetPolicy.canHunt({ template: { kind: 'Boss', name: 'Antharas' } }), false,
@@ -215,13 +221,24 @@ assert(!indexedIds.includes(raidRow.selfId), 'raid bosses must not create bot hu
 assert(!indexedIds.includes(raidMinionId), 'raid minions must not create bot hunting grounds');
 assert(!indexedIds.includes(siegeGuard.fetchSelfId()), 'castle guards must not create bot hunting grounds');
 assert(!indexedIds.includes(5070), 'quest monsters must not contribute targets, density or standalone hunting grounds');
-const ColdCombatProfile = invoke('GameServer/Bot/Population/ColdCombatProfile');
-const questOnly = { npcEntries: [{ selfId: 5070, count: 7 }] };
-assert.strictEqual(ColdCombatProfile.npcForSpot(questOnly, () => 0), null,
-    'a saved quest-only spot must offer no new cold farming target');
-assert.strictEqual(ColdCombatProfile.npcForSpot({ npcEntries: [...questOnly.npcEntries,
-    { selfId: fieldMobs[0], count: 1 }] }, () => 0, { preferredNpcId: 5070 }).selfId, fieldMobs[0],
-    'an old preferred quest target must yield to ordinary prey on a mixed spot');
+const Hunting = invoke('GameServer/Bot/AI/States/HuntingState');
+const Geo = invoke('GameServer/Geodata/GeodataEngine');
+const visible = Geo.canWalkStraight;
+const hunter = { ...actor(5010), fetchCollectivePAtk: () => 1000, fetchCollectiveMAtk: () => 100,
+    fetchCollectivePDef: () => 1000, fetchMaxHp: () => 10000, skillset: { skills: [] } };
+const hunting = { actor: hunter, plan: 'hunting', activationEconomyDecision: { activity: { activity: 'hunting', npcId: 5070 } } };
+try {
+    Geo.canWalkStraight = () => true;
+    World.fetchNpcsInRadius = () => [questMonster];
+    assert.strictEqual(Hunting.findPreferredMonster(hunting, hunter, 2000), null,
+        'a quest-only spot offers no live farming target');
+    World.fetchNpcsInRadius = () => [questMonster, boss, minion, siegeGuard, regular];
+    assert.strictEqual(Hunting.findPreferredMonster(hunting, hunter, 2000), regular,
+        'an old preferred quest target yields to ordinary prey on a mixed spot');
+} finally {
+    World.fetchNpcsInRadius = originalFetchNpcsInRadius;
+    Geo.canWalkStraight = visible;
+}
 const indexedCrumaInterior = SpotService.findCurrentSpot({ locX: 18000, locY: 111000, locZ: -12096 });
 const indexedCrumaSurface = SpotService.findCurrentSpot({ locX: 18000, locY: 111000, locZ: -3000 });
 assert.strictEqual(indexedCrumaInterior?.id, '3_18:cruma_tower',
@@ -236,10 +253,10 @@ World.npc = fixtureNpc;
 SpotService.reset();
 
 const tank = actor(5100, { classId: 5, hp: 500, maxHp: 1000, pDef: 500, heavyArmor: true });
-const heavyFighter = actor(5101, { classId: 1, hp: 1000, maxHp: 1000, pDef: 600, heavyArmor: true });
-const mage = actor(5102, { classId: 10, hp: 700, maxHp: 700, mp: 900, maxMp: 1000, pDef: 200 });
+const heavyFighter = actor(5101, { classId: 1, hp: 1000, maxHp: 1000, pDef: 600, heavyArmor: true, locX: 100 });
+const mage = actor(5102, { classId: 12, hp: 700, maxHp: 700, mp: 900, maxMp: 1000, pDef: 200 });
 const tankSession = { actor: tank, partyCompanion: true, followPlayerSession: leaderSession };
-const heavySession = { actor: heavyFighter, partyCompanion: true, followPlayerSession: leaderSession };
+const heavySession = { actor: heavyFighter, botSession: true, partyCompanion: true, followPlayerSession: leaderSession };
 const mageSession = { actor: mage, partyCompanion: true, followPlayerSession: leaderSession };
 boss.model = { raidBoss: true, raidAttackers: new Set() };
 boss.fetchDestId = () => undefined;
@@ -314,12 +331,18 @@ assert.strictEqual(BotRaidSafety.canEngagePlayerPartyRaid(heavySession, boss, le
 assert.strictEqual(BotRaidSafety.canEngagePlayerPartyRaid(mageSession, minion, leaderSession), true,
     'raid minions become valid party combat and control targets after the pull');
 const raidAttacks = [];
+// An opener who holds the boss releases damage dealers. Keep the adds
+// off the field until the separate target-priority checks below.
+const withAdds = World.npc.spawns;
+World.npc.spawns = [boss, regular, staleBoss];
+boss.fetchDestId = () => tank.fetchId();
 assert.strictEqual(BotAI.executeCombat(heavySession, heavyFighter, boss, {
     attackExec(_session, _actor, data) { raidAttacks.push(data); },
     skillExec() {}
 }, { playerPartyRaidLeaderSession: leaderSession }), true,
 'the final combat guard must admit an explicitly engaged player-party raid');
 assert.strictEqual(raidAttacks[0]?.id, boss.fetchId(), 'authorized party combat must reach the selected raid boss');
+World.npc.spawns = withAdds;
 assert.strictEqual(PartyAwareness.findThreatTargetingParty(leaderSession).type, 'npc',
     'an engaged raid boss must flow through standard party combat rather than raid escape');
 assert.strictEqual(PartyAwareness.leaderCombatTargetId(leaderSession), null,
@@ -340,46 +363,39 @@ EffectStore.remove(minion, 'sleep');
 delete tankSession.incomingThreatId;
 delete tankSession.incomingThreatAt;
 
-const sleepSkill = {
-    fetchSelfId: () => 1069,
-    fetchConsumedMp: () => 20
-};
-mage.skillset = { fetchSkill: (id) => Number(id) === 1069 ? sleepSkill : null };
-const control = PartyClassTactics.supportCrowdControl(mage, [boss, minion], { primaryTargetId: boss.fetchId() });
-assert.strictEqual(control?.target, minion, 'a mage must use learned single-target sleep on a raid minion add');
-assert.strictEqual(control?.skill, sleepSkill, 'raid add control must use the mage actual learned skill');
-const autonomousOwner = {};
-let autonomousPlan = BotRaidSafety.botClanRaidCombatPlan(autonomousOwner, boss);
-assert.strictEqual(autonomousPlan.focusMinion, minion,
-    'an autonomous raid must deterministically keep one minion as the shared damage focus');
+const learned = selfId => new Skill({ selfId, level: 1, passive: false, mp: 10, distance: 600 });
+mage.skillset = { skills: [learned(1069)] };
+const debuffer = { actor: actor(5103, { classId: 36, level: 50, locX: 100, mp: 500, maxMp: 500 }), botSession: true };
+debuffer.actor.skillset = { skills: [learned(122)] };
+const team = [tankSession, heavySession, mageSession, debuffer];
+boss.fetchMostHated = () => tank;
+secondMinion.fetchDestId = () => tank.fetchId();
+const raidPlan = BotRaidSafety.botClanRaidCombatPlan(tankSession, boss);
+assert.deepStrictEqual(raidPlan.minions, [minion, secondMinion], 'the live raid index gathers both adds under their boss');
+const now = Date.now();
+function choose(session, plan = raidPlan, at = now) {
+    return LiveCombat.plan(session, { owner: tankSession, members: team, tank, raidPlan: plan, now: at }).command;
+}
+assert.strictEqual(choose(heavySession).targetId, minion.fetchId(), 'damage dealers focus the nearer add');
+const control = choose(mageSession);
+assert.deepStrictEqual([control.action, control.skillId, control.targetId], ['cast', 1069, secondMinion.fetchId()],
+    'the mage uses learned sleep on the unfocused add');
 EffectStore.apply(minion, { key: 'sleep', id: 1069, category: 'sleep', type: 'debuff', duration: 30000 });
-autonomousPlan = BotRaidSafety.botClanRaidCombatPlan(autonomousOwner, boss);
-assert.strictEqual(autonomousPlan.focusMinion, secondMinion,
+assert.strictEqual(choose(heavySession).targetId, secondMinion.fetchId(),
     'hard-controlling the old focus must move damage to another add instead of waking it');
-assert.deepStrictEqual(autonomousPlan.controlTargets, [minion],
-    'the sleeping add must remain outside the party focus list');
+assert.notStrictEqual(choose(mageSession).targetId, minion.fetchId(), 'control does not target an already sleeping add');
 EffectStore.remove(minion, 'sleep');
 
-const weaknessSkill = {
-    fetchSelfId: () => 1160,
-    fetchPassive: () => false,
-    fetchConsumedMp: () => 20,
-    fetchConsumedHp: () => 0,
-    fetchTargetKind: () => 'enemy',
-    fetchSkillType: () => 'effect',
-    fetchDistance: () => 600,
-    fetchLevel: () => 1,
-    fetchSemantic: () => ({ effect: 'weakness', effectType: 'debuff', skillType: 'effect', target: 'enemy' })
-};
-const controlSkillset = mage.skillset;
-mage.skillset = { skills: [weaknessSkill], fetchSkills: () => [weaknessSkill], fetchSkill: () => null };
-const weakness = PartyClassTactics.raidDebuffAction(mage, [boss], { primaryTargetId: boss.fetchId() });
-assert.strictEqual(weakness?.skill, weaknessSkill, 'a learned single-target debuff must be usable on the raid boss');
-assert.strictEqual(PartyClassTactics.raidDebuffAction(mage, [boss], {
-    primaryTargetId: boss.fetchId(),
-    canAttempt: () => false
-}), null, 'the shared retry claim must suppress repeated resisted debuff attempts');
-mage.skillset = controlSkillset;
+const bossOnly = { boss, minions: [] };
+const hex = choose(debuffer, bossOnly);
+assert.deepStrictEqual([hex.action, hex.skillId, hex.targetId], ['cast', 122, boss.fetchId()],
+    'a trained debuffer weakens the boss once the tank has secured it');
+const other = { actor: actor(5104, { classId: 36, level: 50 }), botSession: true };
+other.actor.skillset = { skills: [learned(122)] };
+team.push(other);
+invoke('GameServer/Bot/CombatAI/input/LiveCasts').record(other.actor, boss, other.actor.skillset.skills[0], hex, now);
+assert.notStrictEqual(choose(debuffer, bossOnly, now + 1).skillId, 122, 'a pending party cast suppresses duplicate Hex');
+assert.strictEqual(choose(debuffer, bossOnly, now + 1000).skillId, 122, 'a failed cast eventually permits a retry');
 assert.strictEqual(BotRaidSafety.hasControlledRaidMinion(boss), false,
     'ordinary raid combat must keep the standard area-damage policy before an add is controlled');
 EffectStore.apply(minion, { key: 'root', id: 1208, type: 'debuff', durationMs: 10000, rooted: true });
@@ -387,9 +403,12 @@ assert.strictEqual(BotRaidSafety.hasControlledRaidMinion(boss), false,
     'root alone must not be treated as hard control because the minion can still attack and cast');
 assert.strictEqual(PartyAwareness.findThreatTargetingParty(leaderSession)?.actor, minion,
     'a rooted raid minion that can still attack must remain a combat threat');
-assert.strictEqual(PartyClassTactics.supportCrowdControl(mage, [boss, minion], { primaryTargetId: boss.fetchId() })?.target, minion,
-    'hard control may still be applied to a merely rooted add');
 EffectStore.remove(minion, 'root');
+EffectStore.apply(secondMinion, { key: 'root', id: 1208, type: 'debuff', durationMs: 10000, rooted: true });
+const rooted = choose(mageSession);
+assert.deepStrictEqual([rooted.skillId, rooted.targetId], [1069, secondMinion.fetchId()],
+    'hard control may still be applied to a merely rooted add');
+EffectStore.remove(secondMinion, 'root');
 EffectStore.apply(minion, { key: 'sleep', id: 1069, category: 'sleep', type: 'debuff', duration: 30000 });
 assert.strictEqual(BotRaidSafety.hasControlledRaidMinion(boss), true,
     'area damage must be suppressed while a linked raid minion is under hard control');

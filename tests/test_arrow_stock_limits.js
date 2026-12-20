@@ -1,4 +1,5 @@
 'use strict';
+process.env.BOT_GLOBAL_MARKET = 'false'; // Conditional ammunition bids settle at a meeting.
 const assert = require('node:assert/strict'), fs = require('node:fs');
 require('./helpers/databaseIsolation');
 const fixture = require('./helpers/isolatedSocialDatabase')('arrow-stock-limits');
@@ -142,7 +143,7 @@ async function run() {
         await Afk.publishBot(seller.characterId, { storeType: 1, title: 'Arrows', town: 'Giran', ...point,
             appearance: { model: character }, lines: [{ objectId: source.id, selfId: 1342, name: 'Fine Steel Arrow',
                 count: 50, price: 2, enchant: 0, stackable: true }] });
-        const shop = Afk.findOwnerProjection(seller.characterId).shop;
+        const shop = Afk.findOwnerShop(seller.characterId);
         await assert.rejects(DB.buyFromAfkTradeShop(buyer.characterId, { shopId: shop.id || shop.shopId,
             lineId: shop.lines[0].id, ownerId: seller.characterId, amount: 2 }), /arrow_stock_limit/);
         assert.equal(await amount(buyer.characterId, 1342), 1999);

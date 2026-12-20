@@ -24,26 +24,31 @@ const world = {
             .sort((a, b) => a.distance - b.distance).map(row => row.npc);
     },
 
-    // Every bot's life state (BotLifeState, the cold truth and the hot rows), and those near a place.
     bots() {
-        return invoke('GameServer/Bot/Population/BotLifeState').everyState();
+        return invoke('GameServer/Bot/BotManager').sessions.filter(s => s.actor && !s.populationStaging)
+            .map(({ actor, plan, hotBackgroundPartyId, currentSpot }) => ({
+                characterId: actor.fetchId(), level: actor.fetchLevel(), phase: 'hot', activity: plan,
+                party: hotBackgroundPartyId ? { partyId: hotBackgroundPartyId } : null,
+                spotId: currentSpot?.id, name: actor.fetchName(),
+                loc: { locX: actor.fetchLocX(), locY: actor.fetchLocY(), locZ: actor.fetchLocZ() }
+            }));
     },
 
     botsNear(loc, radius) {
         return this.bots().filter(state => state.loc && Math.hypot(state.loc.locX - loc.locX, state.loc.locY - loc.locY) <= radius);
     },
 
-    // The fullest place of cold hunters (HotCrowd's own choice of a crowd), optionally at least
+    // The fullest place of live hunters (HotCrowd's own choice of a crowd), optionally at least
     // `beyond` from a place.
     crowd({ awayFrom = null, beyond = 0 } = {}) {
         return invoke('Perf/HotCrowd').crowdLocations(this.bots(), 1000)
             .find(place => !awayFrom || Math.hypot(place.locX - awayFrom.locX, place.locY - awayFrom.locY) >= beyond) || null;
     },
 
-    // The cold worker's fault and the commit queue's afterCommit error counts (always on).
+    // Economy and database failures during the scenario.
     failures() {
-        const snapshot = invoke('GameServer/Bot/Population/ColdSimulationCoordinator').snapshot();
-        return { workerFaults: snapshot.failures?.workerFaults || 0, afterCommitErrors: snapshot.queue?.failures?.afterCommitErrors || 0 };
+        const snapshot = invoke('GameServer/Bot/Population/EconomyCoordinator').snapshot();
+        return { workerFaults: snapshot.failures?.workerFaults || 0, commandDbErrors: snapshot.failures?.commandDbErrors || 0 };
     }
 };
 

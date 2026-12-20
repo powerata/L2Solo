@@ -3,6 +3,7 @@
 // a player's AFK buy shop pays the escrow from its wallet and a bot seller
 // fills it through its own sale decision. Bot buy ads are funded-only and
 // settle at meetings (tests/test_board_trade_meeting.js).
+process.env.BOT_GLOBAL_MARKET = 'false'; // Includes the fixed village buyers.
 const assert = require('assert');
 const fs = require('fs');
 require('./helpers/databaseIsolation');
@@ -21,7 +22,6 @@ const BuyStoreService = invoke('GameServer/Bot/Economy/ColdMarketBuyStoreService
 const MarketSnapshot = invoke('GameServer/Bot/Economy/MarketSnapshot');
 const MarketTelemetry = invoke('GameServer/Bot/Economy/MarketTelemetry');
 const World = invoke('GameServer/World/World');
-const MarketTownPolicy = invoke('GameServer/Bot/Economy/MarketTownPolicy');
 
 function clean() { fs.rmSync(fixture.directory, { recursive: true, force: true }); }
 

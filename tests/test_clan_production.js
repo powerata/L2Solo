@@ -36,7 +36,7 @@ async function main() {
             .run(id, `Production${index}`, classId);
         seed.prepare(`INSERT INTO bot_life_state(characterId,accountName,characterName,level,activity,phase,
             locX,locY,locZ,hp,mp,maxHp,maxMp,inventorySummary,statsJson,updatedAt)
-            VALUES (?,'bot_production_test',?,62,'hunting','cold',100,100,0,1000,1000,1000,1000,'{}',?,1)`)
+            VALUES (?,'bot_production_test',?,62,'hunting','hot',100,100,0,1000,1000,1000,1000,'{}',?,1)`)
             .run(id, `Production${index}`, JSON.stringify({ classId, generatedCold: true }));
     }
     seed.close();

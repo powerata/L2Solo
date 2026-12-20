@@ -43,7 +43,7 @@ async function workerQuote() {
         loaded.filename = workerData.workerPath; loaded.paths = Module._nodeModulePaths(path.dirname(workerData.workerPath));
         loaded._compile(fs.readFileSync(workerData.workerPath, 'utf8') + workerData.observer, workerData.workerPath);
     `, { eval: true, workerData: { workerEpoch: 'static-shot-supply', sharedGeodata: Geodata.sharedDescriptor(),
-        observer, workerPath: path.resolve(__dirname, '../src/GameServer/Bot/Population/ColdSimulationWorker.js') } });
+        observer, workerPath: path.resolve(__dirname, '../src/GameServer/Bot/Population/EconomyWorker.js') } });
     try {
         return await new Promise((resolve, reject) => {
             const timer = setTimeout(() => reject(Error('static shot worker quote timeout')), 30000);

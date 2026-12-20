@@ -6,7 +6,7 @@ const DataCache = invoke('GameServer/DataCache');
 const ProgressionRates = invoke('GameServer/ProgressionRates');
 const BackgroundDropResolver = invoke('GameServer/Bot/Population/BackgroundDropResolver');
 const BackgroundResolver = invoke('GameServer/Bot/Population/BackgroundResolver');
-const BackgroundPartyResolver = invoke('GameServer/Bot/Population/BackgroundPartyResolver');
+
 
 DataCache.init();
 
@@ -80,16 +80,6 @@ assert.strictEqual(result.materialize.items[0].selfId, 1121);
 assert.strictEqual(result.materialize.items[0].name, "Apprentice's Shoes");
 assert.strictEqual(result.materialize.items[0].kind, 'Armor.Wear');
 assert.strictEqual(result.materialize.adena, 7, 'cold combat must roll the exact NPC Adena group');
-
-const partyResult = BackgroundPartyResolver.resolve({
-    party: { partyId: 'drop_party', cohesion: 1, risk: 0, roleCoverage: {} },
-    members: [{ ...state, characterId: 72 }, { ...state, characterId: 73 }],
-    spot,
-    elapsedMs: 10000,
-    rng: () => 0
-});
-const partyItems = partyResult.memberResults.flatMap((entry) => entry.result.materialize.items);
-assert.strictEqual(partyItems[0].selfId, 1121, 'party rewards should use the same real drop data');
 
 const originalRewards = DataCache.npcRewards, originalNpcs = DataCache.npcs;
 try {

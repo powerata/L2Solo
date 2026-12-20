@@ -26,7 +26,7 @@ function seedDatabase() {
             VALUES (?, 'bot_pop_wallet', ?, 4, 0, 40, 1000, 1000, 0, 0, 0, 0, 83400, 148600, -3400)`).run(id, `Wallet${id}`);
         seed.prepare(`INSERT INTO bot_life_state(characterId, accountName, characterName, level, adena, activity, phase,
             inventorySummary, statsJson, updatedAt)
-            VALUES (?, 'bot_pop_wallet', ?, 40, 1000000, 'hunting', 'cold', ?, ?, 1)`).run(id, `Wallet${id}`,
+            VALUES (?, 'bot_pop_wallet', ?, 40, 1000000, 'hunting', 'hot', ?, ?, 1)`).run(id, `Wallet${id}`,
             JSON.stringify({ '57': { selfId: 57, name: 'Adena', amount: 1000000 } }),
             JSON.stringify({ generatedCold: true, classId: 4 }));
         seed.prepare(`INSERT INTO items(selfId, name, amount, enchant, equipped, slot, characterId)
@@ -50,6 +50,8 @@ async function main() {
     options.default.Database.path = path.relative(rootDir, databasePath);
     options.default.Database.historyPath = `${databasePath}.history`;
     Database.init();
+    const World = invoke('GameServer/World/World');
+    const lookup = World.registeredActorById;
     await Database.initClanHalls(); // creates the dues cursor table, as the server start does
     try {
         const created = await Database.createAutonomousClan({
@@ -60,18 +62,24 @@ async function main() {
         await Database.execute(['UPDATE clans SET level = 1 WHERE id = ?', [created.clanId]]);
         // The hourly dues of a level-one clan: a one-off investment from the
         // member's savings into the clan warehouse.
+        const Backpack = invoke('GameServer/Actor/Backpack');
+        const backpack = new Backpack({ id: ids[1], items: await Database.fetchItems(ids[1]), paperdoll: {} });
+        const actor = { backpack, fetchId: () => ids[1], fetchClanId: () => created.clanId };
+        World.registeredActorById = id => id === ids[1] ? { session: { actor }, actor } : null;
         const result = await Database.settleClanDues({ clanId: created.clanId, characterId: ids[1], rate: 0.2, investFraction: 0.5 });
         assert.strictEqual(result.ok, true, result.code);
         assert(result.amount > 0, 'the member pays into the level fund');
         const [warehouse] = await Database.execute(['SELECT amount FROM clan_warehouse_items WHERE clanId = ? AND selfId = 57', [created.clanId]]);
         assert.strictEqual(Number(warehouse.amount), result.amount);
         const left = 1000000 - result.amount;
+        assert.equal(backpack.fetchItemFromSelfId(57).fetchAmount(), left);
         assert.deepStrictEqual(await wallet(ids[1]), { column: left, summary: left, items: left },
             'a level-one contribution must leave the payer\'s wallet column, summary and items equal');
         assert.deepStrictEqual(await wallet(ids[2]), { column: 1000000, summary: 1000000, items: 1000000 },
             'other members are untouched');
         console.log('Clan warehouse contribution wallet checks passed');
     } finally {
+        World.registeredActorById = lookup;
         await Database.close();
         removeDatabaseFiles();
     }

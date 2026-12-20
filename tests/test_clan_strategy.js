@@ -95,6 +95,8 @@ async function main() {
         assert(!Policy.shouldReview(steady, steadySnapshot, steadyProgress, now + stallMs - 1));
         assert(Policy.shouldReview(steady, steadySnapshot, steadyProgress, now + stallMs));
         assert(!Policy.shouldReview({ ...steady, lastStallReviewAt: now + stallMs }, steadySnapshot, steadyProgress, now + stallMs + 1));
+        assert(Policy.shouldReview({ ...steady, lastStallReviewAt: now + stallMs }, steadySnapshot, steadyProgress, now + 2 * stallMs),
+            'keeping a stalled goal once must not prevent the next review');
         const progress = Observer.compactClanStrategy(clan.state.strategy);
         assert.equal(progress.label, 'Build the treasury');
         assert(progress.percent > 0 && progress.percent < 100);

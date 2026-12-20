@@ -59,7 +59,7 @@ function candidateReady(s, timestamp = Date.now()) {
 }
 
 function available(s, timestamp = Date.now(), preparationId = null) {
-    return !!s?.accountName && s.phase === 'cold' && Number(s.level) >= 20
+    return !!s?.accountName && s.phase === 'hot' && Number(s.level) >= 20
         && !BASE_CLASSES.has(Number(s.classId ?? s.stats?.classId))
         && ['hunting', 'resting', 'party_wait'].includes(s.activity)
         && !s.party?.partyId && !s.partyId && Number(s.vitals?.hp) > 0

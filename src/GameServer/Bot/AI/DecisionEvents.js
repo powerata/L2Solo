@@ -13,7 +13,7 @@ const Risk = invoke('GameServer/Bot/Population/SpotRiskPolicy');
 // a step proved impossible, leaving a party, a spot empty of prey or
 // unsafe ground for it, a spot it could not reach, a player's command naming a
 // spot, its wallet, its last hunting buff ended (HotTownRebuff.buffEnded); and what main's executors raise on a far row that went near
-// meanwhile (raiseFar): a goal done, a visit's step failed, a full bag, an own lines'
+// meanwhile (raiseForActor): a goal done, a visit's step failed, a full bag, an own lines'
 // look main could not apply (goal_failed:line: look again), a recipe learned. Every name main raises on a far row is
 // here: a row that went hot before the raise landed takes it in its body's bag.
 // Its own facts it detects on its post (detectNear).
@@ -86,10 +86,6 @@ function raiseDecision(session, reason, { impossible = false, payload: fact = nu
         return;
     }
     const payload = impossible ? { ...fact, impossible } : fact;
-    if (Life?.cachedState(session.actor.fetchId?.())?.phase === 'cold') {
-        raiseFar(session.actor.fetchId(), [{ name: reason, payload }], `situation_${reason}`);
-        return;
-    }
     replaceStats(session, Situations.raise({ ...statsFor(session) }, reason, payload, Situations.OPEN, session.actor?.fetchId?.()));
 }
 // One entry of a body's bag (nearBag): the situation and what its payload names, a
@@ -190,45 +186,25 @@ function rejects(current, accepted = current, why = 'other') {
     rejections[why] = (rejections[why] || 0) + 1;
     return true;
 }
-// A raise on a far bot's row (BotLifeState.raiseOnRow). A row no longer far (its
-// body went hot meanwhile) takes it where the bot is now: its body's bag. One that
-// lands nowhere is counted (situations.raise_lost). Resolves the raised row's
-// state, null when it did not land on a far row. Main only.
-// raises: [{ name, payload }] (BotLifeState.raiseOnRow's).
-async function raiseFar(characterId, raises, reason) {
-    // lazy: cycle BotLifeState requires this module at its top.
-    const Life = invoke('GameServer/Bot/Population/BotLifeState');
-    const raised = await Life.raiseOnRow(characterId, raises, reason);
-    if (raised) return raised;
-    const session = Life.cachedState(characterId)?.phase === 'hot'
-        ? invoke('GameServer/World/World').registeredActorById?.(Number(characterId))?.session : null;
+// Native purchases and other events belong to the current session. A bot
+// still loading will read the committed inventory in its initial snapshot.
+async function raiseForActor(characterId, raises) {
+    const session = invoke('GameServer/World/World').registeredActorById?.(Number(characterId))?.session;
     if (session?.actor) {
         for (const { name, payload } of raises) {
             const { impossible, ...fact } = payload || {};
             raiseDecision(session, name, { impossible: impossible === true, payload: Object.keys(fact).length ? fact : null });
         }
-    } else FailureLog.note('situations.raise_lost', new Error(`${raises.map(raise => raise.name).join('+')} on ${characterId}: no far row, no body`));
+    }
     return null;
 }
-// An executor's outcome on main (a purchase landed, a visit's step refused, a
-// refused purchase): one situation raised where the bot is (raiseFar); a failure is
-// counted (FailureLog situations.raise_on). Raised from inside the bot's own command
-// (a town command, a review), it lands after that command ends (its revision-checked
-// writes first; counted raise:after_command), never mid-command; on a bot that pays in a
-// trade preparation, after that preparation ends (its consent was read at the row's
-// revision; counted raise:after_preparation). Each holds it once: a preparation standing
-// at the command's end holds it until its end, then a command started meanwhile until
-// its end; a later preparation does not (no raise waits on a chain of them).
-// payload: as raiseFar's.
-// Resolves the raised row's state (null when it did not land on a far row), which a caller
-// that writes the row next builds on; one held resolves null at once (the command's own
-// writes come first), so a caller inside it may await it.
+// A paid meeting holds consent until the preparation has finished.
 function raiseOn(characterId, name, payload = null, reason = `situation_${name}`) {
-    const run = () => module.exports.raiseFar(characterId, [{ name, payload }], reason)
+    const run = () => module.exports.raiseForActor(characterId, [{ name, payload }], reason)
         .catch(error => { FailureLog.note('situations.raise_on', error); return null; });
     if (!isMainThread) return run();
     // lazy: cycles (the coordinator and the meetings require this module).
-    const command = () => invoke('GameServer/Bot/Population/ColdSimulationCoordinator').commandInflight?.get?.(Number(characterId));
+    const command = () => invoke('GameServer/Bot/Population/EconomyCoordinator').commandInflight?.get?.(Number(characterId));
     const preparation = () => invoke('GameServer/AfkTrade/TradeMeetingService').paidPreparationEnd?.(characterId) || null;
     // A command that failed (its owner counts it) still lets the raise land.
     const afterCommand = () => {
@@ -258,12 +234,12 @@ const RAISED_KEYS = Object.freeze(['woken', 'waiting', 'situationSeq', 'activity
 const withRaise = (state, raised) => ({ ...state, simulation: raised.simulation,
     stats: { ...state.stats, ...Object.fromEntries(RAISED_KEYS.map(key => [key, raised.stats?.[key]])) } });
 // A far bot's rejection: goal_failed with its held step dropped, raised on its
-// row (raiseFar); the caller's own write carries only its own fields. null (at
+// row (raiseForActor); the caller's own write carries only its own fields. null (at
 // once) when the rejection is not the held decision's, else a promise of the
 // raised row's state (null when it did not land on a far row).
 function rejectOnRow(current, accepted, why) {
     if (!rejects(current, accepted, why)) return null;
-    return raiseFar(current.characterId, [{ name: 'goal_failed', payload: { impossible: true } }], 'situation_rejected');
+    return raiseForActor(current.characterId, [{ name: 'goal_failed', payload: { impossible: true } }], 'situation_rejected');
 }
 // A near bot's posted raise bag on the background thread's mind (stats),
 // against the last raise it applied in this life (applied): taken once per
@@ -427,5 +403,5 @@ function commandPending(session) {
     dropCommand(raise);
     return false;
 }
-module.exports = { rejections: () => rejections, refused, statsFor, replaceStats, decisionStatsFor, raiseDecision, raiseFar, raiseOn, inBag, detectNear, stop, takePostedRaise, applyPendingRaise, postedBag, nearFields, receive, settle, held, heldSpotId, heldSpotOf, excludedSpotIds, needSpot, spotHeld, commandPending, rejects, rejectOnRow, withRaise, rejectSession,
+module.exports = { rejections: () => rejections, refused, statsFor, replaceStats, decisionStatsFor, raiseDecision, raiseForActor, raiseOn, inBag, detectNear, stop, takePostedRaise, applyPendingRaise, postedBag, nearFields, receive, settle, held, heldSpotId, heldSpotOf, excludedSpotIds, needSpot, spotHeld, commandPending, rejects, rejectOnRow, withRaise, rejectSession,
     NEAR_NAMES, nearOverflow: () => nearOverflow };

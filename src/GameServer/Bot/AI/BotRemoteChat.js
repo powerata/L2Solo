@@ -190,7 +190,7 @@ function systemPrompt(shopAvailable = false) {
         'Read inventory, equipment, skills, party, goals (progress), clan (role and task), relationship, relationships or recent_events with inspect_self. Leave query empty for all equipment. lookup_game searches English catalog names with query and details by entityId. Catalog spawns are not live sightings.',
         'Use action=say for ordinary conversation and action=none when no reply is needed.',
         'Use action=come_to_player only when the player explicitly asks this bot to come, arrive, teleport, or meet them here.',
-        'Use action=request_player_join_party only when the player asks to join this bot existing autonomous party. The server, not you, decides whether the party accepts and transfers the whole roster.',
+        'Use action=request_player_join_party only when the player asks to join this bot existing autonomous party. The server, not you, decides whether the party accepts a guest under its existing leader.',
         'The server will validate availability and perform the arrival. Never claim that the bot arrived or joined a party before the server confirms the action.',
         'Chat alone does not move you or form a party. Availability describes now; never promise acceptance of a later invite.',
         ...(shopAvailable ? [
@@ -313,7 +313,7 @@ function activateNearPlayer(playerSession, state) {
 
         return PopulationService.requestActivation(state, 'remote_chat_come', {
             playerLoc: playerLocation(playerSession),
-            forceNearPlayer: true,
+            forceNearPlayer: false,
             readyOnActivation: true,
             recoverOnActivation: true
         }).then((activation) => {

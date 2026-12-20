@@ -29,7 +29,7 @@ function seedDatabase() {
     const insertState = seed.prepare(`INSERT INTO bot_life_state(
         characterId, accountName, characterName, level, activity, phase,
         inventorySummary, statsJson, updatedAt
-    ) VALUES (?, 'bot_pop_scan', ?, ?, 'hunting', 'cold', '{}', ?, ?)`);
+    ) VALUES (?, 'bot_pop_scan', ?, ?, 'hunting', 'hot', '{}', ?, ?)`);
     const insertPersona = seed.prepare(`INSERT INTO bot_personas(
         characterId, version, seed, primaryDrive, archetype, traitsJson, textCard, createdAt, updatedAt
     ) VALUES (?, 2, ?, 'progression', 'steady_achiever', ?, 'scan regression persona', 0, 0)`);

@@ -78,8 +78,8 @@ function create({ one, all, write, enqueue, inTransaction, withCharacterFlushes,
                         && !Rules.relation(row(operation.clanId, operation.enemyClanId), row(operation.enemyClanId, operation.clanId)).mutual) return { ok: false, reason: 'war_changed' };
                 }
                 stats.warOperation = operation;
-                write('UPDATE bot_background_parties SET statsJson=?,spotId=?,revision=revision+1,nextResolveAt=?,updatedAt=? WHERE partyId=?',
-                    [JSON.stringify(stats), spotId || party.spotId, now() + 1000, now(), partyId]);
+                write('UPDATE bot_background_parties SET statsJson=?,spotId=?,revision=revision+1,updatedAt=? WHERE partyId=?',
+                    [JSON.stringify(stats), spotId || party.spotId, now(), partyId]);
                 return { ok: true, row: one('SELECT * FROM bot_background_parties WHERE partyId=?', [partyId]) };
             }, 'clan-war:party-operation');
         },

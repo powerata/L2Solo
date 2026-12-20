@@ -87,6 +87,8 @@ function refreshActorPresence(runtime, record) {
     const targetId = Number(record.actor.fetchDestId?.() || 0);
     return runtime.index.updateActorPresence(record.id, record, {
         online: record.actor.fetchIsOnline?.() === true,
+        hostile: record.actor.fetchKarma?.() > 0 || record.actor.fetchPvpFlag?.() > 0,
+        store: !!record.actor.fetchPrivateStore?.(),
         realPlayer: PlayerActivitySignal.hasPlayerClient(record.session),
         targetId: Number.isFinite(targetId) && targetId > 0 ? targetId : 0
     });
@@ -164,14 +166,6 @@ function removeIndexedSession(runtime, session) {
     }
 }
 
-function actorLoc(actor) {
-    return {
-        locX: actor.fetchLocX(),
-        locY: actor.fetchLocY(),
-        locZ: actor.fetchLocZ()
-    };
-}
-
 function indexedActorLoc(actor) {
     return {
         locX: Number(actor.fetchLocX?.()),
@@ -212,7 +206,7 @@ function coldBotTell(playerSession, state, text) {
     });
 }
 
-const { CLIENT_VISIBILITY_RADIUS, NPC_GRID_SIZE, inClientView } = invoke('GameServer/World/WorldConstants');
+const { CLIENT_VISIBILITY_RADIUS, NPC_GRID_SIZE, inClientView, npcCellKey, npcSector } = invoke('GameServer/World/WorldConstants');
 
 function isBotSession(session) {
     return !!session && (
@@ -310,6 +304,7 @@ function waitForBotSession(BotManager, name, attempts = 40) {
 }
 
 const World = {
+    coldBotTell,
     actorSpatialIndex: true,
     get user() { return currentUser; },
     set user(user) {
@@ -334,7 +329,7 @@ const World = {
         createUserLocationIndex(this.user);
         this.gameTime = GameTime;
         this.npc   = {
-            spawns: [], grid: {}, nextId: 1000000,
+            spawns: [], grid: new Map(), nextId: 1000000,
             threatRevision: 0,
             gridKeys: new WeakMap(),
             periodMode: GameTime.mode(), periodRevision: 0, periodDefinitions: [],
@@ -388,6 +383,11 @@ const World = {
     },
 
     removeUser(session) {
+        if (session?.botSession) {
+            session.followPlayerSession = null;
+            session.currentTargetId = undefined;
+            session.backgroundHuntTarget = null;
+        }
         removeIndexedSession(currentUserLocationIndex(this.user), session);
         const wasPresent = this.user.sessions.includes(session);
         this.user.sessions = this.user.sessions.filter((ob) => ob !== session);
@@ -472,6 +472,10 @@ const World = {
         return runtime.index.nearSources({ ...loc, locZ: loc.locZ ?? 0 }, radius, { view: 'actor', kind: 'all',
             accept: record => !record.retired && (!accept || accept(record.session)) })
             .sort((a, b) => a.order - b.order).map(record => record.session);
+    },
+
+    actorIndexReady() {
+        return !!currentUserLocationIndex(this.user);
     },
 
     actorPresenceSessions(kind = 'onlineHuman', targetId = null) {
@@ -570,7 +574,10 @@ const World = {
 
     fetchUser(id) {
         return new Promise((success, fail) => {
-            let user = this.user.sessions.find((ob) => id === ob.actor?.fetchId());
+            const runtime = currentUserLocationIndex(this.user);
+            const user = runtime && runtime.sessions.size === this.user.sessions.length
+                ? this.registeredActorById(id)?.session
+                : this.user.sessions.find((ob) => id === ob.actor?.fetchId());
             return user?.actor ? success(user.actor) : fail(new Error('user_not_found'));
         });
     },
@@ -617,6 +624,8 @@ const World = {
                     source: 'invite'
                 };
                 this.answerForTeamUp(targetSession, user, { id: 1 });
+            } else if (targetSession?.pendingPartyInvite?.hunt) {
+                session.dataSendToMe(ServerResponse.systemMessage.text('That player is already considering an invitation.'));
             } else {
                 user.session.dataSendToMe(ServerResponse.askForTeamUp(actor.fetchName(), data.distribution));
             }
@@ -641,7 +650,7 @@ const World = {
             PartyCompanionService.releaseCapacity(partyOwner, capacityReservation);
             return false;
         }
-        const availability = BotAvailability.evaluate(session, targetSession, options);
+        const availability = BotAvailability.evaluate(session, targetSession, { ...options, confirm: true });
         const bot = targetSession.actor;
 
         if (availability.available && availability.clanLeader && !options.clanLeaderPrepared && !options.constParty) {
@@ -720,7 +729,7 @@ const World = {
             // Store/trade work can outlive the inviter or another party's
             // invitation. Recheck the same admission rules before attachment.
             const current = invitationCurrent() && targetSession.actor === bot;
-            const latest = current ? BotAvailability.evaluate(session, targetSession, options) : null;
+            const latest = current ? BotAvailability.evaluate(session, targetSession, { ...options, confirm: !!withdrawal }) : null;
             const refusal = latest && !latest.available ? latest : null;
             if (!current || refusal || !PartyCompanionService.attach(partyOwner, targetSession, attachOptions)) {
                 PartyCompanionService.releaseCapacity(partyOwner, capacityReservation);
@@ -745,7 +754,7 @@ const World = {
                 BotManager.botTell(
                     targetSession,
                     session,
-                    botText("I'm with you. Lead the way.")
+                    targetSession.partyJourney ? botText("On my way.") : botText("I'm with you. Lead the way.")
                 );
             }, 1000);
             return true;
@@ -816,7 +825,7 @@ const World = {
 
             if (!preview.clanLeader) await invoke('GameServer/Social/InteractionMemoryRuntime').ensureMany([Number(state.characterId)]);
             if (!invitationCurrent()) return false;
-            const availability = BotAvailability.evaluateState(session, state, options);
+            const availability = BotAvailability.evaluateState(session, state, { ...options, confirm: true });
             if (!availability.available) {
                 BotSocialMemory.recordEvent(session, state, 'invite_attempt', source);
                 BotSocialMemory.recordEvent(session, state, 'party_refused', availability.reason);
@@ -853,9 +862,9 @@ const World = {
             }
 
             return PopulationService.requestActivation(state, 'remote_invite', {
-                playerLoc: actorLoc(actor),
-                forceNearPlayer: true,
-                interruptBackgroundActivity: true,
+                // A named recruit spawns on its own ground, even outside the player's activation ring.
+                forceNearPlayer: false,
+                interruptBackgroundActivity: availability.clanLeader || options.constParty === true,
                 clanLeaderInvite: options.clanLeaderPrepared === true && availability.clanLeader,
                 constParty: options.constParty === true
             }).then((result) => {
@@ -967,37 +976,22 @@ const World = {
         const BotManager = invoke('GameServer/Bot/BotManager');
         const LifeState = invoke('GameServer/Bot/Population/BotLifeState');
         const Takeover = invoke('GameServer/Bot/AI/PlayerPartyTakeover');
-        let hotSession = lookup ? BotManager.findSessionByName(lookup) : null;
-        if (!lookup) {
-            const selectedId = Number(actor?.fetchDestId?.() || 0);
-            const candidates = (BotManager.sessions || []).filter((candidate) => (
-                candidate?.actor && candidate.hotBackgroundPartyId &&
-                candidate.actor.fetchIsOnline?.() !== false && !candidate.actor.isDead?.()
-            )).map((candidate) => {
-                const dx = Number(candidate.actor.fetchLocX?.() || 0) - Number(actor.fetchLocX?.() || 0);
-                const dy = Number(candidate.actor.fetchLocY?.() || 0) - Number(actor.fetchLocY?.() || 0);
-                const dz = Number(candidate.actor.fetchLocZ?.() || 0) - Number(actor.fetchLocZ?.() || 0);
-                return { session: candidate, distance: Math.sqrt(dx * dx + dy * dy + dz * dz) };
-            }).filter((candidate) => candidate.distance <= 1500)
-                .sort((left, right) => left.distance - right.distance);
-            hotSession = candidates.find((candidate) => Number(candidate.session.actor.fetchId?.()) === selectedId)?.session
-                || candidates[0]?.session || null;
-        }
+        const hotSession = lookup ? BotManager.findSessionByName(lookup) : require('../Bot/AI/PartyFinder').nearest(session);
         const resolveTarget = hotSession
             ? Promise.resolve(hotSession)
             : lookup ? LifeState.findByName(lookup) : Promise.resolve(null);
 
         ConsoleText.transmit(session, ConsoleText.caption.waitForResponse);
         return resolveTarget.then((target) => {
+            if (session.actor !== actor || session.characterLeaving) return false;
             if (!target) {
                 if (lookup) unknownBotReply(session, lookup, BotManager, LifeState);
-                else session.dataSendToMe(ServerResponse.actionFailed());
-                utils.infoWarn('BotParty', 'join request has no target player=%s lookup=%s',
-                    actor.fetchName?.() || 'unknown', lookup || 'nearest');
+                else session.dataSendToMe(ServerResponse.systemMessage.text('No nearby party is recruiting. Try .bp or .lfp.'));
                 return false;
             }
             const requestedPartyId = Takeover.partyIdFor(target);
             return Takeover.request({ playerSession: session, target, source }).then((result) => {
+                if (session.actor !== actor || session.characterLeaving) return false;
                 const speaker = BotManager.findSessionById(actorIdForTarget(target));
                 if (speaker?.actor) {
                     BotManager.botTell(speaker, session, result.reply);
@@ -1025,6 +1019,10 @@ const World = {
     answerForTeamUp(session, actor, data) {
         const pending = session.pendingPartyInvite;
         session.pendingPartyInvite = null;
+        if (pending?.hunt) {
+            return require('../Bot/AI/PartyFinder').answer(session, pending, Number(data?.id) === 1)
+                .catch(error => { utils.infoWarn('PartyFinder', 'reply failed: %s', error.message); return false; });
+        }
 
         if (!pending?.requestorSession || !pending?.requestorActor) {
             session.dataSendToMe(ServerResponse.actionFailed());
@@ -1062,7 +1060,7 @@ const World = {
                 if (source === 'friend_const') {
                     return invoke('GameServer/Bot/AI/ConstPartySession').invite(session, actor, state, distribution, current);
                 }
-                return this.inviteBotByName(session, actor, name, distribution, source, options);
+                return this.inviteBotByName(session, actor, name, distribution, source, { ...options, friend: true });
             });
         });
     },
@@ -1101,7 +1099,7 @@ const World = {
     npcGridKey(npc) {
         const gx = Math.floor(npc.fetchLocX() / NPC_GRID_SIZE);
         const gy = Math.floor(npc.fetchLocY() / NPC_GRID_SIZE);
-        return `${gx}_${gy}`;
+        return npcCellKey(this.npc?.grid, gx, gy);
     },
 
     addNpcToGrid(npc) {
@@ -1112,13 +1110,16 @@ const World = {
         if (!(this.npc.gridKeys instanceof WeakMap)) this.npc.gridKeys = new WeakMap();
         const key = this.npcGridKey(npc);
         const previousKey = this.npc.gridKeys.get(npc);
-        if (previousKey && previousKey !== key) {
-            const previousSector = this.npc.grid[previousKey];
-            const previousIndex = previousSector?.indexOf(npc) ?? -1;
-            if (previousIndex >= 0) previousSector.splice(previousIndex, 1);
-            if (previousSector?.length === 0) delete this.npc.grid[previousKey];
+        if (previousKey !== undefined && previousKey !== key) {
+            this.unlinkNpcSector(npc, previousKey);
         }
-        const sector = this.npc.grid[key] || (this.npc.grid[key] = []);
+        const grid = this.npc.grid;
+        let sector = npcSector(grid, key);
+        if (!sector) {
+            sector = [];
+            if (grid instanceof Map) grid.set(key, sector);
+            else grid[key] = sector;
+        }
         if (!sector.includes(npc)) sector.push(npc);
         this.npc.gridKeys.set(npc, key);
         return true;
@@ -1132,25 +1133,26 @@ const World = {
         if (!(this.npc.gridKeys instanceof WeakMap)) this.npc.gridKeys = new WeakMap();
         // NPCs move after insertion. Remove from the sector where the object
         // was actually indexed rather than deriving a potentially newer key.
-        const key = this.npc.gridKeys.get(npc) || this.npcGridKey(npc);
-        const sector = this.npc.grid[key];
-        if (!sector) {
-            this.npc.gridKeys.delete(npc);
-            return false;
-        }
-        const index = sector.indexOf(npc);
-        if (index < 0) {
-            this.npc.gridKeys.delete(npc);
-            return false;
-        }
-        sector.splice(index, 1);
-        if (sector.length === 0) delete this.npc.grid[key];
+        const key = this.npc.gridKeys.get(npc) ?? this.npcGridKey(npc);
         this.npc.gridKeys.delete(npc);
+        return this.unlinkNpcSector(npc, key);
+    },
+
+    unlinkNpcSector(npc, key) {
+        const grid = this.npc.grid;
+        const sector = npcSector(grid, key);
+        const index = sector?.indexOf(npc) ?? -1;
+        if (index < 0) return false;
+        sector.splice(index, 1);
+        if (!sector.length) {
+            if (grid instanceof Map) grid.delete(key);
+            else delete grid[key];
+        }
         return true;
     },
 
     indexSpawnsInGrid() {
-        this.npc.grid = {};
+        this.npc.grid = new Map();
         this.npc.gridKeys = new WeakMap();
         NpcObjectIndex.reset(this);
         RaidEntityIndex.reset(this);
@@ -1165,19 +1167,22 @@ const World = {
     // cells is kept at any radius). One pass, no copies: every aggro sweep,
     // visibility refresh and hazard scan runs through it.
     fetchNpcsInRadius(locX, locY, radius) {
+        if (!(radius >= 0)) return [];
+        const radiusSquared = radius * radius;
+        const grid = this.npc.grid;
         const bgx = Math.floor(locX / NPC_GRID_SIZE);
         const bgy = Math.floor(locY / NPC_GRID_SIZE);
         const npcs = [];
 
         for (let dx = -1; dx <= 1; dx++) {
             for (let dy = -1; dy <= 1; dy++) {
-                const sector = this.npc.grid[`${bgx + dx}_${bgy + dy}`];
+                const sector = npcSector(grid, npcCellKey(grid, bgx + dx, bgy + dy));
                 if (!sector) continue;
                 for (let index = 0; index < sector.length; index++) {
                     const npc = sector[index];
                     const offX = locX - npc.fetchLocX();
                     const offY = locY - npc.fetchLocY();
-                    if (Math.sqrt((offX ** 2) + (offY ** 2)) <= radius) npcs.push(npc);
+                    if (offX * offX + offY * offY <= radiusSquared) npcs.push(npc);
                 }
             }
         }

@@ -55,7 +55,7 @@ async function farBuyerWears({ label, selfId, name, slot }) {
         lines: [{ objectId: seller.ids[selfId], selfId, name, count: 1, price: 1000, stackable: false }]
     });
 
-    const store = AfkTrade.findOwnerProjection(seller.id).actor.fetchPrivateStore();
+    const store = AfkTrade.recordStore(AfkTrade.findOwnerShop(seller.id).id);
     const trade = await AfkTrade.buyFromShop(buyer.id, store, selfId, 1, { coldState: LifeState.cachedState(buyer.id) });
 
     const fenced = trade.coldLifeRows?.[buyer.id];

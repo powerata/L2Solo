@@ -55,7 +55,7 @@ async function run() {
         delete oldSeed.henna;
         const stats = { classId: 55, hennas: after, coldCombat: oldSeed };
         await DB.execute([`INSERT INTO bot_life_state(characterId,accountName,characterName,level,phase,activity,
-            currentRegion,locX,locY,locZ,statsJson,inventorySummary) VALUES(?, 'bot_seed_henna','SeedHenna',52,'cold','hunting','Giran',?,?,?,?,'{}')`,
+            currentRegion,locX,locY,locZ,statsJson,inventorySummary) VALUES(?, 'bot_seed_henna','SeedHenna',52,'hot','hunting','Giran',?,?,?,?,'{}')`,
             [id, loc.locX, loc.locY, loc.locZ, JSON.stringify(stats)]]);
         await Life.init();
         const expected = Profile.profileFor(withHennas(after), timestamp).base;

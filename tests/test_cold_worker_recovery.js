@@ -3,8 +3,8 @@ const EventEmitter = require('events');
 
 require('../src/Global');
 
-const { ColdSimulationCoordinator } = require('../src/GameServer/Bot/Population/ColdSimulationCoordinator');
-const Protocol = require('../src/GameServer/Bot/Population/ColdSimulationProtocol');
+const { EconomyCoordinator } = require('../src/GameServer/Bot/Population/EconomyCoordinator');
+const Protocol = require('../src/GameServer/Bot/Population/EconomyProtocol');
 
 class FakeWorker extends EventEmitter {
     static instances = [];
@@ -33,13 +33,13 @@ function wait(ms) {
 }
 
 (async () => {
-    const coordinator = new ColdSimulationCoordinator({ WorkerClass: FakeWorker, workerPath: 'fake-worker.js' });
+    const coordinator = new EconomyCoordinator({ WorkerClass: FakeWorker, workerPath: 'fake-worker.js' });
     coordinator.started = true;
     coordinator.startWorker();
     const first = FakeWorker.instances[0];
     const firstEpoch = coordinator.workerEpoch;
     assert(first, 'coordinator must create one long-lived worker');
-    assert.strictEqual(first.options.name, 'l2node-cold-simulation');
+    assert.strictEqual(first.options.name, 'l2node-economy');
     assert.strictEqual(first.options.resourceLimits.maxOldGenerationSizeMb, 512,
         'the full-world worker must leave headroom above its retained state and caches');
 

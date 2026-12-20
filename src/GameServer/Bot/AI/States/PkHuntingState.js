@@ -13,6 +13,7 @@ function isEligibleTarget(session, bot, profile) {
     const other = session?.actor;
     if (!other || other === bot || !other.fetchIsOnline?.() || other.state?.fetchDead?.()) return false;
     if (session.plan === 'merchant') return false;
+    if (require('../../../Clan/ClanResourceDiplomacy').protects(bot, other)) return false;
     if (Number(other.fetchKarma?.() || 0) !== 0 || utils.isInPeaceZone(other.fetchLocX(), other.fetchLocY())) return false;
     const level = Number(other.fetchLevel?.() || 1);
     if (level < Number(profile?.targetMinLevel || 1) || level > Number(profile?.targetMaxLevel || Infinity)) return false;

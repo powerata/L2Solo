@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 
 require('../src/Global');
+invoke('GameServer/Bot/Population/PopulationConfig').speechLanguage = 'en';
 
 const Database = invoke('Database');
 const DataCache = invoke('GameServer/DataCache');
@@ -11,7 +12,7 @@ const Cold = invoke('GameServer/Bot/Economy/ColdBuffService');
 const Hot = invoke('GameServer/Bot/Economy/BuffService');
 const Chat = invoke('GameServer/Bot/Economy/BuffServiceChat');
 const LifeState = invoke('GameServer/Bot/Population/BotLifeState');
-const Coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
+const Coordinator = invoke('GameServer/Bot/Population/EconomyCoordinator');
 
 DataCache.init();
 const databasePath = path.join(process.cwd(), 'tmp', 'test-buff-service.sqlite');

@@ -7,7 +7,7 @@ function healing(session, now) {
 }
 
 function stop(session, actor) {
-    require('../CombatAI/execution/Swing').cancel(session);
+    invoke('GameServer/Bot/CombatAI/execution/Swing').cancel(session);
     actor.attack?.abortCast?.(session, actor);
     actor.attack?.clearTimers?.();
     actor.attack?.resetQueuedEvent?.();

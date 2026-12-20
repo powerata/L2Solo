@@ -116,7 +116,7 @@ function openManufactureWindow(session, crafter) {
 }
 
 function select(session, actor, data) {
-    if (require('../../Siege/Thrones').select(session, actor, data.id)) return;
+    if (invoke('GameServer/Siege/Thrones').select(session, actor, data.id)) return;
     const Generics = invoke(path.actor);
     const moveGeneration = Number(actor.moveRequestGeneration || 0);
     const isCurrent = () => session.actor === actor
@@ -148,9 +148,11 @@ function select(session, actor, data) {
         return;
     }
 
-    // Check BotManager sessions first (bots may not be in World.user.sessions)
-    const BotManager = invoke('GameServer/Bot/BotManager');
-    const botSession = BotManager.sessions.find(s => Number(s.actor?.fetchId()) === Number(data.id));
+    // A miss in the registered world usually means the target is an NPC.
+    const registered = World.registeredActorById?.(data.id)?.session;
+    const botSession = registered ? (registered.botSession || registered.constructor?.name === 'BotSession' ? registered : null)
+        : World.actorIndexReady?.() ? null
+            : invoke('GameServer/Bot/BotManager').sessions.find(s => Number(s.actor?.fetchId()) === Number(data.id));
 
     if (botSession) {
         const user = botSession.actor;

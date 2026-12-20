@@ -45,7 +45,7 @@ function snapshotIds(source, observer, equippedOnly = false) {
     return view.ids;
 }
 // A new character's starter rows as written to its items, one rule for players
-// (CreateNewChar) and bots (BotManager, GeneratedColdSeeder): the template's
+// (CreateNewChar) and bots (BotManager, PopulationSeeder): the template's
 // slot, worn as the table marks it (equipped === true), except a shield beside
 // a worn two-handed weapon (slot 14), which stays in the bag until that weapon
 // is replaced. New row objects: the table is shared, frozen data.

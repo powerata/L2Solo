@@ -21,7 +21,7 @@ const fixtureDatabaseMethods = { ...fixtureDatabase };
         const originalReconcileClanGoals = Database.reconcileBotClanGoals;
         const Life = invoke('GameServer/Bot/Population/BotLifeState');
         const Memory = invoke('GameServer/Bot/AI/BotEnemyMemory');
-        const Coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
+        const Coordinator = invoke('GameServer/Bot/Population/EconomyCoordinator');
 
         async function run() {
             const dir = isolatedFixture.directory;

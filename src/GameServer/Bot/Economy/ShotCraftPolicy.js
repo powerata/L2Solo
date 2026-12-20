@@ -267,7 +267,7 @@ function batchCount(state, candidate) {
 }
 
 function eligible(state, now = Date.now()) {
-    return state?.phase === 'cold' && ['hunting', 'resting', 'shopping', 'grouped'].includes(state.activity)
+    return state?.phase === 'hot' && ['hunting', 'resting', 'shopping', 'grouped'].includes(state.activity)
         && CraftShopService.isServiceCrafter(state) && CraftShopService.craftLevelFor(state) >= 2
         && !state.party?.partyId && !state.partyId && !state.stats?.craftStationId
         && !invoke('GameServer/Bot/Population/CombinedErrandPolicy').pending(state, now).length

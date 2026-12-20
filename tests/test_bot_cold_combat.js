@@ -674,12 +674,13 @@ const injuredTank = {
 const healer = {
     ...fighter,
     characterId: 903,
+    level: 20,
     party: { role: 'healer' },
     stats: {
-        ...fighter.stats,
+        ...fighter.stats, classId: 15,
         coldCombat: {
-            ...fighter.stats.coldCombat,
-            skills: [{ selfId: 69, level: 1, passive: false, spell: true, power: 120, mp: 1, hitTime: 1000, reuse: 1000 }]
+            ...fighter.stats.coldCombat, classId: 15,
+            skills: [{ selfId: 1011, level: 1, passive: false, spell: true, power: 120, mp: 1, hitTime: 1000, reuse: 1000 }]
         }
     }
 };
@@ -909,7 +910,12 @@ const reflectRaid = (meleeShare, hp = 20000, raidMinionPAtk = 1100) => {
     });
 };
 const bowRaid = reflectRaid(0), mixedRaid = reflectRaid(0.5), meleeRaid = reflectRaid(1);
-const minionDamageTaken = raid => raid.members[1].vitals.maxHp - raid.members[1].vitals.hp;
+// Guard damage is immediate, the survivor then regenerates for this slice.
+const minionDamageTaken = raid => {
+    const member = raid.members[1];
+    const regen = BackgroundResolver.coldRestRegenPerTick(member.state, { profile: member.profile, timestamp, standing: true });
+    return Math.round(member.vitals.maxHp - member.vitals.hp + regen.hp * raid.debug.durationMs / invoke('GameServer/Formulas').REGEN_TICK_MS);
+};
 assert.equal(minionDamageTaken(bowRaid), 200);
 assert.equal(minionDamageTaken(meleeRaid), 190);
 assert.equal(meleeRaid.debug.remainingHp, 19990);

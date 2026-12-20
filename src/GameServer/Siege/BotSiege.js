@@ -1,16 +1,13 @@
 'use strict';
 
 const { siegeMaterials, supplyList, formPartyPlan } = require('./BotAttackPlan');
-const { defensePost } = require('./BotDefense');
 const { planRoster } = require('./BotSiegeReadiness');
 const Social = require('../Clan/ClanSocialPolicy');
 const Alliance = require('../Clan/BotAlliancePolicy');
 const Assault = require('./BotAssault');
 const Travel = require('./BotSiegeTravel');
-const { profileFor } = require('./BotSiegeProfiles');
 const Errands = require('../Bot/Population/CombinedErrandPolicy');
 const Supply = require('../Bot/Population/RaidSupplyPolicy');
-const Payment = require('../Bot/Travel/TripPayment');
 const { MIN_CLAN_LEVEL, contains, position, isSiegeBotMember } = require('./Rules');
 const minute = 60000;
 const preparationLead = 120 * minute;
@@ -153,7 +150,7 @@ class BotSiege {
     }
 
     async prepare(member, attack, life, { criticalOnly = false } = {}) {
-        if (member.phase !== 'cold' || ['dead', 'merchant', 'crafting'].includes(member.activity)) return;
+        if (member.phase !== 'hot' || ['dead', 'merchant', 'crafting'].includes(member.activity)) return;
         const { startsAt } = this.siege.state;
         const id = `${this.siege.definition.id}:${startsAt}:${attack.clanId}`;
         const expiresAt = Math.min(startsAt, Date.now() + 10 * minute);
@@ -161,14 +158,15 @@ class BotSiege {
             && expiresAt > Date.now() && (!this.attack.memberIds || this.attack.memberIds.includes(member.characterId));
         if (Supply.siege(member)?.id === id && member.stats?.travel
             && member.stats.siegeSupplyPreparation.expiresAt > Date.now() + 2 * minute) return;
-        const coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
+        const coordinator = invoke('GameServer/Bot/Population/EconomyCoordinator');
         const release = invoke('GameServer/Bot/Population/HotActivation').holdForPlayerInvite([member.characterId]);
         if (!release) return;
+        let fence;
         try {
-            const fence = await coordinator.fenceBot(member.characterId);
+            fence = await coordinator.fenceBot(member.characterId);
             if (!currentOrder() || !fence.ok) return;
             let current = life.cachedState(member.characterId);
-            if (!current || current.phase !== 'cold' || ['dead', 'merchant', 'crafting'].includes(current.activity)
+            if (!current || current.phase !== 'hot' || ['dead', 'merchant', 'crafting'].includes(current.activity)
                 || Supply.held(current) || current.stats?.supplyErrand || current.stats?.tradeMeeting
                 || current.stats?.partyMarketReturn
                 || invoke('GameServer/AfkTrade/TradeMeetingService').hasPreparation(current.characterId)) return;
@@ -192,60 +190,41 @@ class BotSiege {
                     timing: { ...current.timing, nextResolveAt: current.stats?.travel?.arrivalAt || expiresAt } }, 'siege_supply_reserved');
             }
             if (!current || current.stats?.travel || !currentOrder()) return;
-            const market = invoke('GameServer/Bot/Economy/ColdMarketService');
             const cash = Supply.cash(current);
             if (cash <= 0) return;
             const requests = criticalOnly ? siegeMaterials(current, attack.leaderId, attack.engineers)
                 : supplyList(current, attack.leaderId, attack.engineers);
             const equipment = !criticalOnly && equipmentRequest(current);
             if (equipment) requests.push(equipment);
-            const travel = invoke('GameServer/Bot/Goals/GoalExecutor');
             for (const request of requests) {
                 if (!currentOrder()) return;
-                const missing = request.count - (current.inventory?.[request.id]?.amount || 0);
+                const missing = request.count - Number(current.inventory?.[request.id]?.amount || 0);
                 if (missing <= 0) continue;
-                const terms = { ...supplyTerms(request, cash), maxPrice: request.maxPrice ?? Infinity };
-                // After reaching the selected town, honor the trip and re-read its live offers.
-                const atDestination = assignment.itemId === request.id && assignment.town === current.currentRegion;
-                const local = atDestination && market.planPurchase(current, request.id, missing,
-                    { ...terms, towns: [assignment.town] });
-                const quote = local?.units >= missing ? local : market.planPurchase(current, request.id, missing, terms);
-                if (!(quote?.units >= missing) || !Number.isFinite(quote.landed) || quote.landed > cash) continue;
-                const visit = travel.visitHere(current, quote.town, current.stats?.marketReturn, Date.now(), 'siege_supply');
-                if (visit) {
-                    const result = await market.buyHere(visit, quote, { autoEquip: request === equipment });
-                    if (result.units || result.pending || result.hot) return;
-                    current = result.state || current;
-                    continue;
-                }
-                const departing = { ...current, activity: 'party_wait' };
-                const trip = travel.beginMarketTravel(departing, market.errandGoal({ selfId: request.id,
-                    amount: missing, town: quote.town, purpose: 'siege_supply' }));
-                if (!trip) continue;
-                const stats = { ...trip.stats, siegeSupplyPreparation: { ...assignment, itemId: request.id, town: quote.town } };
-                if (stats.eventWait === 'siege_supply_preparing') delete stats.eventWait;
-                await life.upsertState({ ...trip, stats }, 'siege_supply_travel');
-                return;
+                const started = require('../Bot/Economy/LiveSupply').acquire(current, request.id, missing,
+                    { ...supplyTerms(request, cash), maxPrice: request.maxPrice ?? Infinity, purpose: 'siege_supply' });
+                if (started) return;
             }
         } finally {
-            coordinator.releaseFence(member.characterId);
+            if (fence?.ok) coordinator.releaseFence(member.characterId);
             release();
         }
     }
 
     static async releaseStaleSupplies(life, isCurrent) {
-        const coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
+        const coordinator = invoke('GameServer/Bot/Population/EconomyCoordinator');
         const activation = invoke('GameServer/Bot/Population/HotActivation');
         for (const state of life.populationSeedStates()) {
             const { characterId } = state;
             const orderId = state.stats?.siegeSupplyPreparation?.id;
-            if (state.phase !== 'cold' || !orderId || isCurrent(characterId, orderId)) continue;
+            if (state.phase !== 'hot' || !orderId || isCurrent(characterId, orderId)) continue;
             const release = activation.holdForPlayerInvite([characterId]);
             if (!release) continue;
+            let fence;
             try {
-                if (!(await coordinator.fenceBot(characterId)).ok) continue;
+                fence = await coordinator.fenceBot(characterId);
+                if (!fence.ok) continue;
                 const current = life.cachedState(characterId);
-                if (current?.phase !== 'cold' || current.stats?.siegeSupplyPreparation?.id !== orderId
+                if (current?.phase !== 'hot' || current.stats?.siegeSupplyPreparation?.id !== orderId
                     || isCurrent(characterId, orderId)) continue;
                 await life.upsertState({ ...current,
                     activity: current.activity === 'party_wait' && !current.stats?.travel ? 'hunting' : current.activity,
@@ -253,7 +232,7 @@ class BotSiege {
                     timing: { ...current.timing, nextResolveAt: current.stats?.travel?.arrivalAt || Date.now() }
                 }, 'siege_supply_released');
             } finally {
-                coordinator.releaseFence(characterId);
+                if (fence?.ok) coordinator.releaseFence(characterId);
                 release();
             }
         }
@@ -316,46 +295,6 @@ class BotSiege {
         this.sessions = active;
     }
 
-    async assembleDefenders(order, life, population, at) {
-        const siege = this.siege;
-        const profile = profileFor(siege.definition.id);
-        const roster = order.parties.flat();
-        for (let offset = 0; offset < roster.length; offset++) {
-            const index = (this.cursor + offset) % roster.length;
-            const id = roster[index];
-            const member = life.cachedState(id);
-            if (!member || at < (this.retryAt.get(id) || 0)) continue;
-            if (member.phase === 'hot' && !siege.active()) {
-                // Let a distant defender assemble through the normal activation path.
-                const session = siege.world.registeredActorById(id)?.session;
-                if (session && this.sessions.has(session) && !contains(position(session.actor), siege.definition.battlefield)
-                    && !session.actor.state.fetchCombats()) {
-                    this.retryAt.set(id, at + 10000);
-                    await population.cooldownSession(session, 'castle_siege');
-                    return;
-                }
-            }
-            if (member.phase !== 'cold') continue;
-            this.cursor = (index + 1) % roster.length;
-            this.retryAt.set(id, at + 10000);
-            const group = order.parties.findIndex(party => party.includes(id));
-            const post = defensePost(siege, profile, order, group, member);
-            await population.requestActivation(member, 'castle_siege', {
-                interruptBackgroundActivity: true, forceSiegeRally: true,
-                siegeRallyPlacement: () => {
-                    if (!this.active || siege.state.owner !== this.clanId || siege.state.botGarrison?.until !== order.until
-                        || siege.clock() >= order.until || !siege.state.botGarrison.parties.some(party => party.includes(id))) return null;
-                    const placement = invoke('GameServer/Bot/Population/ActivationPlacement');
-                    return placement.recoverSiegeLocation(post.point, {
-                        radii: [16, 48, 80, 128, 176, 240, 320], directions: 24, bodyGap: 48,
-                        accept: loc => contains(loc, siege.definition.battlefield) && Math.abs(loc.locZ - post.point.locZ) < 64
-                    });
-                }
-            });
-            return;
-        }
-    }
-
     async advance(at) {
         const siege = this.siege;
         const population = invoke('GameServer/Bot/Population/PopulationService');
@@ -381,7 +320,6 @@ class BotSiege {
         if (!attack || this.clanId === siege.state.owner) {
             const order = garrison?.clanId === this.clanId && at < garrison.until ? garrison : null;
             this.syncParties(order);
-            if (order?.until === siege.state.endsAt) await this.assembleDefenders(order, life, population, at);
             return;
         }
 
@@ -434,14 +372,13 @@ class BotSiege {
             const member = life.cachedState(id);
             if (!member || at < (this.retryAt.get(id) || 0)) continue;
             const keyMember = id === attack.leaderId || attack.engineers.includes(id);
-            const criticalOnly = staging && timeLeft > 3 * minute && keyMember && member.phase === 'cold'
+            const criticalOnly = staging && timeLeft > 3 * minute && keyMember && member.phase === 'hot'
                 && member.loc && Supply.cash(member) > 0
                 && siegeMaterials(member, attack.leaderId, attack.engineers).some(item =>
                     (member.inventory?.[item.id]?.amount || 0) < item.count);
             if (!staging && member.phase === 'hot') {
                 const session = siege.world.registeredActorById(id)?.session;
-                const cooldown = invoke('GameServer/Bot/Population/Cooldown');
-                if (!cooldown.canCooldown(session, { pauseClanAmbition: true }).ok) continue;
+                if (!session?.actor || session.partyCompanion || session.activeTrade || session.actor.isDead()) continue;
                 if (session.clanCommandParty?.active || session.clanHallVisit || session.botSiegeCastleId) continue;
                 if (session.hotBackgroundPartyId) {
                     const parties = invoke('GameServer/Bot/Population/BackgroundPartyState');
@@ -453,44 +390,16 @@ class BotSiege {
                 invoke('GameServer/Bot/AI/ClanAmbitionQuestAI').release(session);
                 this.cursor = (index + 1) % attack.memberIds.length;
                 this.retryAt.set(id, at + 10000);
-                const cooled = await population.cooldownSession(session, 'siege_supply');
-                if (cooled?.ok && cooled.state) await this.prepare(cooled.state, attack, life);
+                await this.prepare(member, attack, life);
                 return;
             }
-            if (staging && member.phase === 'hot') {
-                const session = siege.world.registeredActorById(id)?.session;
-                if (!this.sessions.has(session) && session?.actor && !session.actor.state.fetchCombats()) {
-                    this.retryAt.set(id, at + minute);
-                    await population.cooldownSession(session, 'castle_siege');
-                    return;
-                }
-                continue;
-            }
-            if (member.phase !== 'cold') continue;
+            if (staging && this.sessions.has(siege.world.registeredActorById(id)?.session)) continue;
             this.cursor = (index + 1) % attack.memberIds.length;
             if (!staging || criticalOnly) {
                 this.retryAt.set(id, at + (keyMember ? 10000 : minute));
                 await this.prepare(member, attack, life, { criticalOnly });
                 return;
             }
-            const options = { interruptBackgroundActivity: true };
-            const camp = attack.camp || profileFor(siege.definition.id).camp;
-            if (!this.rallies.get(id)?.arrived) {
-                const startsAt = siege.state.startsAt;
-                options.siegeRallyPlacement = () => {
-                    if (!this.active || siege.state.startsAt !== startsAt || siege.state.owner === this.clanId
-                        || !this.attack?.memberIds.includes(id)) return null;
-                    return Travel.campPlacement(siege.definition, camp);
-                };
-            }
-            if (options.siegeRallyPlacement && (!member.loc || !contains(member.loc, siege.definition.battlefield))) {
-                const trip = Travel.transportNeeds(siege.definition, member, camp);
-                options.forceSiegeRally = (keyMember && timeLeft <= 3 * minute) || !trip || trip.fee > Payment.coldAdena(member)
-                    || trip.scroll && !Payment.hasColdScroll(member);
-            }
-            this.retryAt.set(id, at + 10000);
-            await population.requestActivation(member, 'castle_siege', options);
-            return;
         }
     }
 

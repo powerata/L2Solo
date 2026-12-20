@@ -15,7 +15,8 @@ let evaluations = 0;
 const entries = Array.from({ length: 23 }, (_, i) => ({
     name: `Candidate${String(i).padStart(2, '0')}`, level: 50 + (i % 10), phase: i % 2 ? 'hot' : 'cold',
     subject: { classId: i % 2 ? 16 : 55, role: i % 2 ? 'healer' : 'spoiler' },
-    session: { available: i !== 3 }, state: { available: i !== 2 }
+    session: i % 2 ? { actor: { fetchId: () => i + 1, fetchLocX: () => 10, fetchLocY: () => 20 }, coldLifeState: { activity: 'party_wait' }, available: i !== 3 } : null,
+    state: { activity: 'party_wait', loc: { locX: 10, locY: 20 }, available: i !== 2 }
 }));
 function body() {
     const p = packets.at(-1); assert.strictEqual(p[0], 0x0f);
@@ -70,7 +71,7 @@ const command = (value) => Native(session, ['native-finder', ...value.split(' ')
         assert(body().includes('state\t\tall\thealer\t1\t2\t11\t0\t3\t'));
         command('filter Candidate03 50-59 healer');
         assert(body().includes('state\tCandidate03\t50-59\thealer\t0\t1\t1\t0\t1\t'));
-        assert(body().includes('\thealer\t0\tbusy\tactive'));
+        assert.match(body(), /\thealer\t0\tLFP Leveling @ 10, 20(?: - [^\t]+)?\tactive/);
         command('filter Candidate03 1-19 healer');
         assert(body().includes('\t0\t1\t0\t0\t0\t'));
         command('filter - all spoiler');

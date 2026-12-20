@@ -109,7 +109,7 @@ try {
     BotAI.wakeup = (session, options) => {
         assert.strictEqual(session, joiningSession, 'party attachment should wake the joining bot session');
         assert.deepStrictEqual(options, { urgent: true }, 'party attachment should bypass a stale background AI timeout');
-        assert.ok(joinTeleport, 'party AI must wake only after the join teleport has been scheduled');
+        assert.strictEqual(joinTeleport, null, 'the bot starts walking without a teleport');
         urgentWakeups += 1;
     };
     ActorGenerics.updatePosition = (targetSession, targetActor, destination, options) => {
@@ -126,17 +126,13 @@ try {
     assert.strictEqual(abortedCasts, 1, 'joining should abort an old cast before changing the bot to party follow');
     assert.strictEqual(clearedAttackTimers, 1, 'joining should clear old attack callbacks before a distant catch-up');
     assert.strictEqual(resetAttackQueues, 1, 'joining should discard queued actions from the bot previous combat');
-    assert.strictEqual(abortedAutomation, 2, 'joining should abort the old solo move and clear automation again for teleport');
+    assert.strictEqual(abortedAutomation, 1, 'joining aborts the old solo move once');
     assert.strictEqual(urgentWakeups, 1, 'joining should start party follow without waiting for the previous AI schedule');
     assert.strictEqual(joiningBot.fetchHp(), joiningBot.fetchMaxHp(), 'joining companion should restore HP immediately');
     assert.strictEqual(joiningBot.fetchMp(), joiningBot.fetchMaxMp(), 'joining companion should restore MP immediately');
     assert.strictEqual(joiningBot.state.fetchSeated(), false, 'joining companion should stand after the instant recovery');
     assert.strictEqual(joiningSession.plan, 'following', 'joining companion should return to party follow after recovery');
-    assert.strictEqual(joinTeleport.targetSession, joiningSession);
-    assert.strictEqual(joinTeleport.targetActor, joiningBot);
-    assert.deepStrictEqual(joinTeleport.options, { immediateNpcInfo: true, forceRefresh: true }, 'join teleport should complete the authoritative position refresh before AI wakes');
-    assert.ok(Math.hypot(joinTeleport.destination.locX, joinTeleport.destination.locY) < 400,
-        'the accepted companion should arrive directly beside the leader');
+    assert.strictEqual(joinTeleport, null);
 
     console.info('party HUD throttling tests passed');
 } finally {

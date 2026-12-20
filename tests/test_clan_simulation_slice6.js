@@ -39,7 +39,7 @@ function seedDatabase() {
     const insertState = seed.prepare(`INSERT INTO bot_life_state(
         characterId, accountName, characterName, level, adena, activity, phase, currentRegion,
         inventorySummary, statsJson, updatedAt
-    ) VALUES (?, ?, ?, ?, ?, ?, 'cold', ?, ?, ?, ?)`);
+    ) VALUES (?, ?, ?, ?, ?, ?, 'hot', ?, ?, ?, ?)`);
     const insertAdena = seed.prepare(`INSERT INTO items(selfId, name, amount, equipped, slot, characterId)
         VALUES (57, 'Adena', 20000000, 0, 0, ?)`);
     const insertPersona = seed.prepare(`INSERT INTO bot_personas(

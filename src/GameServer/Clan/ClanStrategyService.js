@@ -2,6 +2,7 @@
 
 const Config = require('./ClanSimulationConfig');
 const Policy = require('./ClanStrategyPolicy');
+const Council = require('./ClanCouncil');
 const Gateway = invoke('GameServer/Bot/AI/OpenRouterGateway');
 const Budget = invoke('GameServer/Bot/AI/BotInferenceBudget');
 const Database = invoke('Database');
@@ -9,17 +10,21 @@ const pending = new Map();
 const inFlight = new Map();
 const MAX_PROMPT_TOKENS = 1800;
 const MAX_COMPLETION_TOKENS = 128;
-const SYSTEM = 'Choose one supplied strategic objective for this Lineage 2 clan. Consider the leader drive and traits (0..10), actual capable roster, money, current progress and recent outcomes. Ambition favors advancement; caution favors reserves and safe preparation; empathy favors weaker members; sociability favors recruitment; commitment favors finishing; resilience tolerates setbacks; assertiveness favors a focused direction. Preferences never override native safety or player authority. Costs and prerequisites are server facts. Keep useful progressing work. Return only the supplied choice ID and a reason code. The server owns execution.';
+const SYSTEM = 'Choose one supplied strategic objective for this Lineage 2 clan. Consider the leader drive and traits (0..10), actual capable roster, money, current progress and recent outcomes. Ambition favors advancement; caution favors reserves and safe preparation; empathy favors weaker members; sociability favors recruitment; commitment favors finishing; resilience tolerates setbacks; assertiveness favors a focused direction. Preferences never override native safety or player authority. Costs and prerequisites are server facts. Keep useful progressing work. Return the supplied choice ID and a reason code. The server owns execution.';
 
 function configured() {
     const cfg = Gateway.config({ maxTokens: MAX_COMPLETION_TOKENS, timeoutMs: 10000, reasoningEffort: 'off' });
-    return Config.llmGoalManagementEnabled !== false && Gateway.isConfigured(cfg) ? cfg : null;
+    if (Config.llmGoalManagementEnabled === false || !Gateway.isConfigured(cfg)) return null;
+    if (cfg.provider !== 'deepseek') return cfg;
+    return cfg.strategyThinking ? { ...cfg, reasoningEffort: 'low', maxTokens: 1024, timeoutMs: 25000 }
+        : { ...cfg, maxTokens: 192 };
 }
 
-function schema(candidates) {
+function schema(candidates, announce = false) {
     return { name: 'clan_strategy', schema: { type: 'object', properties: {
         choice: { type: 'string', enum: candidates.map(row => row.id) },
-        reason: { type: 'string', enum: Policy.REASONS }
+        reason: { type: 'string', enum: Policy.REASONS },
+        ...(announce ? { announcement: { type: 'string', description: 'Russian clan chat, up to 152 characters' } } : {})
     }, required: ['choice', 'reason'], additionalProperties: false } };
 }
 
@@ -32,14 +37,22 @@ async function inputsFor(clan) {
     return { warehouse, halls, contributed: Number(contributions[0]?.amount || 0), income: economic.incomePerHour };
 }
 
-async function generate(clan, snap, cfg) {
-    const responseSchema = schema(snap.candidates);
-    const messages = [{ role: 'system', content: SYSTEM }, { role: 'user', content: JSON.stringify(snap.context) }];
+async function generate(clan, snap, cfg, timestamp) {
+    const direct = cfg.provider === 'deepseek';
+    const council = direct ? await Council.opinions(clan, snap, timestamp) : null;
+    const responseSchema = schema(snap.candidates, direct);
+    const maxTokens = cfg.maxTokens || MAX_COMPLETION_TOKENS;
+    const system = direct ? SYSTEM + ' Weigh active wars against growth. Consider outcomes and council votes as advice. '
+        + 'Include announcement in Russian, one short clan chat line explaining the plan and why, in character. '
+        + 'Gaming slang and profanity suit blunt leaders. No invented facts, IDs, player orders or claims of success.' : SYSTEM;
+    const context = direct ? { ...snap.context, council: council.advice,
+        hoursWithoutProgress: Math.max(0, Math.floor((timestamp - (clan.state.strategy?.progressAt || timestamp)) / 3600000)) } : snap.context;
+    const messages = [{ role: 'system', content: system }, { role: 'user', content: JSON.stringify(context) }];
     const estimated = Math.ceil(JSON.stringify({ messages, responseSchema }).length / 4);
     if (estimated > MAX_PROMPT_TOKENS) return { ok: false, reason: 'strategy_prompt_budget', estimated, requests: 0 };
     const admission = Budget.reserveForBotId(clan.leaderId, { event: 'clan_strategy', priority: 'background',
-        estimatedPromptTokens: estimated, maxCompletionTokens: MAX_COMPLETION_TOKENS,
-        maxRequests: 1, promptBudget: MAX_PROMPT_TOKENS, completionBudget: MAX_COMPLETION_TOKENS });
+        estimatedPromptTokens: estimated, maxCompletionTokens: maxTokens,
+        maxRequests: 1, promptBudget: MAX_PROMPT_TOKENS, completionBudget: maxTokens });
     if (!admission.ok) return { ok: false, reason: admission.reason, estimated, requests: 0 };
     let result;
     try {
@@ -47,14 +60,15 @@ async function generate(clan, snap, cfg) {
         result = await Gateway.request({ config: cfg, circuitKey: 'clan-strategy',
             sessionId: `clan-strategy:${clan.id}`, requestId: `clan-strategy:${clan.id}:${snap.key}`,
             source: 'clan_strategy', botId: clan.leaderId, messages, responseSchema,
-            maxPromptTokens: MAX_PROMPT_TOKENS, maxCompletionTokens: MAX_COMPLETION_TOKENS,
-            maxTotalCompletionTokens: MAX_COMPLETION_TOKENS,
-            // Generic JSON rescue expands to 2048 tokens. This two-field choice
-            // instead falls back without a second generation.
+            maxPromptTokens: MAX_PROMPT_TOKENS, maxCompletionTokens: maxTokens,
+            maxTotalCompletionTokens: maxTokens,
+            // Fall back without a second generation.
             repairSchema: false });
         const choice = result.ok && snap.candidates.find(candidate => candidate.id === result.data?.choice);
         return { ok: !!choice, choice: choice || null, reason: choice ? result.data.reason : result.reason || 'invalid_strategy_choice',
-            usage: result.usage || null, estimated, requests: Number(result.telemetry?.attempts || 1) };
+            announcement: choice && Council.line(result.data.announcement),
+            objection: choice && council && Council.objection(council, choice.id),
+            usage: result.usage || null, estimated, requests: result.telemetry?.attempts ?? 1 };
     } catch (error) {
         return { ok: false, reason: 'strategy_provider_failed', estimated, requests: 1 };
     } finally { Budget.settle(admission.reservation, result?.usage); }
@@ -155,9 +169,12 @@ async function review(clan, options = {}) {
             pending.set(Number(clan.id), entry);
             inFlight.set(Number(clan.id), entry);
             const request = entry;
-            entry.promise = generate(clan, snap, cfg).then(result => { request.result = result; return result; }).finally(() => {
-                if (inFlight.get(Number(clan.id)) === request) inFlight.delete(Number(clan.id));
-            });
+            entry.promise = generate(clan, snap, cfg, timestamp)
+                .catch(() => ({ ok: false, reason: 'strategy_context_failed', requests: 0 }))
+                .then(result => { request.result = result; return result; })
+                .finally(() => {
+                    if (inFlight.get(Number(clan.id)) === request) inFlight.delete(Number(clan.id));
+                });
             return { ok: true, managed: true, pending: true, reason: 'clan_llm_pending' };
         }
     }
@@ -172,17 +189,24 @@ async function review(clan, options = {}) {
     const failed = result && (!result.ok || !choice);
     const keepPrevious = failed && previous && previous.status !== 'blocked' && !previous.executionBlockedAt && status.status === 'active';
     choice ||= keepPrevious ? previous : Policy.fallback(decisionSnapshot);
-    const same = previous && Policy.targetKey(previous) === Policy.targetKey(choice);
+    const same = previous && previous.leaderKey === snap.leaderKey && Policy.targetKey(previous) === Policy.targetKey(choice);
     const history = [...(previous?.history || [])];
     if (previous && !same) history.push({ objective: previous.objective, status: status.status, reason: previous.reason,
         progress: previous.progress, required: previous.required, percent: previous.percent, endedAt: timestamp });
     const usage = result?.usage || {};
+    const failures = failed ? Math.min(8, (Number(previous?.consecutiveFailures) || 0) + 1) : 0;
+    const retryDelay = Math.min(6 * 3600000, Config.strategyRetryMs * (2 ** (failures - 1)));
+    const accepted = result?.ok && !failed;
     const strategy = { version: 1, objective: choice.objective, label: Policy.LABELS[choice.objective], target: choice.target,
+        leaderId: Number(clan.leaderId),
+        announcement: accepted ? result.announcement || null : same ? previous.announcement : null,
+        objection: accepted ? result.objection || null : same ? previous.objection : null,
         leaderKey: snap.leaderKey, inputKey: snap.key, selectedAt: same ? previous.selectedAt : timestamp,
         progressAt: same ? previous.progressAt : timestamp, lastStallReviewAt: timestamp,
-        source: result?.ok && !failed ? 'llm' : same ? previous.source : 'deterministic',
-        reason: keepPrevious ? previous.reason : result?.ok && !failed ? result.reason : 'leader_preference',
-        history: history.slice(-3), lastDecisionAt: timestamp, retryAt: failed ? timestamp + Config.strategyRetryMs : 0,
+        source: accepted ? 'llm' : same ? previous.source : 'deterministic',
+        reason: keepPrevious ? previous.reason : accepted ? result.reason : 'leader_preference',
+        history: history.slice(-3), lastDecisionAt: timestamp, consecutiveFailures: failures,
+        retryAt: failed ? timestamp + retryDelay : 0,
         achievements: previous?.achievements || await Database.fetchClanEquipmentAchievements(clan.id),
         lastDecisionFailed: !!failed, failure: failed ? String(result.reason || 'strategy_unavailable') : null,
         inference: { requests: Number(previous?.inference?.requests || 0) + Number(result?.requests || 0),

@@ -16,19 +16,18 @@ const actor = id => ({ fetchId: () => id, fetchIsOnline: () => true });
 
 test('launcher population counts all dynamic bots once, with real players and without static services', () => {
     const result = population({
-        states: [ {characterId:1,phase:'hot'}, {characterId:2,phase:'cold'}, {characterId:3,phase:'warm'},
-            {characterId:4,staticService:true}, {characterId:5,stats:{craftStationId:1}},
-            {characterId:6,name:'PermanentTrader'}, {characterId:7,plan:'merchant',coldMarketState:{}} ],
-        botSessions: [ {actor:actor(1)}, {actor:actor(4)}, {actor:actor(8),partyCompanion:true}, {actor:actor(9),plan:'merchant'} ],
+        botSessions: [ {actor:actor(1)}, {actor:actor(1)}, {actor:actor(4),staticService:true},
+            {actor:actor(8),partyCompanion:true}, {actor:actor(9),plan:'merchant',coldLifeState:{}},
+            {actor:{fetchId:()=>10,fetchIsOnline:()=>false}}, {actor:null} ],
         playerSessions: [ {accountId:'player',actor:actor(10)}, {accountId:'bot_fake',actor:actor(11)},
             {accountId:'connecting'}, {accountId:'offline',actor:{fetchIsOnline:()=>false}},
             {accountId:'simulated',actor:actor(12),isSimPlayer:true} ],
         isStaticService, isRealPlayerSession, botCapacity: 10
     });
-    assert.deepEqual(result, {bots:5,players:1,capacity:10});
+    assert.deepEqual(result, {bots:3,players:1,capacity:10});
     assert.deepEqual(population({states:[],botSessions:[],playerSessions:[],isStaticService,isRealPlayerSession,botCapacity:0}), {bots:0,players:0,capacity:0});
     assert.equal(population({ states:Array.from({length:2205}, (_,i)=>({characterId:i+1})), botSessions:[],playerSessions:[],
-        isStaticService,isRealPlayerSession,botCapacity:2500 }).bots, 2205);
+        isStaticService,isRealPlayerSession,botCapacity:1000 }).bots, 0);
 });
 
 test('login address uses the advertised host and auth port, with concrete listen and LAN fallbacks', () => {

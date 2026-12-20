@@ -195,7 +195,7 @@ function npcDied(session, actor, npc) {
     // it was a solo hunter or a party companion.
     killEffect('kill.sweep', () => autoSweepSpoiledCorpse(npc, Generics));
 
-    const raidBoss = npc.fetchIsRaidBoss?.() === true || require('../../RaidBoss/GrandBossRules').isGrandBoss(npc);
+    const raidBoss = npc.fetchIsRaidBoss?.() === true || invoke('GameServer/RaidBoss/GrandBossRules').isGrandBoss(npc);
     if (!raidBoss && session?.accountId?.startsWith?.('bot_')) {
         killEffect('kill.journal', () => BotEventJournal.record({
             botId: session.actor?.fetchId?.(),
@@ -222,6 +222,7 @@ function npcDied(session, actor, npc) {
     });
 
     if (raidBoss) {
+        killEffect('kill.resource_share', () => require('../../Clan/ClanResources').bossKill(session, npc));
         killEffect('kill.raid_memory', () => require('../../Bot/AI/BotRaidMemory')
             .recordHotVictory(npc, session, rewards)
             .catch(error => FailureLog.note('kill.raid_memory', error)));
@@ -255,7 +256,9 @@ function npcDied(session, actor, npc) {
         const recorded = invoke('GameServer/Bot/Population/BotLifeState').recordNearFight(reward.session, saved, { won: true });
         reward.session.coldLifeState = { ...recorded, stats: { ...recorded.stats, ...life } };
     });
-    killEffect('kill.clan_performance', () => require('../../Clan/ClanMemberPerformance').hunt(rewards, session.actor, Date.now(), combatTarget));
+    killEffect('kill.clan_performance', () => invoke('GameServer/Clan/ClanMemberPerformance').hunt(rewards, session.actor, Date.now(), combatTarget));
+    if (rewards.length > 1) killEffect('kill.party_history', () =>
+        invoke('GameServer/Bot/Population/BackgroundPartyAffinity').sharedHunt(rewards));
     killEffect('kill.shared_memory', () => invoke('GameServer/Social/SharedHuntMemory').recordHot(rewards, npc));
 }
 

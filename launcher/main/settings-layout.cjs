@@ -4,14 +4,12 @@
 const hiddenFields = {
     BotPopulation: new Set([
         'enabled', 'developerDiagnostics', 'coldWorkerHeapSnapshot', 'decisionTrace',
-        'backgroundResolverEnabled', 'backgroundPartyEnabled', 'opportunisticRaidsEnabled', 'opportunisticRaidAliveFraction',
+        'backgroundPartyEnabled', 'opportunisticRaidsEnabled', 'opportunisticRaidAliveFraction',
         'opportunisticRaidIntervalMs', 'opportunisticRaidMemberCooldownMs',
         'opportunisticRaidMaxParties', 'opportunisticRaidMaxFightSeconds', 'opportunisticRaidShotReserve', 'opportunisticRaidExpeditionMs',
-        'phasePolicyEnabled', 'backgroundGovernorEnabled', 'backgroundJobTickMs', 'backgroundGovernorWindowMs',
+        'backgroundGovernorEnabled', 'backgroundJobTickMs', 'backgroundGovernorWindowMs',
         'backgroundGovernorIdleBudgetMs', 'backgroundGovernorPlayerBudgetMs', 'backgroundGovernorIdleDbQueueMax',
         'backgroundGovernorPlayerDbQueueMax', 'backgroundGovernorLagAbortMs', 'partyHistoryRetentionMs', 'partyHistoryCleanupBatchSize', 'classMix',
-        'activationRadius', 'maxActivationsPerScan', 'activationFloorDirectZ',
-        'activationFloorGeoChecksPerScan', 'activationFloorCacheMs', 'activationFloorCacheLimit'
     ]),
     General: new Set(['protocol']),
     GameServer: new Set(['maxOnline', 'pvp', 'id']),
@@ -44,7 +42,7 @@ const groups = {
         ['Safe enchant levels', ['safeMax', 'safeMaxFull']]
     ],
     BotPopulation: [
-        ['Population & seeding', ['maxPlayingPopulation', 'starterBotsPerRace', 'generatedColdBatchSize', 'generatedColdSeedDelayMs']],
+        ['Population & seeding', ['maxPlayingPopulation','globalMarket','marketFeePercent']],
         ['Behavior & travel', ['pvpAggression', 'knowledgeErrorsEnabled']],
         ['Social scenes', ['speechLanguage', 'ambientScenesEnabled', 'ambientSceneCooldownMs', 'ambientPairCooldownMs', 'ambientSceneTtlMs']],
         ['Logging', ['devLogPlayerChat']]
@@ -71,6 +69,7 @@ const groups = {
     AI: [
         ['Provider connection', ['enabled', 'apiUrl', 'apiKey']],
         ['Models', ['model', 'partyRouterModel']],
+        ['DeepSeek Flash', ['monthlyUsd', 'diplomacyUsd', 'chatUsd', 'strategyThinking']],
         ['Clan AI features', ['llmGoalManagementEnabled', 'llmTitleManagementEnabled', 'localCrestGenerationEnabled']],
         ['Model responses', ['temperature', 'reasoningEffort', 'completionLimitParam', 'strictSchema']],
         ['Request limits', ['maxConcurrentRequests']]

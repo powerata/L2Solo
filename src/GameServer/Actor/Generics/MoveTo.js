@@ -4,9 +4,11 @@ const EffectRestrictions = invoke('GameServer/Effects/EffectRestrictions');
 const PopulationMetrics = invoke('GameServer/Bot/Population/PopulationMetrics');
 const PathfindingWorkerPool = invoke('GameServer/Geodata/PathfindingWorkerPool');
 const TownNavigation = invoke('GameServer/Bot/AI/TownNavigation');
+const FieldNavigation = invoke('GameServer/Bot/AI/FieldNavigation');
 const TownTransitPolicy = invoke('GameServer/Bot/AI/TownTransitPolicy');
 const TownTraffic = invoke('GameServer/Bot/AI/TownTraffic');
 const Siege = require('../../Siege/Runtime');
+const ActorQueries = require('../../World/ActorSpatialQueries');
 const { hasPlayerClient } = require('../../Bot/Population/PlayerActivitySignal');
 
 // World.fetchVisibleUsers broadcasts movement to observers inside this same
@@ -401,6 +403,7 @@ function moveTo(session, actor, coords) {
         Math.max(COMPANION_PATH_MAX_NODES, Number(coords.pathMaxNodes || COMPANION_PATH_MAX_NODES))
     );
     let townRouteDiagnostics = null;
+    let recovering = coords.forceRepath === true;
 
     // Hot AI states may evaluate the same fixed destination every second. A
     // repeated command to the active goal must not abort movement, rerun A*,
@@ -411,6 +414,7 @@ function moveTo(session, actor, coords) {
         if (activeGoal && sameMoveGoal(activeGoal.requestedTo, requestedTo)) {
             return session.lastPathfinding;
         }
+        recovering = !activeGoal && sameMoveGoal(session.activeMoveGoal?.requestedTo, requestedTo);
     }
 
     // A route preview must not alter the actor or emit a false movement packet.
@@ -433,19 +437,12 @@ function moveTo(session, actor, coords) {
             sameMoveGoal(previousRoute.requestedTo, requestedTo));
         const canUseDirectPath = target => (!preserveTurns ||
             ((startX >> 4) === (target.locX >> 4) && (startY >> 4) === (target.locY >> 4))) &&
-            GeodataEngine.canWalkStraight(startX, startY, startZ, target.locX, target.locY, target.locZ);
+            GeodataEngine.canWalkStraight(startX, startY, startZ, target.locX, target.locY, target.locZ, true);
 
-        // Keep low-detail simulation outside the client-visible area.  The
-        // old 1500-unit threshold was much smaller than the 6000-unit world
-        // visibility radius, so a bot could be visibly running and then have
-        // its server position silently overwritten.
+        // Approaching observers still receive the route before it enters view.
         const World = invoke('GameServer/World/World');
-        const onlinePlayerSessions = World.user.sessions
-            .filter(s =>
-                s.actor &&
-                s.actor.fetchIsOnline() &&
-                hasPlayerClient(s)
-            );
+        const onlinePlayerSessions = ActorQueries.humans(World,
+            s => s.actor && s.actor.fetchIsOnline() && hasPlayerClient(s), true);
         const onlinePlayers = onlinePlayerSessions.map((playerSession) => playerSession.actor);
         const distanceToPlayer = distanceToClosestPlayer(onlinePlayers, {
             locX: startX,
@@ -564,9 +561,15 @@ function moveTo(session, actor, coords) {
             }
         }
 
+        const rawPool = session.pathfindingWorkerPool || PathfindingWorkerPool;
+        // A recovery needs a fresh search. Keep authored legs, tactical
+        // guards, previews and precise siege turns on their original paths.
+        const share = !previewOnly && !townName && !fixedWaypoint && !preserveTurns && !recovering &&
+            !coords.routeGuard && !coords.allowDeadTarget;
+        const field = share ? FieldNavigation.forPool(rawPool) : null;
+        const party = field && FieldNavigation.partyOf(session);
         if (useWorkerPathfinding && !previewOnly) {
-            const rawPool = session.pathfindingWorkerPool || PathfindingWorkerPool;
-            const pool = townName ? TownNavigation.forPool(rawPool) : rawPool;
+            const pool = townName ? TownNavigation.forPool(rawPool) : field || rawPool;
             let pathArrivalRadius = exactRouteLeg ? 0 : arrivalRadius;
             const routeGeneration = Number(session.moveRouteGeneration || 0);
             const actorId = Number(actor.fetchId());
@@ -596,6 +599,7 @@ function moveTo(session, actor, coords) {
             };
             const isCurrent = () => (
                 Number(session.moveRouteGeneration || 0) === routeGeneration &&
+                (!party || FieldNavigation.partyOf(session) === party) &&
                 (!isCompanion || (
                     session.partyCompanion === true &&
                     session.followPlayerSession === leaderSession
@@ -670,6 +674,7 @@ function moveTo(session, actor, coords) {
                 maxNodes: pathMaxNodes,
                 preserveTurns,
                 goalRadius: pathArrivalRadius,
+                ...(party && { party }),
                 ...(townName ? { town: townName } : {}),
                 goalZTolerance: ACTIVE_GOAL_Z_TOLERANCE
             }, {
@@ -715,6 +720,7 @@ function moveTo(session, actor, coords) {
                     endZ: pathTarget.locZ,
                     maxNodes: pathMaxNodes,
                     goalRadius: waypointArrivalRadius,
+                    ...(party && { party }),
                     ...(townName ? { town: townName } : {}),
                     goalZTolerance: ACTIVE_GOAL_Z_TOLERANCE
                 }, {
@@ -768,12 +774,11 @@ function moveTo(session, actor, coords) {
             return session.lastPathfinding;
         }
 
-        let path = GeodataEngine.findPath(
-            startX, startY, startZ,
-            requestedTo.locX, requestedTo.locY, requestedTo.locZ,
-            undefined,
-            { debug: false, preserveTurns }
-        );
+        const find = target => field
+            ? field.find({ startX, startY, startZ, endX: target.locX, endY: target.locY, endZ: target.locZ, party })
+            : GeodataEngine.findPath(startX, startY, startZ, target.locX, target.locY, target.locZ,
+                undefined, { debug: false, preserveTurns });
+        let path = find(requestedTo);
         let pathStrategy = 'direct_geodata';
 
         if (!preserveTurns && (!path || path.length <= 1)) {
@@ -789,12 +794,7 @@ function moveTo(session, actor, coords) {
             }
             pathStrategy = townRouteDiagnostics?.changedTarget ? 'town_waypoint_fallback' : 'direct_fallback';
 
-            path = GeodataEngine.findPath(
-                startX, startY, startZ,
-                pathTarget.locX, pathTarget.locY, pathTarget.locZ,
-                undefined,
-                { debug: false }
-            );
+            if (!sameLoc(pathTarget, requestedTo, 0)) path = find(pathTarget);
         } else if (session && !previewOnly) {
             session.townRoutePlan = null;
         }

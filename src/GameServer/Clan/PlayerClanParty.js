@@ -1,11 +1,11 @@
 'use strict';
 
-// A clanmate joins the live hunt, never the persisted bot roster. Going back
-// to the character screen, leaving the clan or losing the leader ends the visit.
+// Manual guests use one live roster and HUD. Public hunts have no clan binding.
 const Guests = require('../Bot/Population/HotPartyGuests');
 const Parties = require('../Bot/Population/BackgroundPartyState');
 const Rewards = require('../Actor/PartyRewardMath');
 const Response = require('../Network/Response');
+const Travel = require('../Bot/AI/PartyTravel');
 const World = invoke('GameServer/World/World');
 const hot = () => invoke('GameServer/Bot/AI/HotBackgroundParty');
 const companions = () => invoke('GameServer/Bot/AI/PartyCompanionService');
@@ -13,13 +13,12 @@ const companions = () => invoke('GameServer/Bot/AI/PartyCompanionService');
 function leader(party, clanId) {
     const current = World.registeredActorById(party.leaderId);
     if (!current?.actor || current.session?.actor !== current.actor || current.session.hotBackgroundPartyId !== party.partyId ||
-        Number(current.actor.fetchClanId()) !== clanId || !current.actor.fetchIsOnline()) return null;
+        (clanId && Number(current.actor.fetchClanId()) !== clanId) || !current.actor.fetchIsOnline()) return null;
     return current.session;
 }
 
 function near(actor, other) {
-    return Math.hypot(actor.fetchLocX() - other.fetchLocX(), actor.fetchLocY() - other.fetchLocY()) <= 2500 &&
-        Math.abs(actor.fetchLocZ() - other.fetchLocZ()) < 500;
+    return Travel.together(Travel.point(actor), Travel.point(other));
 }
 
 function hasRoom(party, clanId) {
@@ -40,7 +39,7 @@ function listings(actor, clan) {
         const spotId = war?.targetSpotId || party.spotId;
         const spot = spotId && (invoke('GameServer/Bot/AI/SpotService').findById(spotId)
             || invoke('GameServer/Bot/Population/SpotProfiles').findById(spotId));
-        const task = war ? war.kind === 'guard_spot' ? 'Guard' : 'Attack'
+        const task = war ? require('./PlayerClanReport').taskName(war)
             : party.stats?.objective?.clanGoalKey || party.stats?.clanOperation ? 'Clan objective' : 'Hunt';
         result.push({ partyId: party.partyId, leaderId: owner.id, name: owner.name, level: owner.level, nearby,
             place: task + (spot?.name ? ' - ' + spot.name : ''), loc: loc || war?.targetLoc || spot?.center,
@@ -69,11 +68,10 @@ function refresh(session, expected = session.playerClanParty) {
     const owner = party && leader(party, expected.clanId);
     const group = owner && hot().roster(owner);
     if (!group || !group.includes(session) || !group.includes(owner)) {
-        return leave(session, { reason: 'Your clan party is no longer available.' });
+        return leave(session, { reason: 'Your hunting party is no longer available.' });
     }
-    if (near(session.actor, owner.actor)) expected.awaySince = 0;
-    else if (!expected.awaySince) expected.awaySince = Date.now();
-    else if (Date.now() - expected.awaySince >= 60000) {
+    if (session.pendingActorTeleport || owner.pendingActorTeleport) delete expected.travel;
+    else if (Travel.leftBehind(expected, session.actor, owner.actor)) {
         return leave(session, { reason: 'You fell behind your party.' });
     }
     // BotAI normally stamps deathTimerStart. A player has no bot tick, so
@@ -81,10 +79,7 @@ function refresh(session, expected = session.playerClanParty) {
     if (session.actor.isDead()) expected.fallenAt ||= Date.now();
     else expected.fallenAt = 0;
     const actors = group.filter(member => member !== session).map(member => member.actor);
-    const agreement = party.stats?.agreement;
-    const spoil = agreement?.spoil === 'spoiler' ? 0 : 1;
-    const distribution = agreement?.mode === 'turn' ? 3 + spoil
-        : agreement?.mode === 'random' ? 1 + spoil : companions().distributionForLeader(owner);
+    const distribution = lootMode(party, owner);
     const signature = [distribution, ...actors.map(actor => actor.fetchId())].join(',');
     if (expected.signature !== signature) {
         expected.signature = signature;
@@ -97,31 +92,39 @@ function refresh(session, expected = session.playerClanParty) {
     session.dataSendToMe(Response.partyMemberPosition(group.map(member => member.actor)));
 }
 
+function lootMode(party, owner) {
+    const agreement = party.stats?.agreement;
+    const spoil = agreement?.spoil === 'spoiler' ? 0 : 1;
+    return agreement?.mode === 'turn' ? 3 + spoil
+        : agreement?.mode === 'random' ? 1 + spoil : companions().distributionForLeader(owner);
+}
+
 function join(session, clan, { partyId, partyLeaderId: leaderId }) {
+    const clanId = clan?.id || 0;
     const actor = session.actor;
     const party = Parties.find(partyId);
     if (!actor || session.characterLeaving || session.playerAutopilot || !actor.fetchIsOnline() || actor.isDead() ||
-        session.pendingActorTeleport || session.activeTrade || Number(actor.fetchClanId()) !== clan.id ||
+        session.pendingActorTeleport || session.activeTrade || (clan && (Number(actor.fetchClanId()) !== clanId ||
         !clan.members.some(member => member.id === actor.fetchId()) ||
-        !clan.members.some(member => member.id === leaderId)) return 'You cannot join this hunt.';
+        !clan.members.some(member => member.id === leaderId)))) return 'You cannot join this hunt.';
     if (!companions().canJoinClanParty(session)) return 'Leave your current party first.';
-    if (party?.status !== 'hot' || party.leaderId !== leaderId || !hasRoom(party, clan.id) ||
-        invoke('GameServer/Bot/Population/HotPartyLifecycle').pending.has(partyId) ||
-        invoke('GameServer/Bot/AI/PlayerPartyTakeover').pending.has(partyId)) return 'This party is no longer available.';
-    const owner = leader(party, clan.id);
-    if (!owner || owner.actor.isDead() || !near(actor, owner.actor)) return 'Meet the party leader on the hunting ground.';
+    if (party?.status !== 'hot' || party.leaderId !== leaderId || !hasRoom(party, clanId) ||
+        invoke('GameServer/Bot/Population/HotPartyLifecycle').pending.has(partyId)) return 'This party is no longer available.';
+    const owner = leader(party, clanId);
+    if (!owner || owner.actor.isDead() || (clan && !near(actor, owner.actor))) return 'Meet the party leader on the hunting ground.';
     const members = hot().roster(owner);
     const levels = [...members.map(member => member.actor.fetchLevel()), actor.fetchLevel()];
     if (members.length !== party.memberIds.length + Guests.members(party).length || !members.includes(owner))
         return 'The party is regrouping.';
     if (Rewards.validMemberIndexes(levels).length !== levels.length) return 'The level gap prevents shared experience.';
 
-    const guest = session.playerClanParty = { actor, clanId: clan.id, partyId, leaderId };
+    const guest = session.playerClanParty = { actor, clanId, partyId, leaderId };
     if (!Guests.attach(party, session)) {
         delete session.playerClanParty;
         return 'This party has no room.';
     }
     World.refreshPartyMemberships([session]);
+    if (!clan) session.dataSendToMe(Response.joinParty(1));
     const update = () => {
         try { refresh(session, guest); }
         catch (error) {
@@ -143,4 +146,4 @@ function chat(session, data) {
     for (const member of guests) if (member.playerClanParty) member.dataSendToMe(packet);
 }
 
-module.exports = { join, leave, listings, refresh, chat };
+module.exports = { join, leave, listings, refresh, chat, leader, near, hasRoom, lootMode };

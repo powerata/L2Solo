@@ -37,7 +37,7 @@ function delta(label, a, b) {
 }
 
 function rows(a, b) {
-    const out = [['process cores', a.processCores, b.processCores], ['cold due max', a.coldDueMax, b.coldDueMax],
+    const out = [['process cores', a.processCores, b.processCores],
         ['recorder % of main', a.recorderMainPct, b.recorderMainPct]];
     for (const label of new Set([...Object.keys(a.threads), ...Object.keys(b.threads)])) {
         const x = a.threads[label] || {}, y = b.threads[label] || {};
@@ -66,18 +66,10 @@ function rows(a, b) {
             ['player packets/s', a.player?.packetsPerSecond, b.player?.packetsPerSecond],
             ['player KB/s', a.player?.kbPerSecond, b.player?.kbPerSecond]);
     }
-    if (a.transitions || b.transitions) {
-        for (const kind of ['activation', 'cooldown']) {
-            const x = a.transitions?.[kind], y = b.transitions?.[kind];
-            out.push([`${kind}s`, x?.count, y?.count], [`${kind} avg ms`, x?.avgMs, y?.avgMs], [`${kind} p95 ms`, x?.p95Ms, y?.p95Ms]);
-        }
-    }
     if (a.context || b.context) {
         const ca = a.context || {}, cb = b.context || {};
         out.push(['db queue max', ca.database?.pendingMax, cb.database?.pendingMax],
             ['WAL end MB', ca.database?.walMb?.end, cb.database?.walMb?.end],
-            ['commit queue depth max', ca.commitQueue?.depthMax, cb.commitQueue?.depthMax],
-            ['commit queue oldest max ms', ca.commitQueue?.oldestMaxMs, cb.commitQueue?.oldestMaxMs],
             ['worker faults', ca.failures?.workerFaults, cb.failures?.workerFaults],
             ['afterCommit errors', ca.failures?.afterCommitErrors, cb.failures?.afterCommitErrors],
             ['swallowed failures', ca.failures?.swallowed, cb.failures?.swallowed],

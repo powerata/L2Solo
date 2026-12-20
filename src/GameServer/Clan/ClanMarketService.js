@@ -5,13 +5,13 @@ const Contracts = invoke('GameServer/Clan/ClanSimulationContracts');
 const GoalService = invoke('GameServer/Clan/ClanGoalService');
 const ClanService = invoke('GameServer/Clan/ClanService');
 const LifeState = invoke('GameServer/Bot/Population/BotLifeState');
-const ColdMarketService = invoke('GameServer/Bot/Economy/ColdMarketService');
+const LiveSupply = require('../Bot/Economy/LiveSupply');
 const ClanCrestService = invoke('GameServer/Clan/ClanCrestService');
 const ClanOrderService = invoke('GameServer/Clan/ClanOrderService');
 const ClanEconomy = require('./ClanEconomyContext');
 const MarketOpportunity = invoke('GameServer/Bot/Economy/MarketOpportunity');
 const PurchaseFunding = invoke('GameServer/Bot/Economy/PurchaseFunding');
-const ClanCredit = require('./ClanPurchaseCredit');
+const sessionFor = id => invoke('GameServer/World/World').registeredActorById(Number(id))?.session;
 
 const metrics = {
     resolves: 0,
@@ -64,26 +64,24 @@ async function resolveClan(clan) {
         warehouse, halls: await Database.fetchClanHallAuctions(), proofOffer: initialOffer });
     const clanBudget = economy ? Math.min(economy.budgetFor('level', itemId),
         invoke('GameServer/ClanHall/Policy').freeAdena(warehouse, clan, clan.state?.mode, null)) : 0;
-    // A member on its errand for the clan is on its way; one back from it
-    // holds the item and deposits it (the purchase was made in the seller's
-    // town, the one purchase path, ColdMarketService.acquire).
     for (const candidate of candidates) {
-        const state = await stateFor(candidate.characterId);
-        if (ClanCredit.hasClanErrand(state, clan.id)) {
-            recordReason('market_buyer_traveling');
+        const session = sessionFor(candidate.characterId);
+        if (!session?.actor) continue;
+        const pending = session.companionShopping?.clanOrder;
+        if (pending?.clanId === number(clan.id) && pending.key === goal.updatedAt)
             return { ok: true, skipped: true, reason: 'market_buyer_traveling' };
-        }
-        const last = state?.stats?.lastErrand;
-        if (state?.phase === 'cold' && last?.purpose === 'clan' && Number(last.tag?.clanId) === Number(clan.id)
-            && Number(last.selfId) === itemId && Number(state.inventory?.[itemId]?.amount || 0) > 0) {
-            return deposit(clan, goal, itemId, state, { state }, last.tag.offer, { playerControlled, order });
-        }
+        const receipt = session.clanMarketReceipt;
+        if (!receipt || receipt.clanId !== number(clan.id) || receipt.key !== goal.updatedAt || receipt.itemId !== itemId) continue;
+        const buyer = await stateFor(candidate.characterId);
+        if (buyer) return deposit(clan, goal, itemId, buyer, receipt, { playerControlled, order });
     }
     let offer = null;
     let buyer = null;
     for (const candidate of candidates) {
         const state = await stateFor(candidate.characterId);
-        if (!state || state.phase !== 'cold' || String(state.party?.partyId || '') !== '') continue;
+        const session = sessionFor(candidate.characterId);
+        if (!session?.actor || session.actor.isDead() || session.partyCompanion || session.companionShopping
+            || !state || state.phase !== 'hot' || state.party?.partyId) continue;
         const nextOffer = playerControlled ? ClanOrderService.memberOffer(state, itemId, Math.min(maxUnitPrice, remainingBudget))
             : MarketOpportunity.bestOffer(itemId, { buyerCharacterId: state.characterId,
                 budget: Math.min(Number(goal.plan.maxPrice) || Infinity, PurchaseFunding.payable(state,
@@ -102,56 +100,33 @@ async function resolveClan(clan) {
 
     // The member buys in the offer's town: at once when it stands there,
     // else it goes there with an errand and deposits at a later resolve.
-    // ARCH-NOTE: No member clan-value wish exists; clan purchases use only unearmarked personal money and the treasury.
-    let clanPart = 0;
-    if (!playerControlled) {
-        const funded = await ClanCredit.fund(clan.id, buyer, offer.price, 'clan_level_purchase', goal);
-        if (!funded.ok) return { ok: false, code: funded.code };
-        buyer = funded.state;
-        clanPart = funded.clanPart;
-    }
-    const placed = { price: Number(offer.price), sourceType: offer.sourceType, sourceId: offer.sourceId, town: offer.town };
-    const purchase = await ColdMarketService.acquire(buyer, itemId, 1, {
+    const purchase = LiveSupply.acquire(buyer, itemId, 1, {
         towns: offer.town ? [offer.town] : null, maxPrice: Number(offer.price), npc: offer.sourceType === 'npc',
-        purpose: 'clan', money: Number(offer.price), free: true, clanPart,
-        tag: { clanId: clan.id, offer: placed, clanPart }
+        purpose: 'clan', money: Number(offer.price),
+        clanOrder: { kind: 'market', clanId: number(clan.id), key: goal.updatedAt, playerControlled }
     });
-    if (!purchase.bought || !purchase.state) {
-        const { code: settled } = await ClanCredit.settle(clan.id, buyer.characterId, clanPart, purchase,
-            'clan_level_purchase_refund', false);
-        if (settled === 'kept') {
-            recordReason('market_buyer_traveling');
-            return { ok: true, skipped: true, reason: 'market_buyer_traveling' };
-        }
-        metrics.blocked += 1;
-        recordReason(Contracts.REASON_CODES.MARKET_PRICE_UNACCEPTABLE);
-        return { ok: false, code: Contracts.REASON_CODES.MARKET_PRICE_UNACCEPTABLE, purchase };
+    if (purchase?.traveling || purchase?.pending) {
+        recordReason('market_buyer_traveling');
+        return { ok: true, skipped: true, reason: 'market_buyer_traveling' };
     }
-    // The credit the purchase did not spend goes back before the deposit,
-    // which checks the member's current row.
-    const settled = await ClanCredit.settle(clan.id, buyer.characterId, clanPart, purchase, 'clan_level_purchase_refund');
-    if (settled.code !== 'bought') recordReason(`market_${settled.code}`);
-    metrics.purchases += 1;
-    recordReason('market_purchase');
-    return deposit(clan, goal, itemId, buyer, { ...purchase, state: settled.state || purchase.state }, placed, { playerControlled, order });
+    metrics.blocked += 1;
+    return { ok: false, code: Contracts.REASON_CODES.MARKET_PRICE_UNACCEPTABLE };
 }
 
-// The member's purchase goes to the clan warehouse and advances its goal.
-async function deposit(clan, goal, itemId, buyer, purchase, offer, { playerControlled, order }) {
-    const inventoryRows = await Database.fetchItems(buyer.characterId, 'clan_market_deposit');
-    const item = (inventoryRows || []).find((row) => Number(row.selfId) === itemId && Number(row.amount) > 0);
-    if (!item) {
-        metrics.blocked += 1;
-        recordReason('market_purchase_inventory_missing');
-        return { ok: false, code: 'market_purchase_inventory_missing', purchase };
+async function deposit(clan, goal, itemId, buyer, offer, { playerControlled, order }) {
+    const session = sessionFor(buyer.characterId), actor = session?.actor;
+    const stack = actor?.backpack.fetchItems().find(item => Number(item.fetchSelfId()) === itemId
+        && !item.fetchEquipped?.() && item.fetchAmount() > 0);
+    if (!stack || session.clanMarketReceipt !== offer) {
+        if (session?.clanMarketReceipt === offer) delete session.clanMarketReceipt;
+        return { ok: false, code: 'market_purchase_inventory_missing' };
     }
-    // Funding changes the warehouse revision and the purchase advances the
-    // member's native lifecycle. Deposit against those completed writes.
+    const item = { id: stack.fetchId(), selfId: itemId, amount: stack.fetchAmount() };
     const currentClan = await GoalService.clanProjectionById(clan.id);
     const currentGoal = currentClan?.state?.goal;
     if (!currentGoal || Number(currentGoal.updatedAt) !== Number(goal.updatedAt)
         || Number(currentGoal.target?.itemId) !== itemId || currentGoal.plan?.kind !== 'market') {
-        return { ok: false, code: 'clan_market_goal_changed', purchase };
+        return { ok: false, code: 'clan_market_goal_changed' };
     }
     const deposited = await Database.transferInventoryToClanWarehouse({
         clanId: clan.id,
@@ -159,15 +134,23 @@ async function deposit(clan, goal, itemId, buyer, purchase, offer, { playerContr
         item,
         amount: 1,
         expectedWarehouseRevision: number(currentClan.state?.warehouseRevision),
-        expectedSimulationRevision: number(purchase.state.simulation?.revision),
+        expectedPhase: 'hot',
+        validateLive: () => session.actor === actor && session.clanMarketReceipt === offer
+            && !session.activeTrade && !session.trade && !session.partyCompanion && !session.hotBackgroundPartyId
+            && !actor.isDead() && Number(actor.fetchClanId()) === number(clan.id)
+            && actor.backpack.fetchItems().includes(stack) && stack.fetchAmount() === item.amount && !stack.fetchEquipped?.(),
         resolveKey: `${clan.id}:market:${goal.updatedAt}:${buyer.characterId}:${itemId}`
     });
     if (!deposited.ok) {
         metrics.blocked += 1;
         recordReason(deposited.code);
-        return { ok: false, code: deposited.code, purchase, deposited };
+        return { ok: false, code: deposited.code, deposited };
     }
+    delete session.clanMarketReceipt;
+    if (stack.fetchAmount() > deposited.amount) stack.setAmount(stack.fetchAmount() - deposited.amount);
+    else actor.backpack.items = actor.backpack.items.filter(entry => entry !== stack);
     if (deposited.state) LifeState.acceptNewerLifecycleRow(deposited.state);
+    metrics.purchases += 1;
     metrics.deposited += 1;
     recordReason('market_item_to_clan_warehouse');
     const demandKey = playerControlled ? `player-order:${number(order?.id)}:${itemId}` : `${clan.id}:level-${number(clan.level)}:${itemId}`;

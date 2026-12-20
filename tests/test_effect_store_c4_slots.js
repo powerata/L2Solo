@@ -42,6 +42,42 @@ assert(refreshedShield, 'an equal friendly buff should refresh');
 assert(refreshedShield.expiresAt > firstShield.expiresAt, 'a refreshed friendly buff should get a new expiry');
 Date.now = realNow;
 
+// Preserve the order of effect IDs, conditional blocks and both passive
+// sources. Small additions disappear if they precede the large cancellation.
+{
+    let hp = 40, shield = 10, night = true;
+    const passive = semantic => ({ fetchPassive: () => true, fetchSemantic: () => semantic });
+    const actor = {
+        fetchHp: () => hp, fetchMaxHp: () => 100, isNight: () => night,
+        backpack: { fetchTotalShieldPDef: () => shield },
+        effects: {
+            tail: { id: 3, stats: { pDefAdd: '3', pAtkMul: '2' } },
+            first: { id: 1, stats: { pDefAdd: 1e16, pAtkMul: Infinity }, conditionalStats: [
+                { condition: { seated: true }, requires: { shield: true }, stats: { pDefAdd: 5, pAtkMul: 0.5 } }
+            ] },
+            second: { id: 2, stats: { pDefAdd: -1e16, pAtkMul: 'bad' } }
+        },
+        skillset: { fetchSkills: () => [passive({
+            condition: { actorHpPercentAtMost: 50 }, stats: { pDefAdd: 7, pAtkMul: 3 }
+        })] },
+        fetchPassiveSkills: () => [passive({ conditionalStats: [
+            { condition: { night: true }, stats: { pDefAdd: 11, pAtkMul: 0.25 } }
+        ] })]
+    };
+    assert.strictEqual(EffectStats.add(actor, 'pDefAdd', 0, { seated: true }), 26);
+    assert.strictEqual(EffectStats.add(actor, 'pDefAdd'), 21);
+    assert.strictEqual(EffectStats.multiplier(actor, 'pAtkMul', 4, { seated: true }), 3);
+    hp = 80;
+    shield = 0;
+    night = false;
+    assert.strictEqual(EffectStats.add(actor, 'pDefAdd', 0, { seated: true }), 3);
+    assert.strictEqual(EffectStats.multiplier(actor, 'pAtkMul', 4, { seated: true }), 8);
+    actor.effects.tail.expiresAt = Date.now() - 1;
+    assert.strictEqual(EffectStats.add(actor, 'pDefAdd'), 0);
+    assert.strictEqual(actor.effects.tail, undefined);
+    assert.strictEqual(EffectStats.add(actor, 'absent', 17), 17);
+}
+
 const sourcedStun = {};
 const shieldStun = C4SkillRules.resolve({ selfId: 92, level: 1, name: 'Shield Stun' });
 const npcStun = C4SkillRules.resolve({ selfId: 4075, level: 2, name: 'Shock' });

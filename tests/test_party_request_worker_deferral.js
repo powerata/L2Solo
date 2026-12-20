@@ -5,7 +5,7 @@ const world = require('./fixtures/native_stock_world')();
 require('../src/Global');
 const DB = invoke('Database'), Life = invoke('GameServer/Bot/Population/BotLifeState');
 const Owner = invoke('GameServer/Bot/Population/ColdSimulationOwner');
-const Coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
+const Coordinator = invoke('GameServer/Bot/Population/EconomyCoordinator');
 const Request = require('../src/GameServer/Bot/Population/PartyRequestPlanner');
 const { ColdSimulationKernel } = require('../src/GameServer/Bot/Population/ColdSimulationKernel');
 const at = Date.now(), snapshots = [], originalDirty = Coordinator.markDirty;

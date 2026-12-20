@@ -216,7 +216,18 @@ async function request(f, options = {}) {
             f.session.botSession = true;
             await request(f);
             f.finish();
-            assert.equal(f.swings().length, 1, 'bot players use the same native post-cast weapon loop');
+            assert.equal(f.swings().length, 0, 'a completed cast only wakes the decision engine');
+            const Executor = invoke('GameServer/Bot/CombatAI/execution/LiveExecutor');
+            f.actor.classId = 2;
+            const attack = { action: 'basic_attack', targetId: f.target.fetchId() };
+            const dispatch = { attackExec() { f.actor.attack.meleeHit(f.session, f.target); } };
+            assert(Executor.execute(f.session, f.actor, dispatch, attack));
+            advance(2 * Formulas.calcMeleeAtkTime(333));
+            assert.equal(f.swings().length, 1, 'one approved decision starts exactly one swing');
+            f.actor.classId = 13;
+            assert.equal(Executor.execute(f.session, f.actor, dispatch, attack), false);
+            f.actor.attack.meleeHit(f.session, f.target);
+            assert.equal(f.swings().length, 1, 'class transfer and direct native calls cannot authorize a staff hit');
         });
         for (const outcome of [{ damage: 0, missed: true }, { damage: 0, resisted: true }]) {
             await scenario(3, async f => {

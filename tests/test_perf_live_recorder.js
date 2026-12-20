@@ -83,10 +83,10 @@ const BUSY = 'function stepBots() { let x = 0; const t = Date.now(); while (Date
         for (let i = 0; i < 200000; i++) garbage = { i, text: `garbage ${i}` };
         assert.ok(garbage);
         await new Promise(resolve => setTimeout(resolve, 20));
-        await recorder.recordSummary('summary', { enabled: false, coldQueue: { overdue: 2 } }, () => ({ worker: { heapAfterGc: 1 } }));
+        await recorder.recordSummary('summary', { enabled: false }, () => ({ worker: { heapAfterGc: 1 } }));
         await recorder.writes;
         const summary = lines(path.join(boot, day)).find(line => line.type === 'summary');
-        assert.equal(summary.coldQueue.overdue, 2);
+        assert(!('coldQueue' in summary));
         assert.equal(summary.coordinator.worker.heapAfterGc, 1);
         assert.equal(summary.population, null, 'diagnostics off: no population summary');
         assert.deepEqual(Object.keys(summary.heaps).sort(), ['main', 'perf-chunks', 'perf-test-busy', 'perf-test-leak', 'perf-test-quiet'],
@@ -99,7 +99,7 @@ const BUSY = 'function stepBots() { let x = 0; const t = Date.now(); while (Date
         // the one since the line before.
         for (let i = 0; i < 200000; i++) garbage = { i, text: `garbage ${i}` };
         await new Promise(resolve => setTimeout(resolve, 20));
-        await recorder.recordSummary('summary', { enabled: false, coldQueue: { overdue: 2 } }, () => ({ worker: { heapAfterGc: 1 } }));
+        await recorder.recordSummary('summary', { enabled: false }, () => ({ worker: { heapAfterGc: 1 } }));
         await recorder.writes;
         const next = lines(path.join(boot, day)).filter(line => line.type === 'summary')[1];
         assert.ok(next.main.gc.minor.count > summary.main.gc.minor.count && next.main.gc.minor.ms >= summary.main.gc.minor.ms

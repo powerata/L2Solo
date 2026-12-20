@@ -50,7 +50,7 @@ async function main() {
             await q(`INSERT INTO characters(id,username,name,classId,race,level,maxHp,maxMp,sex,face,hair,hairColor,locX,locY,locZ,clanId)
                 VALUES(?,'bot_pop_offline_strategy',?,?,0,55,500,250,0,0,0,0,83400,148600,-3400,771)`, [id, `Offline${index}`, classId]);
             await q(`INSERT INTO bot_life_state(characterId,accountName,characterName,level,adena,activity,phase,inventorySummary,statsJson,updatedAt)
-                VALUES(?,'bot_pop_offline_strategy',?,55,100000,'hunting','cold',?,?,1)`, [id, `Offline${index}`,
+                VALUES(?,'bot_pop_offline_strategy',?,55,100000,'hunting','hot',?,?,1)`, [id, `Offline${index}`,
                 JSON.stringify({ 57: { selfId: 57, amount: 100000 } }), JSON.stringify({ generatedCold: true, classId, clanId: 771 })]);
             await q('INSERT INTO bot_personas(characterId,seed,primaryDrive,archetype,traitsJson) VALUES(?,\'offline\',\'progression\',\'steady_achiever\',?)',
                 [id, JSON.stringify(traits)]);

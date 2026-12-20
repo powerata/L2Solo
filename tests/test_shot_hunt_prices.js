@@ -14,7 +14,7 @@ const Hunt = invoke('GameServer/Bot/AI/BotHuntEfficiency');
 const Shots = invoke('GameServer/Inventory/ShotStock');
 const Table = invoke('GameServer/Bot/AI/SpotValueTable');
 const { BoardIndex, rowOf } = require('../src/GameServer/AfkTrade/BoardIndex');
-const Protocol = require('../src/GameServer/Bot/Population/ColdSimulationProtocol');
+const Protocol = require('../src/GameServer/Bot/Population/EconomyProtocol');
 const Geodata = require('../src/GameServer/Geodata/GeodataEngine');
 const board = new BoardIndex(), oldDisabled = Config.staticShotsDisabled;
 const oldBest = Table.best;
@@ -37,7 +37,7 @@ async function workerPrices() {
         });`, { eval: true,
         // The worker runs with main's switch: no store sells graded shots, so both price the board.
         env: { ...process.env, BOT_STATIC_SHOTS_DISABLED: 'true' }, workerData: { workerEpoch: 'shot-hunt-prices', sharedGeodata: Geodata.sharedDescriptor(),
-        workerPath: path.resolve(__dirname, '../src/GameServer/Bot/Population/ColdSimulationWorker.js') } });
+        workerPath: path.resolve(__dirname, '../src/GameServer/Bot/Population/EconomyWorker.js') } });
     try {
         return await new Promise((resolve, reject) => {
             const timer = setTimeout(() => reject(Error('shot price worker timeout')), 30000);

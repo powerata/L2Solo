@@ -55,6 +55,7 @@ healer.state.setSeated = next => { seated = next; };
 healer.state.fetchAnimated = () => false;
 healer.state.setAnimated = () => {};
 healer.state.fetchCasts ??= () => false;
+healer.state.fetchHits = () => false;
 healer.fetchLocZ = () => 0;
 healer.fetchHead = () => 0;
 session.dataSendToMeAndOthers = () => stands++;

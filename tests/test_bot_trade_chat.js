@@ -1,5 +1,6 @@
 const assert = require('assert');
 require('../src/Global');
+invoke('GameServer/Bot/Population/PopulationConfig').speechLanguage = 'en';
 const Chat = invoke('GameServer/Bot/Economy/BotTradeChat');
 const Merchant = invoke('GameServer/Bot/AI/States/MerchantState');
 const Voice = invoke('GameServer/Bot/AI/BotChatVoice');
@@ -99,7 +100,7 @@ async function main() {
         Chat.flush(now);
         assert.strictEqual(packets[1].id, 703);
         assert(packets[1].text.startsWith('WTB '), 'funded AFK buy orders also reach trade chat');
-        for (const [language, verb] of [['pt', 'Vendo'], ['fr', 'Vends'], ['es', 'Vendo']]) {
+        for (const [language, verb] of [['ru', 'Продам'], ['pt', 'Vendo'], ['fr', 'Vends'], ['es', 'Vendo']]) {
             reset();
             Config.speechLanguage = language;
             AfkTrade.activeShops = () => [bestAsk];

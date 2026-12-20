@@ -3,7 +3,7 @@ const Restrictions = invoke('GameServer/Effects/EffectRestrictions');
 const Response = invoke('GameServer/Network/Response');
 const TownGuard = invoke('GameServer/Npc/TownGuard');
 const PlayerActivitySignal = require('../Bot/Population/PlayerActivitySignal');
-const { NPC_GRID_SIZE, inClientView } = require('../World/WorldConstants');
+const { NPC_GRID_SIZE, inClientView, npcCellKey, npcSector } = require('../World/WorldConstants');
 const source = require('../../../data/Npcs/wander-exclusions.json');
 
 // Lisvus fdc7e33a: thinkActive every second, RANDOM_WALK_RATE=30,
@@ -210,11 +210,11 @@ function start(npc, world, observers, random = Math.random) {
     npc.setStateRun(false);
     if (wasRunning) transport.dataSendToMeAndOthers(Response.walkAndRun(npc.fetchId(), false));
     const npcWorld = world.npc;
-    let key = `${Math.floor(from.locX / NPC_GRID_SIZE)}_${Math.floor(from.locY / NPC_GRID_SIZE)}`;
+    let key = npcCellKey(npcWorld.grid, Math.floor(from.locX / NPC_GRID_SIZE), Math.floor(from.locY / NPC_GRID_SIZE));
     const started = npc.automation.scheduleMoveToCoords(transport, npc, to, () => active.delete(npc), {
         speed, towards: 'wander', onPosition() {
             if (world.npc !== npcWorld || !npcWorld.gridKeys?.has(npc)) return;
-            const next = `${Math.floor(npc.fetchLocX() / NPC_GRID_SIZE)}_${Math.floor(npc.fetchLocY() / NPC_GRID_SIZE)}`;
+            const next = npcCellKey(npcWorld.grid, Math.floor(npc.fetchLocX() / NPC_GRID_SIZE), Math.floor(npc.fetchLocY() / NPC_GRID_SIZE));
             if (next !== key) {
                 world.addNpcToGrid(npc);
                 key = next;
@@ -249,14 +249,14 @@ function tick(world, { random = Math.random } = {}) {
         const actor = session.actor;
         const gx = Math.floor(actor.fetchLocX() / NPC_GRID_SIZE), gy = Math.floor(actor.fetchLocY() / NPC_GRID_SIZE);
         for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
-            const key = `${gx + dx}_${gy + dy}`;
+            const key = npcCellKey(world.npc.grid, gx + dx, gy + dy);
             if (!cells.has(key)) cells.set(key, []);
             cells.get(key).push(actor);
         }
     }
     let rolled = 0;
     const requests = [];
-    for (const [key, actors] of cells) for (const npc of world.npc.grid[key] || []) {
+    for (const [key, actors] of cells) for (const npc of npcSector(world.npc.grid, key) || []) {
         if (!eligible(npc) || !actors.some(actor => inView(actor, npc))) continue;
         if (!awayFromHome(npc) && Math.floor(random() * WALK_RATE) !== 0) continue;
         // Reservoir sampling gives later sectors the same chance under load.

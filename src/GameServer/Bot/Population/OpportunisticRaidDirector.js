@@ -6,6 +6,7 @@ const Priority = require('./RaidRosterPriority');
 const { RaidRosterCoverage } = require('./RaidRosterCoverage');
 const { RaidSearchCounters, LIMITS } = require('./RaidSearchCounters');
 const Trace = require('../DecisionTrace');
+const ClanRaids = require('../../Clan/ClanRaidControl');
 
 // An indexed adventurer pool, one bounded proposal per opportunity, and the
 // native party lifecycle. No boss sweep creates recruitment requests.
@@ -177,6 +178,19 @@ class OpportunisticRaidDirector {
     async discover(timestamp, admitted, scheduling) {
         const current = scheduling.current, yieldNow = scheduling.yieldNow || SearchWork.yieldToLoop;
         this.searchCounters.begin(timestamp, this.due);
+        const clanQueue = !this.draining && await ClanRaids.propose(this, admitted, timestamp, scheduling);
+        if (!current()) return;
+        if (clanQueue?.rejected) {
+            // This pass used its hydration and social-check budget. Give
+            // the remaining pool its own turn after the failed clan bid.
+            this.finishSearch('no_roster');
+            this.wake('raid_opportunity');
+            return;
+        }
+        if (clanQueue) {
+            this.pendingSearch = { queues: [clanQueue], cursor: 0, remaining: 1, assessed: new Set() };
+            return;
+        }
         const shortlist = await SearchWork.run(Policy.candidateSteps([...this.pool.values()],
             this.cooldowns, this.tankCursor, timestamp, this.coverage, this.deferredRosters, this.draining), scheduling);
         if (!shortlist || !current()) return;
@@ -239,8 +253,10 @@ class OpportunisticRaidDirector {
     }
 
     async forecastOne(timestamp, admitted, current) {
-        const search = this.pendingSearch, catalog = this.catalog.all(), alive = this.catalog.liveTemplateIds();
-        const claimed = new Set(admitted.map(p => Number(p.stats?.objective?.raidBossTemplateId || 0)));
+        const search = this.pendingSearch, catalog = this.catalog.all();
+        const general = search.queues.some(q => !q.clanId);
+        const alive = general && this.catalog.liveTemplateIds();
+        const claimed = general && new Set(admitted.map(p => Number(p.stats?.objective?.raidBossTemplateId || 0)));
         for (let tried = 0; tried < search.queues.length; tried++) {
             const queue = search.queues[search.cursor++ % search.queues.length];
             if (queue.cursor >= queue.choices.length) continue;
@@ -263,8 +279,12 @@ class OpportunisticRaidDirector {
                     await (this.searchScheduling?.yieldNow || SearchWork.yieldToLoop)();
                     if (!current()) return;
                 }
-                if (!alive.has(next.raidBossTemplateId) || claimed.has(next.raidBossTemplateId)
-                    || !roster.every(m => Policy.recruitLevelAllowed(m, next.avgLevel, next))) continue;
+                if (!roster.every(m => Policy.recruitLevelAllowed(m, next.avgLevel, next))) continue;
+                if (queue.clanId) {
+                    if (ClanRaids.raidDecision(queue.clanId, roster, next, timestamp) !== 'cancel') targets.push(next);
+                    continue;
+                }
+                if (!alive.has(next.raidBossTemplateId) || claimed.has(next.raidBossTemplateId)) continue;
                 if (!this.room(next, catalog, alive, admitted)) { this.searchCounters.reject('target', 'raid_alive_reserve'); continue; }
                 if (!this.bossFree(next)) { this.searchCounters.reject('target', 'raid_boss_busy'); continue; }
                 targets.push(next);
@@ -307,13 +327,15 @@ class OpportunisticRaidDirector {
             this.lastResult = { ...assessment, bossId: selected?.bossId ?? spot.raidBossTemplateId,
                 members: roster.map(s => ({ id: s.characterId, name: s.name, level: s.level })) };
             search.remaining--;
-            if (assessment.ready && this.canWork() && this.bossFree(spot)) {
+            const decision = queue.clanId && ClanRaids.raidDecision(queue.clanId, roster, spot, Math.max(timestamp, this.now()));
+            if (assessment.ready && this.canWork() && (queue.clanId ? decision !== 'cancel' : this.bossFree(spot))) {
                 const objective = { status: 'open', priority: 'required', reason: 'opportunistic_raid', sourceKind: 'raid',
+                    ...(queue.clanId ? { clanId: queue.clanId, resourceRaid: true } : {}),
                     opportunisticRaid: true, raidBoss: true, raidBossTemplateId: spot.raidBossTemplateId,
                     npcId: spot.raidBossTemplateId, sourceLevel: spot.avgLevel, spotId: spot.id,
                     minPartySize: 9, maxPartySize: 9, requestedAt: timestamp,
                     expiresAt: timestamp + this.config.opportunisticRaidExpeditionMs, assessment };
-                const needsSupplies = assessment.supplies?.some(s => s.missing > 0);
+                const needsSupplies = decision === 'wait' || assessment.supplies?.some(s => s.missing > 0);
                 const party = needsSupplies ? await this.preparations?.reserve(roster, objective, timestamp)
                     : await this.form(roster, objective);
                 if (!current()) return;
@@ -419,66 +441,39 @@ class OpportunisticRaidDirector {
         this.maintaining = true;
         try {
         if (this.preparations && this.canWork()) await this.preparations.maintain(timestamp);
-        const parties = this.parties.admitted().filter(p => Policy.isObjective(p.stats?.objective));
+        const parties = this.parties.admitted().filter(p => Policy.isObjective(p.stats?.objective)
+            || p.stats?.objective?.fullRoster);
         const kept = new Set(parties.map(p => p.partyId));
         for (const key of this.encounters.keys()) if (!kept.has(key)) this.encounters.delete(key);
         for (const key of this.placementFailures.keys()) if (!kept.has(key)) this.placementFailures.delete(key);
         for (const party of parties) {
             const objective = party.stats.objective;
-            if (party.status === 'active') {
-                if (!this.canWork()) continue;
-                const states = await this.life.statesByIds(party.memberIds);
-                if (objective.expiresAt <= timestamp || states.length !== 9
-                    || states.some(s => !Policy.levelAllowed(s, objective.sourceLevel, objective))) {
-                    await this.dissolve(party, 'raid_unavailable'); continue;
-                }
-                const spot = this.catalog.findById(objective.spotId);
-                if (!this.assembly.ready(party, states, spot)) continue;
-                await this.memory.ensureMany(party.memberIds);
-                const social = states.every((s, i) => states.slice(i + 1).every(peer =>
-                    Policy.compatible(s, peer, this.memory.assess.bind(this.memory), timestamp)));
-                const check = await this.assess(states, spot, timestamp);
-                if (!check.ready && /^(party_goal_|worker_|raid_assessment_unavailable)/.test(check.reason || '')) continue;
-                if (!social || !check.ready || !this.bossFree(spot, party.partyId, party.memberIds)) {
-                    await this.dissolve(party, 'raid_unavailable'); continue;
-                }
-                const latest = this.parties.find(party.partyId);
-                if (!latest || latest.status !== 'active' || !this.active) continue;
-                await this.parties.createOrUpdate({ ...latest, stats: { ...latest.stats,
-                    objective: { ...latest.stats.objective, assessment: check } } });
-                const activated = await this.hot.activate(party.partyId, 'opportunistic_raid', { raidFanout: false });
-                this.lastResult = { reason: activated.ok ? 'raid_combat_activated' : activated.reason,
-                    detail: activated.detail, partyId: party.partyId, bossId: objective.raidBossTemplateId };
-                if (activated.ok) this.placementFailures.delete(party.partyId);
-                else if (activated.reason === 'party_no_safe_placement') {
-                    const failures = (this.placementFailures.get(party.partyId) || 0) + 1;
-                    this.placementFailures.set(party.partyId, failures);
-                    if (failures >= 3) {
-                        this.unreachableBosses.add(Number(objective.raidBossTemplateId));
-                        this.lastResult.reason = 'raid_boss_unreachable';
-                        await this.dissolve(party, 'raid_boss_unreachable');
-                    }
-                }
-                continue;
-            }
             const sessions = this.sessions().filter(s => s.hotBackgroundPartyId === party.partyId);
-            const boss = this.bossFor(objective.raidBossTemplateId);
-            const defeated = this.defeated(objective.raidBossTemplateId);
-            if (!boss || boss.isDead?.()) {
-                if (!defeated || defeated.updatedAt < party.startedAt) {
+            const bossId = objective.raidBossTemplateId || objective.npcId;
+            const boss = this.bossFor(bossId);
+            const expected = objective.fullRoster?.raidInstanceId || objective.raidInstanceId;
+            const changed = expected && boss && require('../../RaidBoss/RaidEncounterScope').instanceId(boss) !== expected;
+            const outcome = ClanRaids.outcomeFor(bossId, party.startedAt, expected);
+            if (!boss || boss.isDead?.() || changed || outcome) {
+                const defeated = this.defeated(bossId);
+                if (!outcome && (changed || !defeated || defeated.updatedAt < party.startedAt)) {
+                    if (changed || objective.fullRoster) {
+                        await this.hot.finish(party.partyId, 'raid_unavailable', party.revision);
+                        continue;
+                    }
                     if (sessions[0]) await this.hot.abandonRaid(sessions[0], 'raid_unavailable', timestamp);
                     continue;
                 }
                 if (sessions.some(s => invoke('GameServer/Bot/AI/PartyCompanionService').collectingGroundLoot(s))) continue;
                 if (this.canFinish?.(sessions) === false) continue;
-                // Finish the current buff cast without allowing a new queue
-                // after the victory's level-up and skill training.
-                sessions.forEach(s => this.ai.stop(s));
-                const result = await this.hot.cooldown(party.partyId, 'raid_defeated', { ignoreVisibility: true, raidFanout: false });
-                if (result.ok) await this.dissolve(this.parties.find(party.partyId) || party, 'raid_defeated');
+                await this.hot.finish(party.partyId, 'raid_defeated', party.revision);
                 continue;
             }
-            if (party.stats?.raidEncounter?.status === 'failed') continue;
+            if (objective.fullRoster) continue; // Equipment preparation has its own admission and failure policy.
+            if (party.stats?.raidEncounter?.status === 'failed') {
+                if (this.hot.raidFailureReady(party, timestamp)) await this.hot.finish(party.partyId, 'raid_failed');
+                continue;
+            }
             const progress = this.observeProgress(party, boss, sessions, timestamp);
             // In the fight only the stall insurance: 8 min with no boss, minion or buff progress.
             const stalled = timestamp - progress.progressAt > 8 * 60000;

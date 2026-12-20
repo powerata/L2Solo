@@ -271,7 +271,7 @@ function personaSnapshot(session) {
 }
 
 const BotStatus = {
-    getStatus(session) {
+    getStatus(session, { decisionOnly = false } = {}) {
         const bot = session.actor;
         if (!bot) {
             return {
@@ -291,9 +291,16 @@ const BotStatus = {
 
         const role = BotRoles.inferRole(bot);
         const dead = bot.state.fetchDead();
-        const ambient = BotAmbientDirector.snapshot(session);
         const target = findTarget(session, bot);
         const leaderSession = session.followPlayerSession && session.partyCompanion === true ? session.followPlayerSession : null;
+        const mode = dead ? 'dead' : session.pvpDefense ? `pvp_${session.pvpDefense.action}` : session.plan || 'hunting';
+        // BotDecisionService consumes the local state and the actual hunting scan.
+        // Build the detailed roster, nearby census and diagnostics only on demand.
+        if (decisionOnly && !leaderSession && mode !== 'following') {
+            return { available: true, mode, role, target, loc: actorLocation(bot), vitals,
+                blockers: collectBlockers(session, bot, vitals, null) };
+        }
+        const ambient = BotAmbientDirector.snapshot(session);
         const partySettings = leaderSession ? PartyCompanionService.getSettings(leaderSession) : null;
         const pull = leaderSession ? PartyPulling.current(leaderSession, partySettings) : null;
         const combat = leaderSession ? PartyCombatState.combatState(leaderSession) : null;
@@ -357,7 +364,7 @@ const BotStatus = {
             name: bot.fetchName(),
             level: bot.fetchLevel(),
             classId: bot.fetchClassId(),
-            mode: dead ? 'dead' : session.pvpDefense ? `pvp_${session.pvpDefense.action}` : session.plan || 'hunting',
+            mode,
             intent: undefined,
             role,
             roleDecision: dead ? null : session.roleDecision || null,

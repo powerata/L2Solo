@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 require('../src/Global');
+invoke('GameServer/Bot/Population/PopulationConfig').speechLanguage = 'en';
 const Party = invoke('GameServer/Bot/AI/BotDialogueParty');
 const Brain = invoke('GameServer/Bot/AI/BotBrain');
 const Remote = invoke('GameServer/Bot/AI/BotRemoteChat');
@@ -129,6 +130,7 @@ async function main() {
         }
         modelSpeech = "Absolutely, I'll join your party!";
         accept = true;
+        state.stats.partyRequest = { status: 'open' };
         const willing = await Remote.replyForState(player, state, 'maybe we can group');
         assert.equal(willing.reason, 'party_policy:available');
         assert.equal(willing.reply, Party.reply({ available: true }));
@@ -154,8 +156,9 @@ async function main() {
         changeDuringInference = true;
         const grouped = await Remote.replyForState(player, state, 'can we party?');
         assert.equal(grouped.reason, 'party_policy:already_grouped', 'delivery must recheck the current state, not the original snapshot');
-        assert.equal(Availability.evaluateState(player, { ...state, vitals: { hp: 0 } }).available, true, 'death does not veto a player invitation');
+        assert.equal(Availability.evaluateState(player, { ...state, vitals: { hp: 0 } }).reason, 'bot_dead', 'dead characters recover before joining');
         assert.equal(Availability.evaluateState(player, { ...state, party: { partyId: 'native-party' } }).reason, 'already_grouped');
+        latest = state;
         const hot = { actor: actor(state.characterId, 'HotBot') };
         accept = false;
         const hotReply = Brain.applyPartyPolicy(hot, { action: 'say', reply: "I'll join", confidence: 1 },

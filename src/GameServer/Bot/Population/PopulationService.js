@@ -1,9 +1,6 @@
 const FailureLog = require('../../../FailureLog');
 const PartyMarketBreak = require('./PartyMarketBreak');
-const HotPartyGuests = require('./HotPartyGuests');
 const Situations = require('../Situations');
-const ColdClock = require('./ColdClock');
-const { WorkerCommandAdmissionRefusal, checkWorkerCommandAdmission } = require('./WorkerCommandAdmission');
 const { PartyAdmission, limit: partyLimit, priority: admissionPriority } = require('./PartyAdmission');
 // A roster the party bound refuses is counted (situations party:cap:hit): a reservation, a
 // competition pair, a formation group once per revision (PartyAssemblyEvents.waitSlot).
@@ -16,37 +13,18 @@ const LifeState = invoke('GameServer/Bot/Population/BotLifeState');
 const LifeEvents = invoke('GameServer/Bot/Population/BotLifeEvents');
 const SpotProfiles = invoke('GameServer/Bot/Population/SpotProfiles');
 const SpotService = invoke('GameServer/Bot/AI/SpotService');
-const { resolveColdSolo } = require('../../Events/ChristmasBots');
 const BackgroundPartyState = invoke('GameServer/Bot/Population/BackgroundPartyState');
 const HotActivation = invoke('GameServer/Bot/Population/HotActivation');
-const Cooldown = invoke('GameServer/Bot/Population/Cooldown');
-const GlobalChat = invoke('GameServer/Bot/Population/BotGlobalChat');
-const GeneratedColdSeeder = invoke('GameServer/Bot/Population/GeneratedColdSeeder');
-const NeedsEvaluator = invoke('GameServer/Bot/Goals/NeedsEvaluator');
-const GoalExecutor = invoke('GameServer/Bot/Goals/GoalExecutor');
 const ColdMarketService = invoke('GameServer/Bot/Economy/ColdMarketService');
 const BotAfkMarketService = invoke('GameServer/Bot/Economy/BotAfkMarketService');
-const AfkTrade = invoke('GameServer/AfkTrade/AfkTradeService');
-const ColdMarketListingService = invoke('GameServer/Bot/Economy/ColdMarketListingService');
-const BotWarehouse = invoke('GameServer/Bot/Economy/BotWarehouseService');
 const PersistentStateRetention = invoke('GameServer/Bot/Population/PersistentStateRetention');
-const MarketOpportunity = invoke('GameServer/Bot/Economy/MarketOpportunity');
 const PartyComposition = invoke('GameServer/Bot/Population/BackgroundPartyComposition');
 const GearAcquisitionPlanner = invoke('GameServer/Bot/AI/GearAcquisitionPlanner');
-const GearPlanSelection = invoke('GameServer/Bot/AI/GearPlanSelection');
-const DecisionEvents = require('../AI/DecisionEvents');
-const PlayerRings = require('./PlayerRings');
-const DecisionSections = require('../Economy/DecisionSections');
-const ColdCraftingService = invoke('GameServer/Bot/Economy/ColdCraftingService');
-const ColdShotEconomyService = invoke('GameServer/Bot/Economy/ColdShotEconomyService');
-const CraftTelemetry = invoke('GameServer/Bot/Economy/CraftTelemetry');
 const BotPersona = invoke('GameServer/Bot/AI/BotPersona');
 const PersonaPartyPolicy = invoke('GameServer/Bot/Population/PersonaPartyPolicy');
 const PlayerActivitySignal = invoke('GameServer/Bot/Population/PlayerActivitySignal');
 const ActorQueries = require('../../World/ActorSpatialQueries');
-const { inClientView } = invoke('GameServer/World/WorldConstants');
-const FloorAwareActivationPolicy = invoke('GameServer/Bot/Population/FloorAwareActivationPolicy');
-const ColdSimulationCoordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
+const EconomyCoordinator = invoke('GameServer/Bot/Population/EconomyCoordinator');
 const BackgroundWorkGovernor = invoke('GameServer/Bot/Population/BackgroundWorkGovernor');
 const BackgroundJobRegistry = invoke('GameServer/Bot/Population/BackgroundJobRegistry');
 const Diagnostics = invoke('GameServer/Bot/Economy/EconomyDiagnostics');
@@ -71,31 +49,16 @@ const PartyGoalCalculation = invoke('GameServer/Bot/Population/PartyGoalCalculat
 const PartyGoalPolicy = invoke('GameServer/Bot/Population/PartyGoalPolicy');
 const CraftMaterialParty = invoke('GameServer/Bot/Population/CraftMaterialParty');
 const PartyAgreement = invoke('GameServer/Bot/Population/PartyAgreement');
-const BotErrands = invoke('GameServer/Bot/Population/BotErrands');
-const ACTIVATION_BUSY_FLAGS = ['supplyErrand'];
-const BackgroundPartyLifecycle = invoke('GameServer/Bot/Population/BackgroundPartyLifecycle');
 const ClanPartyCapacity = invoke('GameServer/Bot/Population/ClanPartyCapacity');
 const ClanEquipmentPartyPolicy = invoke('GameServer/Bot/Population/ClanEquipmentPartyPolicy');
 const ClanSimulationConfig = invoke('GameServer/Clan/ClanSimulationConfig');
 const ClanSimulationService = invoke('GameServer/Clan/ClanSimulationService');
 const ClanActionService = invoke('GameServer/Clan/ClanActionService');
-const ClanEconomyService = invoke('GameServer/Clan/ClanEconomyService');
-const ClanGoalService = invoke('GameServer/Clan/ClanGoalService');
-const ClanPartyService = invoke('GameServer/Clan/ClanPartyService');
-const ClanMarketService = invoke('GameServer/Clan/ClanMarketService');
 
 const { partyObjectiveForState } = PartyRequestPlanner;
 
-const SurvivalFloor = require('./SurvivalFloor');
-const CombinedErrands = require('./CombinedErrandPolicy');
-const TradeMeetingService = invoke('GameServer/AfkTrade/TradeMeetingService');
 const ClanRaidRoster = require('../../Clan/ClanRaidRoster');
 const partyFailureLogAt = new Map();
-// The completion key a far bot already waited on in town since its last
-// buy or improvement this visit (main only; the visit's end clears it).
-const exchangeWaits = new Map();
-// Returned by a resolveColdState branch method that did not take its branch.
-const COLD_RESOLVE_NEXT = Symbol('cold_resolve_next');
 // helpClanParty: a busy main tried no clan plea (no event ends that: a timed retry).
 const BUSY_HELP = Symbol('busy_help');
 
@@ -120,14 +83,6 @@ function logPartyFailure(partyId, step, result, timestamp = Date.now()) {
 // the activation ring's lead past the view did not hold. Called only for a settled player
 // (activationSettled): right after an arrival or a budget cut bodies land in the view by nature
 // and say nothing of the lead.
-function countActivatedInView(result, playerLoc, kind = null) {
-    const World = invoke('GameServer/World/World');
-    for (const state of result.states || [result.state]) {
-        const actor = state?.characterId ? ActorQueries.byId(World, state.characterId)?.actor : null;
-        if (actor && inClientView(actor.fetchLocX(), actor.fetchLocY(), playerLoc.locX, playerLoc.locY)) Metrics.recordLateInViewActivation(kind);
-    }
-}
-
 function groupBySpot(states, options = {}) {
     const grouped = new Map();
     states.forEach((state) => {
@@ -190,7 +145,6 @@ function occupiedPartySlots() {
     return Math.max(0, Number(BackgroundPartyState.counts().active || 0)) + partyAdmission.pending;
 }
 
-const { acquisitionFallbackEvent } = require('./PartyRequirementRefresh');
 
 function partyObjectivesShareRoute(left, right) {
     const leftClanGoal = String(left?.clanGoalKey || '');
@@ -230,7 +184,7 @@ function activePartiesBySpotOnRead() {
         get(spotId) {
             if (!counts) {
                 counts = new Map();
-                for (const party of BackgroundPartyState.active()) {
+                for (const party of BackgroundPartyState.admitted()) {
                     const id = String(party.spotId || '');
                     if (id) counts.set(id, Number(counts.get(id) || 0) + 1);
                 }
@@ -251,41 +205,11 @@ function partyObjectiveMemo() {
     };
 }
 
-function joinedBackgroundParty(state) {
-    const current = LifeState.cachedState(state?.characterId);
-    return !!current?.party?.partyId;
-}
-
-// A trip to buy at a shop is paid from the wallet. The bot's own bid for the goal's
-// item holds Adena the trip needs and would keep it from travelling
-// (beginMarketTravel refuses a bot that can bid), so the trip takes that bid back
-// first and starts from the refunded state; other bids stand. If it cannot be taken
-// back, the bot does not leave; a caller that holds the pre-refund state must not
-// apply it after a refund.
-async function marketTravelWithRefund(state, goal, timestamp = Date.now()) {
-    const travel = GoalExecutor.beginMarketTravel(state, goal, timestamp);
-    const itemId = goal?.target?.itemId;
-    if (!travel || BotAfkMarketService.desiredSide(goal) !== AfkTrade.BUY || !itemId
-        || BotAfkMarketService.buyOrderEscrow(state.characterId) <= 0) return travel;
-    const taken = await BotAfkMarketService.withdrawBuyAds(state.characterId, itemId, state).catch((error) => {
-        if (!FailureLog.refusal(error)) FailureLog.note('economy.trip_refund', error);
-    });
-    if (taken && !taken.changed) return travel;
-    const refunded = taken?.withdrawn ? taken.state || state : null;
-    if (!refunded || refunded.phase !== 'cold' || joinedBackgroundParty(refunded)) return null;
-    return GoalExecutor.beginMarketTravel(refunded, goal, timestamp);
-}
-
-function canResumeWarehouseMarketSale(state) {
-    if (state?.activity !== 'hunting' || state.stats?.marketReturn || state.stats?.travel) return false;
-    return (state.stats?.lastWarehouseWithdrawal?.items || []).some((item) => (
-        (Array.isArray(item) ? item[2] === 1 : item.reason === 'market')
-        && Number(state.inventory?.[String(Array.isArray(item) ? item[0] : item.selfId)]?.amount || 0) > 0
-        && !!MarketOpportunity.bestBuyOffer(Array.isArray(item) ? item[0] : item.selfId, { sellerCharacterId: state.characterId })
-    ));
-}
-
 function dissolveBackgroundParty(party, reason, memberCount = 0) {
+    if (party.status === 'hot') {
+        return require('./HotPartyLifecycle').finish(party.partyId, reason)
+            .then(result => ({ ok: false, reason, party, cleared: result.released || 0 }));
+    }
     return BackgroundPartyState.setStatus(party.partyId, 'dissolved', reason)
         .then(() => LifeState.releaseDissolvedPartyMembers(party.partyId, reason))
         .then((cleared) => {
@@ -316,233 +240,22 @@ function requiresClanEquipmentParty(state) {
 // A funded weapon or armour bridge a near bot would leave a party to buy (PartyStay.joins):
 // the worker's read, on the worker's NPC offers and board (npcPlanningLookup) and main's escrow.
 const bridgeReason = state => GearAcquisitionPlanner.equipmentBridgeReason(state, {
-    ...ColdSimulationCoordinator.npcPlanningLookup().plannerOptions, buyOrderEscrow: BotAfkMarketService.buyOrderEscrow(state.characterId) });
+    ...EconomyCoordinator.npcPlanningLookup().plannerOptions, buyOrderEscrow: BotAfkMarketService.buyOrderEscrow(state.characterId) });
 
 async function jointPartyGoals(party, members, timestamp, options = {}) {
     const Policy = invoke('GameServer/Bot/Population/PartyGoalPolicy');
     if (party.stats?.objective?.opportunisticRaid === true) return Policy.pending(party, members);
-    if (party.stats?.forming && !members.some(member => member.phase === 'cold'))
-        return Policy.formingVerdict(members, party.stats.forming.requested, { timestamp, bridgeReason });
-    if (!members.some(member => member.phase === 'cold') && CraftMaterialParty.isObjective(party.stats?.objective))
-        return Policy.joint(party, members);
-    if (!members.some(member => member.phase === 'cold'))
-        return Policy.joint(party, members, { context: Policy.groupContext(party, members, { timestamp }) });
-    const result = await ColdSimulationCoordinator.requestPartyGoals(party, members, { timestamp,
+    if (!EconomyCoordinator.ready) return null;
+    const result = await EconomyCoordinator.requestPartyGoals(party, members, { timestamp,
         onWorkerWait: ms => { options.workerWaitMs = Number(options.workerWaitMs || 0) + ms; } });
     // Two other parties hold the worker's goal slots: keep the current
     // objective now; the next party resolve reviews the goals again.
-    if (result.reason === 'party_goal_busy') return Policy.pending(party, members);
+    if (result.reason === 'party_goal_busy' && !party.stats?.forming) return Policy.pending(party, members);
     // A member mid native step (party_goal_member_busy) is a designed race,
     // not a failure: no log; the next party resolve asks again.
     if (result.reason !== 'party_goal_member_busy') logPartyFailure(party.partyId, 'goal', result);
     return result.ok && PartyGoalCalculation.matches(members, result.sources) ? result.joint : null;
 }
-
-// The trips the worker's party_stay answered for members of a clan duty party
-// (ColdSimulationKernel.partyStay: one at a time, none behind another member's
-// absence): main starts each with the party's return ticket
-// (PartyMarketBreak.departure) and the member leaves until it comes back
-// (resumePartyMarketBreak). A bag no longer at its floor or a trip that cannot start
-// (party:stay_trip:refused) waits for its next situation. The worker decided; main
-// executes.
-async function applyPartyStayTrips(party, trips = [], timestamp = Date.now()) {
-    party = BackgroundPartyState.find(party?.partyId) || party;
-    const departed = [];
-    for (const { characterId } of trips) {
-        if (party?.status !== 'active') break;
-        const member = LifeState.cachedState(characterId);
-        if (!member || member.phase !== 'cold' || DecisionSections.partyIdOf(member) !== String(party.partyId)) continue;
-        const need = PartyMarketBreak.bagNeed(member, timestamp);
-        const goal = PartyMarketBreak.goal(party, member, timestamp, need);
-        const travel = goal && GoalExecutor.beginMarketTravel(member, goal, timestamp);
-        const departure = travel && PartyMarketBreak.departure(party, member, travel, timestamp, need);
-        if (!departure) { Situations.note('party:stay_trip:refused'); continue; }
-        const left = await LifeState.leaveParty(departure, 'market_break', { ownerHandoff: true });
-        if (!left) continue;
-        departed.push(left);
-        party = BackgroundPartyState.find(party.partyId) || party;
-        const retained = retainedMembers(party, left.characterId);
-        // A return token keeps no party below the minimum: the row refuses that roster
-        // (prepareCommit). A returning bot finds its party gone and waits (resumePartyMarketBreak).
-        if (retained.length < Config.partyMinSize) {
-            const dissolved = await dissolveBackgroundParty(party, 'market_break', retained.length);
-            return { party: dissolved.party || party, departed, dissolved: true };
-        }
-        const nextParty = partyWithRoster(party, retained, PartyMarketBreak.stats(party, left));
-        await syncPartyLeader(retained, nextParty, nextParty.leaderId);
-        party = await BackgroundPartyState.createOrUpdate(nextParty) || party;
-    }
-    return { party, departed, dissolved: false };
-}
-
-async function resumePartyMarketBreak(state, timestamp) {
-    const token = state.stats.partyMarketReturn;
-    const party = BackgroundPartyState.find(token.partyId);
-    const warehouse = token.cleanupReason === 'craft_warehouse';
-    const meeting = token.cleanupReason === 'trade_meeting';
-    const matching = PartyMarketBreak.sameObjective(party, token);
-    const prepared = { ...state, activity: 'party_wait', stats: { ...state.stats,
-        partyMarketReturn: null, clanPartyObjective: warehouse || meeting ? state.stats.clanPartyObjective : token.objective,
-        partyRequest: warehouse || meeting ? state.stats.partyRequest : token.objective } };
-    if (meeting && party?.status === 'hot') {
-        const waiting = { ...state, timing: { ...state.timing, nextResolveAt: timestamp + 30000 } };
-        const saved = await LifeState.upsertState(waiting, 'meeting_party_return_wait');
-        return { ok: !!saved, state: saved || state, reason: 'meeting_party_hot' };
-    }
-    if (party?.status === 'active' && matching && party.memberIds.length < partyLimitsForObjective(party?.stats?.objective).maxSize) {
-        const members = await LifeState.statesForParty(party.partyId);
-        if (members.length !== party.memberIds.length) return { ok: false, state, reason: 'party_return_retry' };
-        if (meeting) {
-            const leader = members.find(member => member.characterId === party.leaderId);
-            const waiting = party.stats?.travel || party.stats?.pveEncounter || leader?.stats?.travel;
-            if (waiting || !leader || !require('./PartyHuntingAssembly').nearby([leader, state])) {
-                const next = waiting || !leader ? { ...state, timing: { ...state.timing, nextResolveAt: timestamp + 5000 } }
-                    : GoalExecutor.finishMarketVisit(state, timestamp, { recoverMissingReturn: true });
-                const saved = next && await LifeState.upsertState(next, 'meeting_party_return');
-                return { ok: !!saved, state: saved || state, reason: 'meeting_party_return' };
-            }
-        }
-        const absences = { ...party.stats?.marketAbsences };
-        delete absences[state.characterId];
-        const roster = [...members, prepared];
-        const nextResolveAt = meeting ? Math.max(timestamp, Number(party.nextResolveAt || 0)) : timestamp;
-        const result = await commitPartyMembership({ ...party,
-            memberIds: roster.map(member => member.characterId),
-            roleCoverage: PartyComposition.roleCoverage(roster),
-            nextResolveAt, stats: { ...party.stats, marketAbsences: absences } }, roster, null,
-            meeting ? { expectedPartyRevision: party.revision } : undefined);
-        return { ok: !!result.party, state: LifeState.cachedState(state.characterId) || state,
-            reason: result.party ? 'returned_to_clan_party' : 'party_return_retry' };
-    }
-    if (warehouse || meeting) {
-        // An ordinary party may fill or dissolve while its member shops. It
-        // has no clan request to wait on, so resume the personal route.
-        const solo = { ...prepared, activity: 'hunting', timing: { ...(prepared.timing || {}), nextResolveAt: timestamp + 30000 } };
-        const reason = meeting ? 'meeting_party_unavailable' : 'craft_warehouse_party_unavailable';
-        const saved = await LifeState.upsertState(solo, reason);
-        return { ok: !!saved, state: saved || state, reason };
-    }
-    // A dissolved or full party must not turn the clan assignment into solo combat.
-    const saved = await LifeState.upsertState(prepared, 'clan_party_return_wait');
-    return { ok: !!saved, state: saved || state, reason: 'clan_party_return_wait' };
-}
-
-// need: the cold worker's verdict on this state (a far step's proposal); else the
-// build's held bag trip (stats.cleanupDue): no resolve decides the bag on its own.
-function inventoryCleanupGoal(state, need = PartyMarketBreak.heldCleanup(state)) {
-    if (!need) return null;
-    return { ...invoke('GameServer/Bot/Goals/NeedsEvaluator').cleanupGoal(need), status: 'active' };
-}
-
-function inventoryCleanupTravelState(state, timestamp = Date.now(), simulation = null, need = undefined) {
-    const cleanupGoal = inventoryCleanupGoal(state, need);
-    if (!cleanupGoal) return null;
-    const travelState = GoalExecutor.beginMarketTravel(state, cleanupGoal, timestamp);
-    if (!travelState) return null;
-
-    const cleanup = cleanupGoal.target;
-    Config.developerDiagnostics && console.info('BotGoals :: forced inventory cleanup for %s slots=%d npcOnly=%d reason=%s',
-        state.name, Number(cleanup.itemCount || 0), Number(cleanup.npcOnlySlots || 0), cleanup.cleanupReason);
-    return {
-        ...travelState,
-        stats: {
-            ...(travelState.stats || {}),
-            // The trip a build decided (stats.cleanupDue) starts here: its hold ends.
-            cleanupDue: null,
-            forcedMarketCleanup: {
-                ...cleanup,
-                startedAt: timestamp
-            }
-        },
-        ...(simulation ? { simulation } : {}),
-        cleanup
-    };
-}
-
-// An ended visit is saved in town only while a meeting preparation holds the
-// bot; it starts no market travel until that preparation ends.
-function heldVisit(state) {
-    return state?.stats?.townVisit?.completed === true && TradeMeetingService.hasPreparation(state.characterId);
-}
-
-// The departure marker, not the goal re-reviewed on arrival, says the trip came to sell.
-function saleVisit(state) {
-    const visit = state?.stats?.townVisit;
-    return visit?.reason === 'sell_inventory' && visit.completed !== true
-        && (!visit.town || visit.town === state.currentRegion);
-}
-// A visit sells when it came to sell or the step it carries out is a sale (a sale taken in
-// town on another visit, where it costs no trip): its own sale (ColdMarketListingService.open)
-// places the bag and writes the sale retry on what it could not place, which the held sale's
-// end reads (EconomyContext.saleSpent). Read during the step's command, which holds its card.
-function visitSells(state) {
-    return saleVisit(state) || ColdSimulationCoordinator.economyDecisions.activity(state)?.activity === 'selling';
-}
-
-function marketListingIntent(state, goal = null) {
-    const ordinaryVisit = state?.phase === 'cold' && state.activity === 'shopping'
-        && invoke('GameServer/Bot/Economy/BotImprovementService').inTown(state);
-    const floor = ordinaryVisit && state.stats?.townVisit?.reason === 'sell_inventory'
-        && !state.stats?.forcedMarketCleanup ? SurvivalFloor.bagFor(state) : null;
-    // A prepared board plan does not unload the physical bag. Keep a hard
-    // slot/weight floor on the native sale path even when an earlier pass
-    // already ended the visit or its departure marker was not retained.
-    const forcedCleanup = state?.stats?.forcedMarketCleanup
-        || (floor?.action === 'unload' ? { cleanupReason: floor.reason } : null)
-        // Arrows the sale takes (its own lines): sold at the NPC beside the worker's board plan.
-        || (ordinaryVisit && invoke('GameServer/Bot/Economy/ItemDisposition').unusedArrowCandidates(state).length
-            ? { cleanupReason: 'unused_arrows' } : null);
-    const selling = visitSells(state);
-    if (!forcedCleanup && goal?.type !== 'sell_inventory' && !ordinaryVisit && !selling) {
-        return { shouldOpen: false, state };
-    }
-    if (!forcedCleanup) return { shouldOpen: true, saleVisit: selling, state };
-
-    return {
-        shouldOpen: true,
-        cleanup: forcedCleanup,
-        saleVisit: selling,
-        state: {
-            ...state,
-            stats: {
-                ...(state.stats || {}),
-                forcedMarketCleanup: null
-            }
-        }
-    };
-}
-
-function openMarketListing(intent, goal) {
-    // An existing shop can sell remotely, but cannot unload the bag that
-    // brought its owner to town (a cleanup or a sale trip) or defer the next one.
-    if (!intent.cleanup && !intent.saleVisit && BotAfkMarketService.canTradeRemotely(intent.state, goal)) {
-        return BotAfkMarketService.reconcile(intent.state, goal)
-            .then((remote) => ({ state: remote.state, listed: false, remote: remote.changed }));
-    }
-    return ColdMarketListingService.open(intent.state, { forcedCleanup: intent.cleanup || null });
-}
-
-function assignPartyMembers(members = [], party) {
-    const assigned = [];
-    const failed = [];
-    return (members || []).reduce((chain, member) => chain.then(() => (
-        LifeState.assignParty(
-            member,
-            party.partyId,
-            PartyComposition.roleForState(member),
-            party.leaderId,
-            party.nextResolveAt
-        ).then((saved) => {
-            if (saved) assigned.push(member);
-            else failed.push(member);
-            return saved;
-        }).catch(() => {
-            failed.push(member);
-            return null;
-        })
-    )), Promise.resolve()).then(() => ({ assigned, failed }));
-}
-
 function hydratePartyCandidates(candidates = []) {
     const selected = (candidates || []).filter((state) => Number(state?.characterId || 0) > 0
         && invoke('GameServer/AfkTrade/TradeMeetingService').canJoinParty(state.characterId, state));
@@ -624,6 +337,15 @@ function countSeekersFound(members) {
     if (found) Diagnostics.count('party_seek', PartyRequestPlanner.NO_SOLO_GROUND, 'found_party', found);
 }
 
+function liveParticipant(id, partyId = null) {
+    const session = invoke('GameServer/World/World').registeredActorById(Number(id))?.session;
+    if (!session?.actor?.fetchIsOnline() || session.actor.isDead() || session.partyCompanion
+        || session.followPlayerSession || session.hotCompetitionCommit || session.clanCommandParty
+        || session.activeTrade || session.trade || session.supplyErrandPhase || session.characterLeaving
+        || session.hotBackgroundPartyId && session.hotBackgroundPartyId !== partyId) return null;
+    return session;
+}
+
 function commitPartyMembership(party, members = [], event = null, options = {}) {
     const selected = (members || []).filter(Boolean);
     if (!party || !selected.length) return Promise.resolve({ party: null, assigned: [], failed: selected });
@@ -641,15 +363,18 @@ function commitPartyMembership(party, members = [], event = null, options = {}) 
 
     // One SQLite queue item and one bounded transaction: party and members
     // commit together or not at all.
-    const preparedParty = BackgroundPartyState.prepareCommit(party);
+    const sessions = selected.map(member => liveParticipant(member.characterId, party.partyId));
+    const canCommitHot = () => sessions.every((s, i) => s && s === liveParticipant(selected[i].characterId, party.partyId));
+    if (!canCommitHot()) return Promise.resolve({ party: null, assigned: [], failed: selected, reason: 'members_changed' });
+    const preparedParty = BackgroundPartyState.prepareCommit({ ...party, status: 'hot',
+        stats: { ...party.stats, hotLifecycle: party.stats?.hotLifecycle || { startedAt: Date.now(), reason: 'assembly' } } });
     if (!preparedParty) return Promise.resolve({ party: null, assigned: [], failed: selected });
     const preparedMembers = selected.map((member) => {
         const prepared = LifeState.preparePartyAssignment(
-            member,
+            { ...member, activity: 'grouped' },
             preparedParty.snapshot.partyId,
             PartyComposition.roleForState(member),
-            preparedParty.snapshot.leaderId,
-            preparedParty.snapshot.nextResolveAt
+            preparedParty.snapshot.leaderId
         );
         return prepared && { ...prepared, expectedSimulationRevision: Number(member.simulation?.revision || 0) };
     }).filter(Boolean);
@@ -660,16 +385,23 @@ function commitPartyMembership(party, members = [], event = null, options = {}) 
     return Database.commitBackgroundPartyMembership({
         party: preparedParty.row,
         members: preparedMembers,
+        expectedPhase: 'hot', canCommitHot,
         event,
         expectedPartyRevision: options.expectedPartyRevision ?? null
     }).then((result) => {
         if (!result?.ok) return { party: null, assigned: [], failed: selected, reason: result?.reason || 'commit_failed' };
         const committedParty = BackgroundPartyState.acceptRow(result.partyRow);
-        for (const row of result.lifeRows || []) {
-            const entry = preparedMembers.find(member => Number(member.row.characterId) === Number(row.characterId));
-            if (entry) entry.snapshot = LifeState.acceptNewerLifecycleRow(row) || entry.snapshot;
+        const assigned = LifeState.acceptPartyAssignments(preparedMembers, result.lifeRows);
+        for (const session of sessions) {
+            session.coldLifeState = assigned.find(member => member.characterId === session.actor.fetchId());
+            if (session.hotBackgroundPartyId !== committedParty.partyId && committedParty.spotId && !committedParty.stats?.warOperation) {
+                session.backgroundPartyReturn = { partyId: committedParty.partyId, spotId: committedParty.spotId };
+            }
+            session.hotBackgroundPartyId = committedParty.partyId;
+            session.plan = 'hunting';
+            invoke('GameServer/Bot/BotAI').wakeup(session);
         }
-        const assigned = LifeState.acceptPartyAssignments(preparedMembers);
+        require('../../World/PartyMembershipPublication')(sessions, invoke);
         assigned.forEach(() => Config.developerDiagnostics && Metrics.recordDbFlush());
         countSeekersFound(selected);
         invoke('GameServer/Bot/AI/BotClanChat').onClanTask?.(committedParty, assigned);
@@ -687,17 +419,14 @@ async function releaseOrdinaryPartyMember(state, reason) {
     const partyId = state.party?.partyId;
     if (!partyId) return state;
     const previous = BackgroundPartyState.find(partyId);
-    if (!previous || previous.status !== 'active' || previous.stats?.objective?.clanGoalKey) return null;
+    if (!previous || previous.status !== 'hot' || previous.stats?.objective?.clanGoalKey) return null;
     if (reason === 'siege_supply' && previous.stats?.objective?.sourceKind === 'raid') return null;
-    const released = await LifeState.leaveParty(state, reason, { ownerHandoff: true });
-    if (!released) return null;
-    const remaining = await LifeState.statesForParty(partyId);
-    if (remaining.length < Config.partyMinSize) {
-        await dissolveBackgroundParty(previous, reason, remaining.length);
-    } else {
-        await commitPartyMembership(partyWithRoster(previous, remaining), remaining);
-    }
-    return LifeState.cachedState(state.characterId) || released;
+    if (previous.stats?.warOperation || previous.stats?.raidAdmission) return null;
+    const remaining = previous.memberIds.filter(id => id !== state.characterId).map(id => LifeState.cachedState(id));
+    if (remaining.some(s => s?.party?.partyId !== partyId)) return null;
+    const retained = remaining.length >= Config.partyMinSize ? partyWithRoster(previous, remaining) : null;
+    const result = await require('./HotPartyLifecycle').releaseMember(previous, state.characterId, reason, retained);
+    return result.ok ? LifeState.cachedState(state.characterId) : null;
 }
 
 const releaseForClanHelp = state => releaseOrdinaryPartyMember(state, 'clan_rescue');
@@ -783,14 +512,14 @@ async function createBackgroundParty(members = [], objectiveOverride = null, opt
         // decides its spot (no answer held: party_spot reads woken).
         spotId: objective?.spotId || leader.spotId,
         startedAt: timestamp,
-        nextResolveAt: firstResolveAt(timestamp),
+        status: 'hot',
         cohesion: 0.55 + Math.random() * 0.25,
         risk: 0.18 + Math.random() * 0.22,
         roleCoverage: coverage,
         stats: {
             formedAt: timestamp,
             objective: objective || null,
-            acquisitionGoal: objective?.reason !== 'clan_help' && objectiveMember.stats?.equipmentPlan?.status === 'active'
+            acquisitionGoal: objective?.clanOperation !== 'farm' && objective?.reason !== 'clan_help' && objectiveMember.stats?.equipmentPlan?.status === 'active'
                 ? objectiveMember.stats.equipmentPlan
                 : null
         }
@@ -835,22 +564,6 @@ async function createBackgroundParty(members = [], objectiveOverride = null, opt
     });
 }
 
-// A new party's first step comes as a hunting party's next one does after a fight
-// (BackgroundPartyResolver: its minimum wait and spread).
-function firstResolveAt(timestamp) {
-    const { PARTY_RESOLVE_MIN_MS, PARTY_RESOLVE_SPREAD_MS } = require('./BackgroundPartyResolver'); // lazy: a worker module, read at a formation
-    return timestamp + PARTY_RESOLVE_MIN_MS + Math.round(Math.random() * PARTY_RESOLVE_SPREAD_MS);
-}
-
-// The members a party keeps after a departure, the owner's newest copies
-// (syncPartyLeader writes a member whole). One who left meanwhile is not
-// written back in.
-function retainedMembers(party, departedId) {
-    return (party.memberIds || []).filter(id => Number(id) !== Number(departedId))
-        .map(id => LifeState.cachedState(id))
-        .filter(member => member && DecisionSections.partyIdOf(member) === String(party.partyId));
-}
-
 // The party row with the members it keeps: the one roster of every path that
 // drops a member or repairs the list. Each path keeps its own save: a clan
 // release or a repair commits row and members in one transaction; the others
@@ -862,51 +575,16 @@ function partyWithRoster(party, retained, stats = {}) {
         stats: { ...party.stats, ...stats } };
 }
 
-function syncPartyLeader(members = [], party, leaderId) {
-    const nextLeaderId = Number(leaderId || 0);
-    const staleMembers = (members || []).filter((member) => (
-        Number(member.party?.leaderId || 0) !== nextLeaderId
-    ));
-    if (!staleMembers.length) return Promise.resolve({ assigned: [], failed: [] });
-    return assignPartyMembers(staleMembers, { ...party, leaderId: nextLeaderId });
-}
-
-function distance2d(a, b) {
-    const dx = Number(a?.fetchLocX?.() || 0) - Number(b?.fetchLocX?.() || 0);
-    const dy = Number(a?.fetchLocY?.() || 0) - Number(b?.fetchLocY?.() || 0);
-    return Math.sqrt((dx * dx) + (dy * dy));
-}
-
 const PopulationService = {
     groupBySpot,
     initialized: false,
     started: false,
     lifeReadyPromise: null,
-    lifecycleSafetyGeneration: 0,
-    lifecycleSafetySweep: null,
-    lifecycleSafetyStartPromise: null,
     summaryTimer: null,
     initialSummaryTimer: null,
     schedulerTimer: null,
     backgroundJobRegistry: null,
     partyAssemblyEvents: null,
-    // Party ids whose re-plan of member needs runs at the leader's next step:
-    // marked on a membership or objective change (startPartyAssemblyEvents),
-    // cleared by the apply of the finished re-plan.
-    partyRequirementRefreshDue: new Set(),
-    phasePolicyTimer: null,
-    // A scan asked while one runs (requestPhaseScan): it runs again when that one ends.
-    phasePolicyRerun: false,
-    // The scan asked for the next turn (requestPhaseScan), until it starts.
-    phasePolicyNext: null,
-    // The last activation scan left near rows cold for its budget (activateNearPlayers).
-    activationRowsLeft: false,
-    // Real players whose last activation scan placed every near row (none left to the per-scan
-    // budget) and who did not log in or teleport since (requestPhaseScan): only their scans count
-    // late in-view bodies. A gone player's id stays (real players are few; a login drops it).
-    activationSettled: new Set(),
-    seedTimer: null,
-    classProgressionMigrationTimer: null,
     nextStateRetentionAt: 0,
     stateRetentionPassRows: 0,
     walResetUnsubscribe: null,
@@ -915,14 +593,10 @@ const PopulationService = {
     // The last completed truncate's hold on main's DB queue (ms, 0 = none yet).
     walTruncateEstimateMs: 0,
     nextWalResetAt: 0,
-    personaBackfillTimer: null,
-    personaBackfillRunning: false,
     resolving: false,
-    classProgressionMigrationRunning: false,
     stateRetentionRunning: false,
     partyFormationRunning: false,
     partyFormationPending: false,
-    phasePolicyRunning: false,
     clanActionRunning: false,
     clanFounderRunning: false,
     nextClanActionAt: 0,
@@ -975,24 +649,12 @@ const PopulationService = {
             this.summaryTimer.unref();
         }
 
-        if (Config.backgroundResolverEnabled !== false) {
-            // Cold simulation is owned by ColdSimulationCoordinator and runs
-            // in its worker. This timer publishes the player-activity and lag
-            // signal that the worker pressure and work admissions read.
-            this.refreshSchedulerTelemetry();
-            this.schedulerTimer = setInterval(() => {
-                this.refreshSchedulerTelemetry();
-            }, Config.schedulerIntervalMs);
 
-            if (typeof this.schedulerTimer.unref === 'function') {
-                this.schedulerTimer.unref();
-            }
-        }
-
-        if (Config.backgroundResolverEnabled !== false) ColdSimulationCoordinator.start(this);
-
+        this.refreshSchedulerTelemetry();
+        this.schedulerTimer = setInterval(() => this.refreshSchedulerTelemetry(), Config.schedulerIntervalMs);
+        this.schedulerTimer.unref?.();
+        EconomyCoordinator.start(this);
         this.startBackgroundJobRegistry();
-        this.startLifecycleSafetySweep();
         this.startPartyAssemblyEvents();
         Promise.resolve(this.lifeReadyPromise).then(() => {
             if (this.started) require('./GrandBossRaidLifecycle').start();
@@ -1001,14 +663,6 @@ const PopulationService = {
             .catch(error => utils.infoWarn('BotRaid', 'startup failed: %s', error.message));
         Promise.resolve(this.lifeReadyPromise).then(() => this.startClanWars())
             .catch(error => utils.infoWarn('ClanWar', 'startup failed: %s', error.message));
-
-        Promise.resolve(this.lifeReadyPromise).then(() => {
-            if (!this.started) return;
-            this.classProgressionMigrationUnsubscribe?.();
-            this.classProgressionMigrationUnsubscribe = LifeState.subscribeClassProgressionMigration(
-                () => this.ensureClassProgressionMigrationTimer());
-            this.ensureClassProgressionMigrationTimer();
-        });
 
         if (Config.stateRetentionEnabled !== false) {
             this.nextStateRetentionAt = Date.now() + Math.max(1000, Number(Config.stateRetentionStartDelayMs) || 90000);
@@ -1019,32 +673,28 @@ const PopulationService = {
 
         this.armWalReset();
 
-        if (Config.phasePolicyEnabled !== false) {
-            this.phasePolicyTimer = setInterval(() => {
-                this.tickPhasePolicy();
-            }, Config.phasePolicyIntervalMs);
-
-            if (typeof this.phasePolicyTimer.unref === 'function') {
-                this.phasePolicyTimer.unref();
-            }
-        }
-
-        this.scheduleGeneratedColdSeed(Config.generatedColdSeedDelayMs);
-        this.schedulePersonaBackfill();
+        this.populationLoader = require('./PopulationLoader').start(this.lifeReadyPromise);
 
     },
 
     stop() {
         require('./GrandBossRaidLifecycle').stop();
         this.opportunisticRaids?.stop();
-        this.clanWars?.stop();
+        const warStop = this.clanWars?.stop();
         this.clanWars = null;
         this.opportunisticRaids = null;
         ClanActionService.stopEvents();
         this.stopPartyAssemblyEvents();
-        this.stopLifecycleSafetySweep();
-        invoke('GameServer/Bot/AI/BotTownTravel').stopSupplyReturns();
-        const coldStop = ColdSimulationCoordinator.stop();
+        const loading = this.populationLoader?.stop();
+        this.populationLoader = null;
+        const economyStop = EconomyCoordinator.stop();
+        const shutdown = require('./PopulationShutdown');
+        shutdown.freeze();
+        const stopped = Promise.allSettled([loading, economyStop, warStop]).then(async results => {
+            shutdown.freeze(); // finish any in-flight spawn
+            await shutdown.save();
+            for (const result of results) if (result.status === 'rejected') throw result.reason;
+        });
         if (this.initialSummaryTimer) {
             clearTimeout(this.initialSummaryTimer);
             this.initialSummaryTimer = null;
@@ -1075,134 +725,9 @@ const PopulationService = {
         this.walResetEstimateRetryAt = 0;
         this.walTruncateEstimateMs = 0;
         PersistentStateRetention.reset();
-        if (this.phasePolicyTimer) {
-            clearInterval(this.phasePolicyTimer);
-            this.phasePolicyTimer = null;
-        }
-        if (this.phasePolicyNext) {
-            clearImmediate(this.phasePolicyNext);
-            this.phasePolicyNext = null;
-        }
-        this.phasePolicyRerun = false;
-        if (this.seedTimer) {
-            clearTimeout(this.seedTimer);
-            this.seedTimer = null;
-        }
-        this.classProgressionMigrationUnsubscribe?.();
-        this.classProgressionMigrationUnsubscribe = null;
-        if (this.classProgressionMigrationTimer) {
-            clearInterval(this.classProgressionMigrationTimer);
-            this.classProgressionMigrationTimer = null;
-        }
-        if (this.personaBackfillTimer) {
-            clearInterval(this.personaBackfillTimer);
-            this.personaBackfillTimer = null;
-        }
-        this.personaBackfillRunning = false;
         Metrics.stopEventLoopMonitor();
         this.started = false;
-        return coldStop;
-    },
-
-    scheduleGeneratedColdSeed(delayMs = Config.generatedColdSeedDelayMs) {
-        if (Config.enabled === false || Config.maxPlayingPopulation <= 0 || this.seedTimer) return;
-
-        this.seedTimer = setTimeout(() => {
-            this.seedTimer = null;
-            GeneratedColdSeeder.seedPopulation().then((result) => {
-                if (result.seeded > 0) {
-                    Config.developerDiagnostics && console.info(
-                        'BotPopulation :: population wave=%d seeded=%d created=%d total=%d/%d target=%d avgLevel=%s starterSpots=%d',
-                        result.wave || 1,
-                        result.seeded,
-                        result.created,
-                        result.total,
-                        result.limit,
-                        result.targetPopulation || result.limit,
-                        Number(result.averageLevel || 0).toFixed(1),
-                        result.eligible || 0
-                    );
-                }
-
-                // Keep checking the next wave: once the mean bot level crosses
-                // another five-level threshold, newly opened grounds are filled.
-                if (this.started && result.limit > 0 && result.total < result.limit && !result.error) {
-                    this.scheduleGeneratedColdSeed(Config.generatedColdSeedDelayMs);
-                }
-            });
-        }, Math.max(1000, Number(delayMs || 0)));
-
-        if (typeof this.seedTimer.unref === 'function') {
-            this.seedTimer.unref();
-        }
-    },
-
-    schedulePersonaBackfill() {
-        if (this.personaBackfillTimer) return;
-
-        const run = () => {
-            if (this.personaBackfillRunning) return;
-            if (this.playerActivityProfile().protected) {
-                Config.developerDiagnostics && Metrics.recordBackgroundDeferral();
-                return;
-            }
-            this.personaBackfillRunning = true;
-            BotPersona.backfillGenerated().then((result) => {
-                // Only a successful short read closes this one-time migration.
-                // A failed write stays scheduled for a later retry.
-                if (result.exhausted && this.personaBackfillTimer) {
-                    clearInterval(this.personaBackfillTimer);
-                    this.personaBackfillTimer = null;
-                }
-            }).finally(() => {
-                this.personaBackfillRunning = false;
-            });
-        };
-
-        run();
-        this.personaBackfillTimer = setInterval(run, 2000);
-        if (typeof this.personaBackfillTimer.unref === 'function') {
-            this.personaBackfillTimer.unref();
-        }
-    },
-
-    ensureClassProgressionMigrationTimer() {
-        if (!this.started || !LifeState.pendingClassProgressionMigration()) {
-            if (this.classProgressionMigrationTimer) clearInterval(this.classProgressionMigrationTimer);
-            this.classProgressionMigrationTimer = null;
-            return;
-        }
-        if (this.classProgressionMigrationTimer) return;
-        this.classProgressionMigrationTimer = setInterval(() => this.migrateLegacyClassProgression(),
-            Config.classProgressionMigrationIntervalMs);
-        this.classProgressionMigrationTimer.unref?.();
-    },
-
-    migrateLegacyClassProgression() {
-        // Database uses one ordered connection. Never queue a migration behind
-        // an active resolver: a skipped migration tick is harmless, but a
-        // queued one can stretch the normal world loop into a long backlog.
-        if (this.playerActivityProfile().protected) {
-            Config.developerDiagnostics && Metrics.recordBackgroundDeferral();
-            return Promise.resolve([]);
-        }
-        if (this.classProgressionMigrationRunning || this.resolving || Config.enabled === false) return Promise.resolve([]);
-        this.classProgressionMigrationRunning = true;
-        return LifeState.migrateLegacyClassProgression(Config.classProgressionMigrationBatchSize)
-            .then((migrated) => {
-                if (migrated.length) {
-                    Config.developerDiagnostics && console.info('BotPopulation :: migrated class progression for %d cold bot(s)', migrated.length);
-                }
-                return migrated;
-            })
-            .catch((err) => {
-                utils.infoWarn('BotPopulation', 'legacy class progression migration failed: %s', err.message);
-                return [];
-            })
-            .finally(() => {
-                this.classProgressionMigrationRunning = false;
-                this.ensureClassProgressionMigrationTimer();
-            });
+        return stopped;
     },
 
     recordHotTick(session) {
@@ -1216,11 +741,6 @@ const PopulationService = {
         return LifeState.markHot(session, reason);
     },
 
-    cooldownSession(session, reason = 'manual', options = {}) {
-        if (Config.enabled === false) return Promise.resolve({ ok: false, reason: 'disabled' });
-        return Cooldown.cooldown(session, reason, options);
-    },
-
     releaseForSiegeSupply(state) {
         return releaseOrdinaryPartyMember(state, 'siege_supply');
     },
@@ -1228,53 +748,6 @@ const PopulationService = {
     requestActivation(stateOrName, reason = 'manual', options = {}) {
         if (Config.enabled === false) return Promise.resolve({ ok: false, reason: 'disabled' });
         return HotActivation.activate(stateOrName, reason, options);
-    },
-
-    tickPhasePolicy() {
-        if (this.phasePolicyRunning || Config.enabled === false || Config.phasePolicyEnabled === false) {
-            return Promise.resolve({ cooled: [], activated: [] });
-        }
-
-        this.phasePolicyRunning = true;
-        return this.activateNearPlayers()
-            .then((activated) => this.cooldownEligibleHot().then((cooled) => ({ activated, cooled })))
-            .catch((err) => {
-                utils.infoWarn('BotPopulation', 'phase policy failed: %s', err.message);
-                // A failed scan is not continued: the interval scan retries it.
-                this.activationRowsLeft = false;
-                return { activated: [], cooled: [] };
-            })
-            .finally(() => {
-                this.phasePolicyRunning = false;
-                const rerun = this.phasePolicyRerun;
-                this.phasePolicyRerun = false;
-                // The rest of a scan its budget cut runs on the next turn while main keeps
-                // up (lag under schedulerLagThrottleMs): a crowd fills in seconds, one batch
-                // a turn, so the per-turn stall is a batch's as before. A lagging main
-                // leaves it to the interval scan.
-                if (rerun || (this.activationRowsLeft
-                    && Number(Metrics.currentEventLoopLag()) < Number(Config.schedulerLagThrottleMs || 40))) {
-                    this.requestPhaseScan();
-                }
-            });
-    },
-
-    // A scan now, not at the next interval: a real player's teleport or login (the
-    // crowd where the client loads is shown while it loads) or the rest of a scan its
-    // budget cut. Coalesced: one asked while one runs runs once after it. arrivedId: the player
-    // who logged in or teleported (not settled until a scan places all its near rows).
-    requestPhaseScan(arrivedId) {
-        if (arrivedId) this.activationSettled.delete(arrivedId);
-        if (!this.phasePolicyTimer) return;
-        if (this.phasePolicyRunning) {
-            this.phasePolicyRerun = true;
-            return;
-        }
-        if (this.phasePolicyNext) return;
-        this.phasePolicyNext = setImmediate(() => {
-            this.phasePolicyNext = null;
-            this.tickPhasePolicy();
-        });
     },
 
     realPlayerSessions() {
@@ -1305,7 +778,7 @@ const PopulationService = {
     },
 
     refreshSchedulerTelemetry() {
-        if (Config.enabled === false || Config.backgroundResolverEnabled === false) return null;
+        if (Config.enabled === false) return null;
         const activity = this.playerActivityProfile();
         activity.playerSiege = activity.realPlayers > 0 && this.realPlayerSessions().some(session =>
             require('../../Siege/Runtime').participant(session.actor));
@@ -1331,6 +804,8 @@ const PopulationService = {
             run: () => this.clanWars?.pulse() });
 
         if (ClanSimulationConfig.enabled !== false) {
+            registry.register({ name: 'clan_raid_supplies', intervalMs: 4000, offsetMs: 15000,
+                run: () => require('../../Clan/ClanRaidSupply').maintain(LifeState, () => this.started) });
             registry.register({ name: 'clan_alliances', intervalMs: 5000, offsetMs: 55000,
                 run: () => this.started && require('../../Clan/BotAlliance').tick(Date.now()) });
             registry.register({ name: 'clan_invitations', intervalMs: 30000, offsetMs: 20000,
@@ -1374,11 +849,9 @@ const PopulationService = {
             personaFor: state => BotPersona.of(state), form: (members, operation) => this.formClanWarParty(members, operation),
             updateDemand: ids => partyAdmission.syncWarRequests(Config.backgroundPartyEnabled && this.started ? ids : []),
             formationStatus: () => this.lastClanWarFormation,
-            actions: ColdSimulationCoordinator.competitionActions,
             canContinue: () => this.started && ClanSimulationConfig.enabled !== false,
             canWork: () => this.started && ClanSimulationConfig.enabled !== false && !this.resolving && !this.partyFormationRunning
                 && Number(Database.pending()) < 4 && Number(Metrics.currentEventLoopLag()) < 40
-                && ColdSimulationCoordinator.competitionActions.canRun()
         });
         this.clanWars = service;
         await service.start();
@@ -1397,8 +870,8 @@ const PopulationService = {
         const bossFree = (spot, exceptPartyId = null, excludedIds = []) => {
             const boss = bossFor(spot.raidBossTemplateId);
             return !!boss && !boss.isDead() && boss.fetchHp() === boss.fetchMaxHp()
-                && !boss.fetchDestId?.() && ['active', 'hot'].every(status =>
-                    !BackgroundPartyState.raidCompetitors(spot.raidBossTemplateId, status, exceptPartyId, 'opportunity').length)
+                && !boss.fetchDestId?.()
+                && !BackgroundPartyState.raidCompetitors(spot.raidBossTemplateId, 'hot', exceptPartyId, 'opportunity').length
                 && !invoke('GameServer/RaidBoss/RaidEncounterScope').otherParticipants(World, boss, excludedIds);
         };
         const assess = async (members, spot, timestamp = Date.now(), { fundSupplies = false, targets = null } = {}) => {
@@ -1409,7 +882,7 @@ const PopulationService = {
                     shotReserve: Config.opportunisticRaidShotReserve,
                     fundRaidSupplies: fundSupplies,
                     ...(targets?.length ? { raidCandidateIds: targets.map(s => s.raidBossTemplateId) } : {}) } } };
-            const result = await ColdSimulationCoordinator.requestPartyGoals(party, members, { timestamp });
+            const result = await EconomyCoordinator.requestPartyGoals(party, members, { timestamp });
             return result.ok && result.joint?.raidAssessment
                 || { ready: false, reason: result.reason || 'raid_assessment_unavailable' };
         };
@@ -1424,7 +897,7 @@ const PopulationService = {
             hot: invoke('GameServer/Bot/Population/HotPartyLifecycle'),
             sessions: () => invoke('GameServer/Bot/BotManager').sessions,
             ai: invoke('GameServer/Bot/BotAI'), lod: invoke('GameServer/Bot/AI/HotActorLodPolicy'),
-            canFinish: sessions => sessions.every(s => Cooldown.canCooldown(s, { ignoreVisibility: true }).ok
+            canFinish: sessions => sessions.every(s => !s.actor.state.fetchHits?.() && !s.actor.state.fetchCasts?.()
                 && !invoke('GameServer/Bot/AI/PartyAwareness').npcThreateningActor(s)),
             defeated: id => invoke('GameServer/World/RaidBossState').get(id),
             // Presence subscribers open ordinary formation on the same clock
@@ -1433,31 +906,35 @@ const PopulationService = {
             canWork: () => this.started && !this.resolving
                 && Number(Database.pending()) < 4
                 && Number(Metrics.currentEventLoopLag()) < 40,
-            forecastPressure: timestamp => ColdSimulationCoordinator.raidForecastPressure(timestamp),
+            forecastPressure: timestamp => EconomyCoordinator.raidForecastPressure(timestamp),
             dissolve: async (party, reason) => {
                 const current = BackgroundPartyState.find(party.partyId);
-                if (!current || current.status !== 'active') return;
-                await dissolveBackgroundParty(current, reason, current.memberIds.length);
-                await LifeState.releaseDissolvedPartyMembers(current.partyId, reason);
+                if (current?.status === 'hot') await require('./HotPartyLifecycle').finish(current.partyId, reason);
             },
             form: async (members, objective) => {
-                if (!this.started || this.partyFormationRunning || !bossFree(Catalog.findById(objective.spotId))) return null;
+                const spot = Catalog.findById(objective.spotId);
+                const available = rows => objective.resourceRaid
+                    ? require('../../Clan/ClanRaidControl').raidDecision(objective.clanId, rows, spot, Date.now()) === 'go'
+                    : bossFree(spot);
+                if (!this.started || this.partyFormationRunning || !available(members)) return null;
                 const current = await LifeState.statesByIds(members.map(s => s.characterId));
                 if (current.length !== 9 || current.some(s => !Policy.available(s, Date.now(), objective.preparationId))
                     || !current.every(s => Policy.recruitLevelAllowed(s, objective.sourceLevel, objective))
                     || !Policy.composition(current).ready) return null;
-                const checked = await assess(current, Catalog.findById(objective.spotId));
+                const checked = await assess(current, spot);
                 if (!checked.ready || !current.every((s, i) => current.slice(i + 1).every(peer =>
                     Policy.compatible(s, peer, Memory.assess.bind(Memory))))) return null;
-                if (!this.started || this.partyFormationRunning || this.resolving) return null;
+                if (!this.started || this.partyFormationRunning || this.resolving || !available(current)) return null;
+                const raidInstanceId = invoke('GameServer/RaidBoss/RaidEncounterScope').instanceId(bossFor(spot.raidBossTemplateId));
                 this.partyFormationRunning = true;
-                try { return await createAndCommitBackgroundParty(current, { ...objective, assessment: checked }); }
+                try { return await createAndCommitBackgroundParty(current, { ...objective, raidInstanceId, assessment: checked }); }
                 finally { this.formationEnded(); }
             }
         });
         service.preparations = new (require('./RaidSupplyPreparation').RaidSupplyPreparation)({
-            life: LifeState, coordinator: ColdSimulationCoordinator, memory: Memory,
-            market: ColdMarketService, catalog: Catalog, assess, bossFree, form: service.form,
+            life: LifeState, coordinator: EconomyCoordinator, memory: Memory,
+            market: { ...ColdMarketService, acquire: require('../Economy/LiveSupply').acquire },
+            catalog: Catalog, assess, bossFree, form: service.form,
             onAssessment: verdict => { service.searchCounters.lastPreparation = verdict; },
             onReleased: ids => service.remember(ids, Date.now())
         });
@@ -1500,16 +977,6 @@ const PopulationService = {
             onError: error => utils.infoWarn('BotPopulation', 'party event failed: %s', error?.message || error)
         });
         this.partyAssemblyEvents = service;
-        BackgroundPartyState.useRequirementDue(id => this.partyRequirementRefreshDue.has(id));
-        // Subscribed once the saved parties are loaded: a row read at start-up is
-        // no member event, so a restart opens no re-plan of its own. A due mark
-        // held before the restart is lost: a static party re-plans at its next
-        // member, objective or kit event.
-        Promise.resolve(BackgroundPartyState.init()).then(() => {
-            if (this.partyAssemblyEvents !== service) return;
-            service.unsubscribeRequirements = BackgroundPartyState.subscribeChanges(
-                (party, previous) => this.markPartyRequirementsDue(party, previous));
-        });
         service.start();
         service.unsubscribeHelp = Help.subscribePending(() => service.wakeHelp());
         // A clan plea is tried again only when a clan member (its row or its help
@@ -1527,40 +994,10 @@ const PopulationService = {
     stopPartyAssemblyEvents() {
         const service = this.partyAssemblyEvents;
         this.partyAssemblyEvents = null;
-        service?.unsubscribeHelp?.(); service?.unsubscribeRequirements?.(); service?.stop();
-        const due = [...this.partyRequirementRefreshDue];
-        this.partyRequirementRefreshDue.clear();
-        for (const id of due) BackgroundPartyState.publish(id);
+        service?.unsubscribeHelp?.(); service?.stop();
     },
-
-    // The apply of a finished re-plan clears the mark; the party row carries
-    // it to the worker (BackgroundPartyState 'parties'), so it is re-published.
-    clearPartyRequirementDue(partyId) {
-        if (this.partyRequirementRefreshDue.delete(String(partyId))) BackgroundPartyState.publish(partyId);
-    },
-
-    // Trigger 1 of the party re-plan (the second is a member's kit, at the
-    // party's step in the background thread): a published party row whose
-    // members or objective moved against the previous row. A pending join
-    // marks nothing: the leader's step reads it from the party row itself
-    // (ColdSimulationKernel), and the join it answers moves the members. The
-    // re-plan's own objective (the leader's row) marks here too; its apply clears
-    // the mark after that write (applyWorkerPartyRequirements), so it opens nothing.
-    markPartyRequirementsDue(party, previous) {
-        const id = String(party.partyId);
-        if (party.status !== 'active') {
-            this.partyRequirementRefreshDue.delete(id);
-            return;
-        }
-        if (BackgroundPartyLifecycle.raidStarted(party)) return;
-        if (!previous
-            || (party.memberIds || []).join(',') !== (previous.memberIds || []).join(',')
-            || partyObjectiveGroupingKey(party.stats?.objective) !== partyObjectiveGroupingKey(previous.stats?.objective))
-            this.partyRequirementRefreshDue.add(id);
-    },
-
     partyAssemblyInput(state) {
-        if (state?.phase !== 'cold' || state.party?.partyId || state.partyId
+        if (state?.phase !== 'hot' || !liveParticipant(state.characterId) || state.party?.partyId || state.partyId
             || !['hunting', 'resting', 'party_wait'].includes(state.activity)) return null;
         const objective = partyObjectiveForState(state);
         const spotId = partyObjectiveSpotForState(state, objective);
@@ -1592,7 +1029,7 @@ const PopulationService = {
         if (help) {
             const Help = invoke('GameServer/Bot/Population/ClanPartyHelp');
             const tried = await this.helpClanParty(timestamp);
-            // A busy main (lag, DB, cold queue, a formation running) tried nothing: that
+            // A busy main (lag, DB, a formation running) tried nothing: that
             // has no event, so PartyAssemblyEvents retries it (retryMs). A try holds until
             // the plea is due again; another due plea runs next.
             if (tried === BUSY_HELP) return { deferred: Help.hasDue() };
@@ -1619,35 +1056,6 @@ const PopulationService = {
         return { deferred: this.partyFormationPending
                 || !result.length && eligible.some(state => CraftMaterialParty.isObjective(state.stats?.partyRequest)),
             continuation: result.length > 0 };
-    },
-
-    startLifecycleSafetySweep() {
-        if (Config.enabled === false || !this.started || !this.backgroundJobRegistry?.started) return Promise.resolve(false);
-        if (this.lifecycleSafetyStartPromise) return this.lifecycleSafetyStartPromise;
-        if (this.lifecycleSafetySweep?.running) return Promise.resolve(false);
-        const generation = ++this.lifecycleSafetyGeneration;
-        const registry = this.backgroundJobRegistry;
-        const current = () => this.started && Config.enabled !== false && this.lifecycleSafetyGeneration === generation
-            && this.backgroundJobRegistry === registry && registry.started;
-        const pending = Promise.resolve(this.lifeReadyPromise).then(ready => {
-            if (ready !== true || !current()) return false;
-            if (!this.lifecycleSafetySweep) this.lifecycleSafetySweep = invoke('GameServer/Bot/Population/LifecycleSafetyRuntime')
-                .createLifecycleSafetyRuntime(this, ColdSimulationCoordinator);
-            return this.lifecycleSafetySweep.start(registry);
-        }).catch(error => {
-            ColdSimulationCoordinator.recordError(error);
-            return false;
-        }).finally(() => {
-            if (this.lifecycleSafetyStartPromise === pending) this.lifecycleSafetyStartPromise = null;
-        });
-        this.lifecycleSafetyStartPromise = pending;
-        return pending;
-    },
-
-    stopLifecycleSafetySweep() {
-        this.lifecycleSafetyGeneration++;
-        this.lifecycleSafetySweep?.stop();
-        this.lifecycleSafetyStartPromise = null;
     },
 
     scheduleClanActions(continuation = false) {
@@ -1748,227 +1156,6 @@ const PopulationService = {
         })));
     },
 
-    isRestingActivationState(state) {
-        const activity = state?.activity || 'hunting';
-        if (activity === 'resting' || activity === 'dead') return true;
-
-        const vitals = state?.vitals || {};
-        const hpPct = Number(vitals.hp || 0) / Math.max(1, Number(vitals.maxHp || vitals.hp || 1));
-        const mpPct = Number(vitals.mp || 0) / Math.max(1, Number(vitals.maxMp || vitals.mp || 1));
-        // The rest rule of a hunting bot, solo or in a party (RestPolicy).
-        const party = !!(state?.party?.partyId || state?.partyId);
-        return invoke('GameServer/Bot/AI/RestPolicy').needsRest(state, hpPct, mpPct, { party });
-    },
-
-    // Would the near-player scan activate this cold row? Not a traveller or a
-    // pk hunter (no hot equivalent of its run), not a bot on a supply errand, a
-    // party only while its row is active (one candidate for the roster), a
-    // crafter only with its shop, never a merchant.
-    activationCandidate(state) {
-        if (!state || ['pk_hunting', 'traveling'].includes(state.activity)
-            || BotErrands.busyWith(state, ACTIVATION_BUSY_FLAGS)) return false;
-        const partyId = state.party?.partyId;
-        if (partyId) return BackgroundPartyState.find(partyId)?.status === 'active';
-        if (state.activity === 'crafting') return !!state.stats?.craftShop;
-        return state.activity !== 'merchant';
-    },
-
-    activateNearPlayers() {
-        this.activationRowsLeft = false;
-        const players = this.realPlayerSessions();
-        // Where the players stand for this scan: the cold worker steps the bots inside first.
-        PlayerRings.publish(players.map(session => ({ characterId: session.actor?.fetchId?.(),
-            locX: session.actor?.fetchLocX?.(), locY: session.actor?.fetchLocY?.() })), Number(Config.activationRadius));
-        if (players.length === 0) return Promise.resolve([]);
-
-        const activated = [];
-        const ambientActivated = [];
-        let chain = Promise.resolve();
-
-        players.forEach((playerSession) => {
-            chain = chain.then(() => {
-                const actor = playerSession.actor;
-                const loc = {
-                    locX: actor.fetchLocX(),
-                    locY: actor.fetchLocY(),
-                    locZ: actor.fetchLocZ()
-                };
-                const playerId = actor.fetchId();
-                const settled = this.activationSettled.has(playerId);
-                // This player's own budget cut, read after its rows (activationRowsLeft is the scan's).
-                const rowsLeftBefore = this.activationRowsLeft;
-                this.activationRowsLeft = false;
-                // Craft shops are persistent town infrastructure. They must not
-                // compete with the ambient-density budget, otherwise a full row
-                // of public stations can only appear in several policy ticks.
-                return LifeState.coldNear(loc, Config.activationRadius, 100)
-                    .then((states) => {
-                        // A cold traveller has no hot equivalent for its
-                        // persisted route. Keep it cold until its resolver
-                        // reaches the destination, instead of spawning a
-                        // hunter/resting bot stranded on a road or plaza.
-                        // A party contributes one candidate; its lifecycle
-                        // transition reserves and materializes the full roster.
-                        const seenParties = new Set();
-                        const available = states.filter(state => this.activationCandidate(state)).filter(state => {
-                            const partyId = state.party?.partyId;
-                            if (!partyId) return true;
-                            if (seenParties.has(partyId)) return false;
-                            seenParties.add(partyId);
-                            return true;
-                        });
-                        // A visible cold party is one actor from the activation policy's point of
-                        // view, but represents an entire roster in the client. Give parties first
-                        // refusal so a raid cannot keep resolving invisibly behind solo/service
-                        // activation work.
-                        const parties = available.filter((state) => !!state.party?.partyId);
-                        const standalone = available.filter((state) => !state.party?.partyId);
-                        const crafters = standalone.filter((state) => state.activity === 'crafting' && state.stats?.craftShop);
-                        // There is intentionally no local population target
-                        // here. The old fixed local target made a player see
-                        // only a fixed handful of bots even when hundreds of
-                        // eligible cold states occupied the same area. Keep a
-                        // bounded per-pass activation budget (counted in bots
-                        // activated, below) so the population converges gradually
-                        // and player pressure can still interrupt the work between
-                        // scans. The floor and a refused activation are judged
-                        // before the budget: a row on another floor or one that
-                        // cannot be shown takes no place from the next nearest.
-                        const ambient = standalone.filter(state => state.activity !== 'crafting');
-                        const candidates = [...parties, ...crafters, ...ambient];
-                        const floorAware = FloorAwareActivationPolicy.filterCandidates(candidates, {
-                            playerLoc: loc,
-                            reason: 'near_player'
-                        }).accepted;
-                        // A row past the budget is not tried: it steps on cold (a cold row is
-                        // invisible to the player). Nothing remembers it: the rows activated now
-                        // are hot and leave the cold list, so it comes first next scan unless
-                        // nearer rows arrived. A scan that left rows out counts once
-                        // (activation_budget): the player stands among more bots than it shows.
-                        const tryRows = async () => {
-                            let cut = false;
-                            for (const state of floorAware) {
-                                const craft = state.activity === 'crafting' && state.stats?.craftShop;
-                                const memberIds = state.party?.partyId ? BackgroundPartyState.find(state.party.partyId)?.memberIds : null;
-                                const size = memberIds?.length || 1;
-                                // One full party may exceed the solo per-scan budget
-                                // (9 versus 6), but may not be split or starve forever.
-                                if (!craft && ambientActivated.length && ambientActivated.length + size > Config.maxActivationsPerScan) { cut = true; continue; }
-                                const result = await this.requestActivation(state, 'near_player', {
-                                    recoverOnActivation: this.isRestingActivationState(state),
-                                    readyOnActivation: true,
-                                    keepStoreLocation: state.activity === 'crafting' && !!state.stats?.craftShop,
-                                    playerLoc: loc
-                                });
-                                logPartyFailure(state?.party?.partyId, 'activation', result);
-                                if (!result.ok) continue;
-                                if (settled) countActivatedInView(result, loc);
-                                activated.push(result);
-                                if (!craft) ambientActivated.push(...Array(result.count || 1).fill(result));
-                            }
-                            if (cut) {
-                                Metrics.recordActivationRefusal('activation_budget');
-                                this.activationRowsLeft = true;
-                            }
-                        };
-                        return tryRows().then(() => this.showWalkersNear(loc, activated, ambientActivated, Date.now(), settled));
-                    })
-                    .then(() => {
-                        if (this.activationRowsLeft) this.activationSettled.delete(playerId);
-                        else this.activationSettled.add(playerId);
-                        this.activationRowsLeft = this.activationRowsLeft || rowsLeftBefore;
-                    });
-            });
-        });
-
-        return chain.then(() => activated);
-    },
-
-    // Walkers near a player appear on their road within the same activation budget
-    // (HotActivation). Only the small walker list is read. countInView: the player is settled
-    // (activationSettled), so a walker placed inside its view counts as late, unless it landed
-    // by a gatekeeper inside the view: C4 shows a teleport arrival as it appears, no lead past
-    // the view shows it sooner.
-    showWalkersNear(loc, activated = [], ambientActivated = [], timestamp = Date.now(), countInView = false) {
-        return LifeState.walkersNear(loc, Config.activationRadius, timestamp).reduce((chain, state) => chain.then(() => {
-            if (!state || state.phase !== 'cold' || BotErrands.busyWith(state, ACTIVATION_BUSY_FLAGS)) return null;
-            if (ambientActivated.length >= Config.maxActivationsPerScan) {
-                this.activationRowsLeft = true;
-                return null;
-            }
-            return this.requestActivation(state, 'near_player', { readyOnActivation: true, playerLoc: loc })
-                .then((result) => {
-                    if (!result.ok) return;
-                    const travel = state.stats?.travel;
-                    const landing = travel?.method === 'gatekeeper_spot' ? travel.run?.from : null;
-                    if (countInView && !(landing && inClientView(landing.locX, landing.locY, loc.locX, loc.locY))) {
-                        countActivatedInView(result, loc, 'walker');
-                    }
-                    activated.push(result);
-                    ambientActivated.push(result);
-                });
-        }), Promise.resolve()).then(() => activated);
-    },
-
-    cooldownEligibleHot() {
-        const BotManager = invoke('GameServer/Bot/BotManager');
-        const HotPartyLifecycle = invoke('GameServer/Bot/Population/HotPartyLifecycle');
-        const now = Date.now();
-        const players = this.realPlayerSessions();
-        const cooldownRadius = Config.keepHotRadius();
-        const seenParties = new Set();
-        // The nearest player distance of each hot bot, once: the filter and the
-        // sort read it (the sort recomputed every player distance per comparison).
-        const nearest = new Map();
-        const candidates = BotManager.sessions
-            .filter((session) => session.actor && session.accountId && String(session.accountId).startsWith('bot_'))
-            .filter((session) => {
-                if (session.chatArrivalActive) return false;
-                if (session.plan === 'merchant' && !session.coldMarketState && !session.coldCraftState) return false;
-                // Scripted PK encounters stay hot; ordinary chaotic bots can
-                // continue hunting and washing karma in the cold simulation.
-                if (session.pkProfile || session.plan === 'pk_hunting') return false;
-                if (session.botSiegeParty || session.clanAllianceQuest || session.partyCompanion === true || session.followPlayerSession) return false;
-                const party = session.hotBackgroundPartyId && BackgroundPartyState.find(session.hotBackgroundPartyId);
-                if (party && (HotPartyGuests.members(party).length || require('./GrandBossRaidLifecycle').keepHot(party))) return false;
-                let distance = Infinity;
-                for (const playerSession of players) distance = Math.min(distance, distance2d(session.actor, playerSession.actor));
-                nearest.set(session, distance);
-                const failedRaidReady = party && HotPartyLifecycle.raidFailureReady(party, now);
-                if (failedRaidReady) return true;
-                const lastHotAt = session.populationHotAt || 0;
-                if (lastHotAt && now - lastHotAt < Config.cooldownGraceMs && !session.pvpEncounter) return false;
-                return distance > cooldownRadius;
-            })
-            .filter(session => {
-                if (!session.hotBackgroundPartyId) return true;
-                if (seenParties.has(session.hotBackgroundPartyId)) return false;
-                seenParties.add(session.hotBackgroundPartyId);
-                return true;
-            })
-            .sort((a, b) => nearest.get(b) - nearest.get(a))
-            .slice(0, Config.cooldownBatchSize);
-
-        return candidates.reduce((chain, session) => (
-            chain.then((results) => {
-                const failedRaidReady = session.hotBackgroundPartyId
-                    && HotPartyLifecycle.raidFailureReady(
-                        BackgroundPartyState.find(session.hotBackgroundPartyId),
-                        now
-                    );
-                return this.cooldownSession(
-                    session,
-                    failedRaidReady ? 'raid_failed' : 'policy',
-                    failedRaidReady ? { ignoreVisibility: true } : {}
-                ).then((result) => {
-                if (result.ok) results.push(result);
-                return results;
-                });
-            })
-        ), Promise.resolve([]));
-    },
-
-    // A formation pass ended: the groups it kept waiting run (PartyAssemblyEvents busy).
     formationEnded() {
         this.partyFormationRunning = false;
         this.partyAssemblyEvents?.wakeParked();
@@ -1984,15 +1171,11 @@ const PopulationService = {
         } finally { this.formationEnded(); }
     },
 
-    // Main is busy with writes a membership write would queue behind or stall: event-loop
-    // lag, the DB queue or a checkpoint in flight, the cold worker not ready or its commit
-    // queue draining. No event ends it: the caller's group is retried (PartyAssemblyEvents.retryMs).
+    // Retry after lag, a checkpoint or a backlog of writes, or while the economy worker loads.
     membershipWritesWait() {
-        const cold = ColdSimulationCoordinator.snapshot();
         return Number(Metrics.currentEventLoopLag()) >= Number(Config.schedulerLagThrottleMs || 40)
             || Number(Database.pending() || 0) > 0 || !!Database.checkpointSnapshot()?.inFlight
-            || !cold.ready || !cold.snapshotsLoaded || Number(cold.queue?.depth || 0) > 0
-            || !!cold.queue?.flushing;
+            || !EconomyCoordinator.ready || !EconomyCoordinator.snapshotsLoaded;
     },
 
     formBackgroundParties(candidates = null, { moved = null } = {}) {
@@ -2039,17 +1222,15 @@ const PopulationService = {
             });
         };
         const objectiveOf = partyObjectiveMemo();
-        const openRequired = state => objectiveOf(state)?.status === 'open' && objectiveOf(state)?.priority === 'required';
         const formationWork = () => {
             // Production inspects one indexed group page. Tooling can explicitly
             // request the legacy projection; only selected rows hydrate.
-            return timedStage('candidate_projection', () => (candidates ? Promise.resolve(candidates) : LifeState.coldPartyCandidateProjections())
+            return timedStage('candidate_projection', () => (candidates ? Promise.resolve(candidates) : Promise.resolve(LifeState.everyState().filter(s => this.partyAssemblyInput(s))))
                 .then((states) => ({
                     states,
                     partyRequestBacklog: states.some((state) => objectiveOf(state)?.status === 'open'),
-                    requiredPartyRequestCount: states.filter(openRequired).length
                 })))
-            .then(({ states, partyRequestBacklog, requiredPartyRequestCount }) => {
+            .then(({ states, partyRequestBacklog }) => {
                 const materialRequested = states.some(state => CraftMaterialParty.isObjective(partyObjectiveForState(state)));
                 const willingStates = states.filter((state) => (
                     requiresClanEquipmentParty(state)
@@ -2065,10 +1246,9 @@ const PopulationService = {
                 return recruit.then((recruitedIds) => ({
                     states: willingStates.filter((state) => !recruitedIds.has(Number(state.characterId))),
                     partyRequestBacklog,
-                    requiredPartyRequestCount
                 }));
             })
-            .then(({ states, partyRequestBacklog, requiredPartyRequestCount }) => {
+            .then(({ states, partyRequestBacklog }) => {
                 const activeParties = occupiedPartySlots();
                 const slots = Math.max(0, partyCapacityLimit() - activeParties);
                 const clanDemand = states.some(state => ClanPartyCapacity.required(objectiveOf(state)));
@@ -2255,36 +1435,6 @@ const PopulationService = {
     partyCapacityLimit,
     partyObjectiveForState,
 
-    // The leader's commit of the party's re-plan: the members' plans rode their own
-    // commits (the worker's step), so main only clears the due mark once the re-plan
-    // is complete (requirementRefreshedAt); a refused member plan refused it too.
-    applyWorkerPartyRequirements(party, resolution) {
-        // Material completion is checked against the physical bag by the
-        // native resolver; a raid expedition's plans are agreed; an ended party has none.
-        if (require('./OpportunisticRaidPolicy').isObjective(party.stats?.objective)
-            || CraftMaterialParty.isObjective(party.stats?.objective) || party.status !== 'active'
-            || resolution.requirementRefreshedAt) this.clearPartyRequirementDue(party.partyId);
-    },
-
-    // The answer of a pending join's recruit check, from the leader's step
-    // (ColdSimulationCoordinator, after the party row write). It joins the
-    // recruits only while the party keeps the members the check saw and each
-    // recruit is still the state the check read.
-    async applyWorkerPartyJoin(partyId, check) {
-        const count = outcome => Config.developerDiagnostics && Diagnostics.count('party_assembly', 'recruit_join', outcome);
-        if (check?.outcome !== 'accepted') return count(check?.outcome || 'declined');
-        const party = BackgroundPartyState.find(partyId);
-        if (party?.status !== 'active' || (party.memberIds || []).join(',') !== (check.memberIds || []).join(','))
-            return count('stale_party');
-        const members = (await LifeState.cachedStatesForParties([party])).get(String(partyId)) || [];
-        const recruits = await hydratePartyCandidates((check.recruitIds || []).map(id => LifeState.cachedState(id)).filter(Boolean));
-        if (recruits.length !== (check.recruitIds || []).length || !PartyGoalCalculation.matches(recruits, check.sources))
-            return count('stale_recruit');
-        const current = BackgroundPartyState.find(partyId);
-        if (current?.revision !== party.revision) return count('stale_party');
-        return count(await joinPartyRecruits(party, members, recruits, check.joint) ? 'joined' : 'refused');
-    },
-
     recruitBackgroundMembers(candidates = [], options = {}) {
         const deadlineAt = Number(options.deadlineAt || Infinity);
         const budgetReached = () => {
@@ -2330,7 +1480,7 @@ const PopulationService = {
         // ran for a party without a match either.
         const matched = new Map();
         let skipped = 0;
-        const parties = BackgroundPartyState.active()
+        const parties = BackgroundPartyState.admitted()
             .filter((party) => {
                 const limits = partyLimitsForObjective(party?.stats?.objective || null);
                 if (party.stats?.travel || party.stats?.pveEncounter
@@ -2338,7 +1488,6 @@ const PopulationService = {
                     || (party.memberIds || []).length >= limits.maxSize) return false;
                 // A pending join waits for its far leader's step; a leader near
                 // the player has none, so the check runs here again.
-                if (party.stats?.pendingRecruits && LifeState.cachedState(party.leaderId)?.phase === 'cold') return false;
                 const pool = candidates.filter(state => matches(party, state));
                 if (!pool.length) { skipped++; return false; }
                 matched.set(party, pool);
@@ -2387,19 +1536,6 @@ const PopulationService = {
                     };
                     if (partyObjective?.clanGoalKey || partyObjective?.sourceKind === 'raid')
                         return joinPartyRecruits(party, members, hydratedRecruits, null).then(claim);
-                    // The recruit check runs where the party steps: for a far
-                    // party at its leader's step in the background thread (the
-                    // pending join below, answered by applyWorkerPartyJoin), for
-                    // a party near the player here.
-                    const leader = members.find(member => Number(member.characterId) === Number(party.leaderId));
-                    if (leader?.phase === 'cold' && hydratedRecruits.every(recruit => recruit.phase === 'cold')) {
-                        const current = BackgroundPartyState.find(party.partyId);
-                        if (current?.status !== 'active' || current.revision !== party.revision) return null;
-                        claim(true);
-                        Config.developerDiagnostics && Diagnostics.count('party_assembly', 'recruit_join', 'pending');
-                        return BackgroundPartyState.createOrUpdate({ ...current, stats: { ...(current.stats || {}),
-                            pendingRecruits: { ids: hydratedRecruits.map(recruit => Number(recruit.characterId)) } } });
-                    }
                     const allMembers = [...members, ...hydratedRecruits];
                     const joint = PartyGoalCalculation.recruitCheck(
                         { ...party, leaderId: leaderIdForMembers(party, members) || Number(hydratedRecruits[0]?.characterId || 0) },
@@ -2628,678 +1764,12 @@ const PopulationService = {
         });
     },
 
-    resolveColdState(state, workerRequest = null, options = {}) {
-        // A bot in a trade meeting preparation takes no step until it ends: its answer
-        // waits, and the worker holds the bot until the end republishes its row
-        // (TradeMeetingService.discard), else the unchanged row would step it again at once.
-        if (invoke('GameServer/AfkTrade/TradeMeetingService').hasPreparation(state.characterId)) {
-            return Promise.resolve({ ok: true, pending: true, waiting: true, state });
-        }
-        if (workerRequest?.precomputedPlan?.statsPacket) options = { ...options, statsPacket: workerRequest.precomputedPlan.statsPacket };
-        // The worker's plan of the step: the projection reads its held leaf (arrived_town:own).
-        if (workerRequest?.precomputedPlan) options = { ...options, stepPlan: workerRequest.precomputedPlan };
-        const startedAt = Date.now();
-        const supply = require('./RaidSupplyPolicy');
-        if (supply.siege(state, startedAt)) {
-            const result = workerRequest?.precomputedResult || supply.waitForSiegeSupplies(state, startedAt)
-                || resolveColdSolo({ state, timestamp: startedAt });
-            return LifeState.applyResolve(state, result, options).then(async saved => {
-                if (!saved) return { ok: false, reason: 'state_write_rejected', state };
-                await LifeEvents.recordMany(state.characterId, result.events || []);
-                return { ok: true, state: saved, debug: result.debug };
-            });
-        }
-        if (supply.held(state, startedAt)) {
-            const result = workerRequest.precomputedResult;
-            return LifeState.applyResolve(state, result, options).then(async saved => {
-                if (!saved) return { ok: false, reason: 'state_write_rejected', state };
-                let current = saved;
-                current = await require('../../Clan/ClanRaidSupply').advance(current, LifeState, ColdMarketService, startedAt);
-                if (current.activity === 'shopping') {
-                    const purchase = await ColdMarketService.tryPurchase(current, null);
-                    current = purchase.state || current;
-                    if (!purchase.pending && !LifeState.hotRow(current.characterId)
-                        && !invoke('GameServer/AfkTrade/TradeMeetingService').hasPreparation(current.characterId)) {
-                        current = await ColdMarketService.finishTownErrands(current, { raidSupplyOnly: true });
-                        const returning = GoalExecutor.finishMarketVisit(current);
-                        if (returning) current = await LifeState.upsertState(returning, 'raid_supply_return') || current;
-                    }
-                }
-                await LifeEvents.recordMany(state.characterId, result.events || []);
-                return { ok: true, state: current, debug: result.debug };
-            });
-        }
-        // A station trader's step is its stall's review, nothing else: it never leaves its town.
-        // Its round (the merchant round, the worker's or the same resolver's here) is saved
-        // first, as any cold step's: that save takes into its bag what its sales and closed
-        // records left for it on the board, so the review's settlement pays the store from
-        // that money before it restocks.
-        if (invoke('GameServer/Bot/Economy/SupplierRoles').isStationTrader(state)) {
-            const round = workerRequest?.precomputedResult
-                || resolveColdSolo({ state, spot: null, elapsedMs: 0, timestamp: startedAt });
-            return LifeState.applyResolve(state, round, options)
-                .then((saved) => saved ? ColdMarketService.stationTraderReview(saved, startedAt)
-                    .then((reviewed) => ({ ok: true, state: reviewed, debug: { activity: 'station_trader' } }))
-                    : { ok: false, reason: 'state_write_rejected', state })
-                .finally(() => Config.developerDiagnostics && Metrics.recordResolveDuration(Date.now() - startedAt));
-        }
-        const entryResult = this.resolveColdEntryBranch(state, options, startedAt, workerRequest?.hallVisit === true);
-        if (entryResult !== COLD_RESOLVE_NEXT) return entryResult;
-        const precomputedResult = workerRequest?.precomputedResult || null;
-        if (joinedBackgroundParty(state)) {
-            Config.developerDiagnostics && Metrics.recordSkippedResolve('joined_party_before_resolve');
-            return Promise.resolve({ ok: false, reason: 'joined_party', state });
-        }
-        // With a worker result the fight already happened: the transition
-        // branch below applies it first and then starts the cleanup trip.
-        const cleanupAfterFight = !!precomputedResult && state.activity !== 'shopping'
-            && !!inventoryCleanupGoal(state);
-        const cleanupState = precomputedResult ? null : inventoryCleanupTravelState(state, startedAt);
-        if (cleanupState) return this.resolveColdCleanupTravel(state, cleanupState, startedAt);
-        // At the bot's clock when that lies ahead (a round's run-past): the step lives that time once.
-        const { timestamp, elapsedMs } = ColdClock.step(state, startedAt);
-        // These transitions have no planning, market search, or inventory work
-        // between their persisted deadline and the next state change.
-        if (cleanupAfterFight || state.activity === 'traveling'
-            || (state.activity === 'resting' && Number(state.stats?.restUntil || 0) > 0)) {
-            return this.resolveColdTransition(state, workerRequest, options, precomputedResult, cleanupAfterFight, elapsedMs, timestamp);
-        }
-        const serviceResult = this.resolveColdServiceBranch(state, startedAt, workerRequest?.precomputedPlan?.buildTaken === true);
-        if (serviceResult !== COLD_RESOLVE_NEXT) return serviceResult;
-        const workerPlan = workerRequest?.precomputedPlan || null;
-        const previousPlan = workerPlan ? workerPlan.previousPlan : state.stats?.equipmentPlan;
-        // The worker's gear plan (source and replacement included) is applied
-        // as is: main does not pick a source again.
-        let replanContext = { failure: workerPlan?.replanFailure || null };
-        let acquisitionPlan = workerPlan?.acquisitionPlan || null;
-        if (!acquisitionPlan) {
-            acquisitionPlan = previousPlan;
-            replanContext = {};
-            this.planDeferred = Number(this.planDeferred || 0) + 1;
-        }
-        // The background thread's request, built with the bot's economy for
-        // the plan it sent; none when the worker sent no plan for that target.
-        // Without a worker plan the saved request stands (a served card carries the
-        // held one: it is held until the next build).
-        const partyRequest = !workerPlan ? state.stats?.partyRequest || null
-            : Number(workerPlan.acquisitionPlan?.target?.selfId || 0) === Number(acquisitionPlan?.target?.selfId || 0)
-                ? workerPlan.partyRequest || null : null;
-        const plannedStats = { ...(state.stats || {}), equipmentPlan: acquisitionPlan };
-        if (partyRequest) plannedStats.partyRequest = partyRequest;
-        else delete plannedStats.partyRequest;
-        const plannedState = {
-            ...state,
-            stats: plannedStats
-        };
-        const planEvents = CraftTelemetry.planEvents(state, previousPlan, acquisitionPlan);
-        if (replanContext.failure) {
-            planEvents.push(acquisitionFallbackEvent(state, previousPlan, replanContext.failure, acquisitionPlan));
-        }
-        if (plannedState.activity === 'crafting') return this.resolveColdCraft(state, plannedState, startedAt);
-        // The spot is the worker's route (BotRoute.choose: a party waiter's safe
-        // fallback too, PartyWaitFallback): main chooses none.
-        const routedState = plannedState;
-        const travellingState = ColdCraftingService.beginTravel(routedState, Date.now(), { decided: workerPlan?.buildTaken === true }) || routedState;
-        if (travellingState.activity === 'crafting') return this.resolveColdCraft(state, travellingState, startedAt);
-        const travel = travellingState.stats?.travel;
-        const travelEvents = travellingState !== plannedState && travel?.stationId
-            ? [CraftTelemetry.stationTravelEvent(plannedState, travel)]
-            : [];
-        // Craft availability can change after the worker planned a hunt (for
-        // example, a clan warehouse handoff). Persist this transition directly;
-        // applying the earlier combat/travel result would overwrite the trip.
-        if (travellingState !== routedState) {
-            return this.resolveColdCraftTravel(state, travellingState, travel, planEvents, travelEvents, startedAt);
-        }
-        // Main applies the worker's step as it came: a fight at the worker's spot
-        // or, with no ground under the bot, the step it took where it stands, with
-        // its decisions. This command starts no trip of its own: the worker routes
-        // the bot by its own plan (BotRoute) from the state this command writes.
-        const effectiveState = travellingState;
-        const result = precomputedResult;
-
-        if (joinedBackgroundParty(state)) {
-            Config.developerDiagnostics && Metrics.recordSkippedResolve('joined_party_after_planning');
-            return Promise.resolve({ ok: false, reason: 'joined_party', state });
-        }
-
-        return LifeState.applyResolve(effectiveState, result, { ...options, ...(workerPlan?.statsPacket ? { statsPacket: workerPlan.statsPacket } : {}) })
-            .then((updatedState) => this.applyColdResolve(state, updatedState, workerPlan, result, acquisitionPlan, planEvents, travelEvents))
-            .then((outcome) => this.reviewColdOutcomeAfterCommit(state, outcome, options))
-            .finally(() => {
-                if (workerPlan?.economyDecision) ColdSimulationCoordinator.economyDecisions.release(state.characterId);
-                Config.developerDiagnostics && Metrics.recordResolveDuration(Date.now() - startedAt);
-            });
-    },
-
-    // workerHall: the worker sent a hall visit (its placeholder result); a visit
-    // main does not take here falls through on that empty result.
-    resolveColdEntryBranch(state, options, startedAt, workerHall = false) {
-        // The rebuff's hall answer, a hall visit under way or a restart in the hall
-        // (ColdVisit).
-        const hallVisit = invoke('GameServer/ClanHall/ColdVisit');
-        const meetingReturn = state.stats?.partyMarketReturn?.cleanupReason === 'trade_meeting';
-        const visit = !meetingReturn && !joinedBackgroundParty(state) && hallVisit.needed(state);
-        if (workerHall) Config.developerDiagnostics && Diagnostics.count('hall_visit', visit ? 'visit' : 'fall_through');
-        if (visit) {
-            // ARCH-NOTE: Hall dispatch bypasses the ordinary resolve branch; keep Main's captured admission through its inner writer.
-            return hallVisit.resolve(state, startedAt, options);
-        }
-        if (PartyMarketBreak.ready(state)) return resumePartyMarketBreak(state, startedAt);
-        if (meetingReturn && !state.stats?.tradeMeeting
-            && !state.stats?.travel && state.stats?.marketReturn && ['hunting', 'shopping'].includes(state.activity)) {
-            const returning = GoalExecutor.finishMarketVisit(state, startedAt, { recoverMissingReturn: true });
-            if (returning) return LifeState.upsertState(returning, 'meeting_party_return')
-                .then(saved => ({ ok: !!saved, state: saved || state }));
-        }
-        if (meetingReturn) return COLD_RESOLVE_NEXT;
-        const karmaPolicy = invoke('GameServer/Bot/Population/ColdKarmaPolicy');
-        const karmaPlan = karmaPolicy.active(state) ? karmaPolicy.plan(state, SpotProfiles.ensure(), startedAt) : null;
-        if (karmaPlan && !joinedBackgroundParty(state)) {
-            const { timestamp, elapsedMs } = ColdClock.step(state, startedAt);
-            const result = resolveColdSolo({ state: karmaPlan.plannedState,
-                spot: karmaPlan.spot, spotHunters: SpotProfiles.spotHunters(karmaPlan.spot),
-                targetNpcId: karmaPlan.targetNpcId, timestamp, elapsedMs });
-            return LifeState.applyResolve(karmaPlan.plannedState, result, options)
-                .then(saved => ({ ok: !!saved, state: saved || state, debug: result.debug }));
-        }
-        return COLD_RESOLVE_NEXT;
-    },
-
-    resolveColdCleanupTravel(state, cleanupState, startedAt) {
-        const { cleanup, ...travelState } = cleanupState;
-        return LifeState.upsertState(travelState, 'inventory_cleanup_market_travel')
-                .then((saved) => (saved ? {
-                    ok: true,
-                    state: saved,
-                    debug: {
-                        activity: 'inventory_cleanup_travel',
-                        slots: cleanup.itemCount,
-                        npcOnlySlots: cleanup.npcOnlySlots,
-                        reason: cleanup.cleanupReason
-                    }
-                } : {
-                    ok: false,
-                    reason: 'state_write_rejected',
-                    state
-                }))
-                .finally(() => Config.developerDiagnostics && Metrics.recordResolveDuration(Date.now() - startedAt));
-    },
-
-    resolveColdTransition(state, workerRequest, options, precomputedResult, cleanupAfterFight, elapsedMs, startedAt) {
-        const result = precomputedResult || resolveColdSolo({
-            state,
-            spot: null,
-            elapsedMs,
-            timestamp: startedAt
-        });
-        if (joinedBackgroundParty(state)) {
-            Config.developerDiagnostics && Metrics.recordSkippedResolve('joined_party_during_transition');
-            return Promise.resolve({ ok: false, reason: 'joined_party', state });
-        }
-        return LifeState.applyResolve(state, result, options).then((updatedState) => {
-            if (!updatedState) {
-                Config.developerDiagnostics && Metrics.recordSkippedResolve('transition_apply_failed');
-                return { ok: false, reason: 'apply_failed', state };
-            }
-            if (workerRequest?.precomputedPlan?.economyDecision) ColdSimulationCoordinator.economyDecisions
-                .hold(updatedState.characterId, workerRequest.precomputedPlan.economyDecision, updatedState);
-            Config.developerDiagnostics && Metrics.recordBackgroundResolve();
-            Config.developerDiagnostics && Metrics.recordCombat(result.debug);
-            const recoveredForMarket = state.activity === 'resting' && canResumeWarehouseMarketSale(updatedState);
-            const cleanupTrip = cleanupAfterFight
-                ? inventoryCleanupTravelState(PartyMarketBreak.withoutStartedTrip(state, updatedState), startedAt)
-                : null;
-            if (cleanupTrip) delete cleanupTrip.cleanup;
-            const marketHandoff = cleanupTrip
-                ? LifeState.upsertState(cleanupTrip, 'inventory_cleanup_market_travel').then((saved) => saved || updatedState)
-                : recoveredForMarket
-                ? Promise.resolve().then(async () => {
-                    const travelState = await marketTravelWithRefund(updatedState, NeedsEvaluator.goal(updatedState), Date.now());
-                    return travelState
-                        ? LifeState.upsertState(travelState, 'goal_market_travel_after_recovery').then((saved) => saved || travelState)
-                        : LifeState.cachedState(updatedState.characterId) || updatedState;
-                }).catch((err) => {
-                    utils.infoWarn('BotGoals', 'post-recovery market handoff failed for %s: %s', state.name, err.message);
-                    return updatedState;
-                })
-                : Promise.resolve(updatedState);
-            return marketHandoff.then((finalState) => LifeEvents.recordMany(state.characterId, result.events).then(() => ({
-                ok: true,
-                state: finalState,
-                debug: result.debug
-            })));
-        }).finally(() => {
-            if (workerRequest?.precomputedPlan?.economyDecision) ColdSimulationCoordinator.economyDecisions.release(state.characterId);
-            Config.developerDiagnostics && Metrics.recordResolveDuration(Date.now() - startedAt);
-        });
-    },
-
-    // buildTaken: the worker's step took the build (the Mammon trip is a side errand).
-    resolveColdServiceBranch(state, startedAt, buildTaken = false) {
-        const MammonUnseal = invoke('GameServer/Bot/AI/BotMammonUnseal');
-        if (state.activity === 'crafting' && state.stats?.mammonReturn) {
-            return MammonUnseal.finish(state,startedAt)
-                .then(next => LifeState.upsertState(next,'mammon_unseal_complete'))
-                .then(saved => ({ok:!!saved,state:saved || state}));
-        }
-        const mammonTravel = buildTaken && MammonUnseal.beginTravel(state,startedAt);
-        if (mammonTravel) {
-            return LifeState.upsertState(mammonTravel,'mammon_unseal_travel')
-                .then(saved => ({ok:!!saved,state:saved || state}));
-        }
-        if (GearAcquisitionPlanner.isCraftService(state)) {
-            const { equipmentPlan, ...serviceStats } = state.stats || {};
-            const serviceState = {
-                ...state,
-                timing: { ...(state.timing || {}), nextResolveAt: null },
-                stats: serviceStats
-            };
-            return LifeState.upsertState(serviceState, 'craft_service_idle')
-                .then((saved) => ({ ok: true, state: saved || serviceState, debug: { activity: 'craft_service_idle' } }))
-                .finally(() => Config.developerDiagnostics && Metrics.recordResolveDuration(Date.now() - startedAt));
-        }
-        return COLD_RESOLVE_NEXT;
-    },
-
-    resolveColdCraft(state, plannedState, startedAt) {
-        return ColdCraftingService.craft(plannedState).then(async (craft) => {
-            const completed = craft.reason === 'crafted'
-                || craft.reason === 'component_crafted'
-                || craft.reason === 'dual_sword_combined';
-            const reason = craft.reason === 'component_crafted'
-                ? 'cold_component_craft_complete'
-                : craft.reason === 'dual_sword_combined'
-                    ? 'cold_dual_sword_combine_complete'
-                    : craft.reason === 'crafted' ? 'cold_craft_complete' : 'cold_craft_wait';
-            // A persisted plan can say ready_to_craft even when an earlier
-            // component craft consumed the raw inputs for the next batch,
-            // or a station may be temporarily unavailable. Do not pin the
-            // bot at a station: re-enter hunting so the acquisition planner
-            // can select the missing material again.
-            let recoveredState = !completed && craft.state?.activity !== 'traveling'
-                ? {
-                    ...(craft.state || plannedState),
-                    activity: 'hunting',
-                    stats: {
-                        ...((craft.state || plannedState).stats || {}),
-                        travel: null
-                    },
-                    timing: {
-                        ...((craft.state || plannedState).timing || {}),
-                        nextResolveAt: Date.now() + 30000
-                    }
-                }
-                : craft.state || plannedState;
-            // A rejection raised on the row (its own writer): the saved state is
-            // built on the raised row's revision and carries its raised mind.
-            const raised = !completed && ['materials_changed', 'missing_product', 'missing_station', 'insufficient_adena'].includes(craft.reason)
-                ? await DecisionEvents.rejectOnRow(recoveredState, plannedState, `craft:${craft.reason}`) : null;
-            if (raised) recoveredState = DecisionEvents.withRaise(recoveredState, raised);
-            return LifeState.upsertState(recoveredState, reason).then(async (saved) => {
-                if (saved && craft.reason === 'component_crafted' && saved.activity !== 'crafting'
-                    && invoke('GameServer/Bot/Economy/BotImprovementService').inTown(saved)
-                    && require('../Economy/CraftWarehousePolicy').planFor(saved)) {
-                    const deposit = await BotWarehouse.depositCold(saved);
-                    saved = deposit.state || saved;
-                }
-                const supplemented = craft.supplementedMaterials || [];
-                const supplyEvent = supplemented.length
-                    ? LifeEvents.record(state.characterId, 'craft_supplemented', `${state.name} received ${supplemented.map((item) => `${item.amount} ${item.name}`).join(', ')} for crafting`, {
-                        recipeId: craft.recipeId,
-                        materials: supplemented
-                    }, 2)
-                    : Promise.resolve(null);
-                if (!completed) return supplyEvent.then(() => ({ ok: true, state: saved || craft.state || plannedState, debug: craft }));
-                const eventType = craft.reason === 'component_crafted'
-                    ? 'component_craft'
-                    : craft.reason === 'dual_sword_combined' ? 'dual_sword_combine' : 'equipment_craft';
-                const quantity = Math.max(1, Number(craft.batchCount || 1));
-                const verb = craft.reason === 'dual_sword_combined' ? 'combined' : 'crafted';
-                const summary = `${state.name} ${verb} ${quantity > 1 ? `${quantity}x ` : ''}${craft.productName} at ${craft.stationId}`;
-                return supplyEvent.then(() => LifeEvents.record(state.characterId, eventType, summary, {
-                    recipeId: craft.recipeId,
-                    productId: craft.productId,
-                    stationId: craft.stationId
-                }, ['crafted', 'dual_sword_combined'].includes(craft.reason) ? 3 : 2)).then(() => (
-                    { ok: true, state: saved || craft.state || plannedState, debug: craft }
-                ));
-            });
-        })
-            .finally(() => Config.developerDiagnostics && Metrics.recordResolveDuration(Date.now() - startedAt));
-    },
-
-    resolveColdCraftTravel(state, travellingState, travel, planEvents, travelEvents, startedAt) {
-        const craftTravel = { ...travellingState, timing: { ...travellingState.timing,
-            activityStartedAt: startedAt, nextResolveAt: travel.arrivalAt } };
-        return LifeState.upsertState(craftTravel, 'cold_craft_travel').then(async saved => {
-            if (!saved) return { ok: false, reason: 'state_write_rejected', state };
-            await LifeEvents.recordMany(state.characterId, [...planEvents, ...travelEvents]);
-            return { ok: true, state: saved, debug: { activity: 'craft_travel', fights: 0, wins: 0 } };
-        }).finally(() => Config.developerDiagnostics && Metrics.recordResolveDuration(Date.now() - startedAt));
-    },
-
-    async applyColdResolve(state, updatedState, workerPlan, result, acquisitionPlan, planEvents, travelEvents) {
-        if (!updatedState) {
-            Config.developerDiagnostics && Metrics.recordSkippedResolve('cold_apply_failed');
-            return { ok: false, reason: 'apply_failed', state };
-        }
-        if (workerPlan?.economyDecision) ColdSimulationCoordinator.economyDecisions.hold(updatedState.characterId, workerPlan.economyDecision, updatedState);
-        // The step's writes below hold to the worker that planned it and to a far bot:
-        // a replaced worker or a bot gone hot writes nothing.
-        const sourceWorker = ColdSimulationCoordinator.worker, sourceEpoch = ColdSimulationCoordinator.workerEpoch;
-        const beforeWrite = () => {
-            if (ColdSimulationCoordinator.stopping || ColdSimulationCoordinator.worker !== sourceWorker
-                || ColdSimulationCoordinator.workerEpoch !== sourceEpoch)
-                throw new WorkerCommandAdmissionRefusal('stale_worker_source');
-            if (ColdSimulationCoordinator.fencedBots?.has(updatedState.characterId)
-                || LifeState.cachedState(updatedState.characterId)?.phase !== 'cold')
-                throw new WorkerCommandAdmissionRefusal('hot_handoff_fenced');
-        };
-
-        // Every ordinary town visit publishes its worker-selected stock
-        // before native errands can finish the visit and leave town.
-        let correctedBids = false;
-        const checked = await BotAfkMarketService.reviewPurchaseLimits(updatedState);
-        updatedState = checked.state || updatedState;
-        correctedBids = checked.changed;
-        // A correction changed the owner's board revision. Its earlier
-        // optional plan waits for fresh preparation, rather than replaying it.
-        // A selling visit's own sale (open) decides the bag: the worker showcase
-        // first would make two pricers fight over it. A forced cleanup keeps
-        // the author's path.
-        // An occupation round's plan runs here as a far bot's review runs it after a direct
-        // commit (ColdSimulationCoordinator.executeReviewCommand: its town trip started from the
-        // plan's goal); a visit's plan starts none (the visit's own end does).
-        const occupation = !!result.occupation;
-        if ((updatedState.activity === 'shopping' || occupation) && workerPlan?.economyPlan && !correctedBids
-            && (!visitSells(updatedState) || updatedState.stats?.forcedMarketCleanup)) {
-            const board = await BotAfkMarketService.executePlan(updatedState, workerPlan.economyPlan,
-                { reviewGoal: occupation, beforeWrite });
-            updatedState = board.state || updatedState;
-            // A deal of the plan staged a meeting preparation the bot pays in: the visit stops
-            // at the staging point with no write of its own (its write voids its consent, read at
-            // its revision). The round (applyResolve above) is written: its events are recorded
-            // once here, with that write; the rest of the visit runs on the step after the
-            // preparation ends (the answer waits for it), a new round with its own events.
-            if (TradeMeetingService.paysInPreparation(updatedState.characterId)) {
-                await LifeEvents.recordMany(state.characterId, [...planEvents, ...travelEvents, ...result.events,
-                    ...CraftTelemetry.progressEvents(state, acquisitionPlan, updatedState)]);
-                return { ok: true, pending: true, waiting: true, state: updatedState, debug: result.debug };
-            }
-        }
-
-        Config.developerDiagnostics && Metrics.recordBackgroundResolve();
-        Config.developerDiagnostics && Metrics.recordCombat(result.debug);
-        // The one place a far bot carries out its held improvement (reviewCold owns where it may:
-        // an enchant anywhere, a henna or a smith's work in a town that has the NPC), before
-        // the step's trade: a visit draws the henna it came for before it buys, sells and leaves
-        // (a review after the commit found the bot already on its way out of town). The commit
-        // ends the held step (reviewCold raises goal_done:goal) and main's copy of the card is
-        // released; the rest of the visit runs on the improved bag and, as after a
-        // purchase, the bot stays for one pass that replans from it (a crystallization's exchange).
-        // A visit in town first takes out of its warehouse what it banked for its plan, as a C4
-        // player collects his materials before he trades them in: the held improvement reads the
-        // bag the release filled (an exchange's banked crystals), and the deposit after it banks
-        // only what the improvement left. The decision is the one taken before the release: the
-        // release moves the stock it counted from the bank to the bag.
-        const decision = ColdSimulationCoordinator.economyDecisions.decided(updatedState);
-        const Improvements = invoke('GameServer/Bot/Economy/BotImprovementService');
-        const arrived = updatedState, inTown = Improvements.inTown(arrived);
-        const released = inTown ? await BotWarehouse.releaseCold(arrived, { inTown: true, before: state }) : { state: arrived };
-        const collected = released.state || arrived;
-        updatedState = collected;
-        let improved = false;
-        if (decision?.activity?.activity === 'improving') {
-            const review = await Improvements.reviewCold(updatedState, { beforeWrite, decide: () => decision });
-            if (review.changed) {
-                ColdSimulationCoordinator.economyDecisions.release(updatedState.characterId);
-                exchangeWaits.delete(Number(updatedState.characterId));
-                improved = true;
-            }
-            updatedState = review.state || updatedState;
-        }
-        if (updatedState.activity === 'crafting') {
-            return { ok: true, state: updatedState, debug: result.debug };
-        }
-        // The stock the visit collected from its bank is no change of its errands.
-        const tripEdge = CombinedErrands.edge(state, arrived, result);
-        const preparation = ColdShotEconomyService.review(updatedState, Date.now(), { edge: tripEdge })
-            .then(async (shotEconomy) => {
-                const current = shotEconomy.state || updatedState;
-                const deposited = inTown && !released.aborted && (current.stats?.equipmentPlan?.inputPreparation
-                    || require('../Economy/CraftWarehousePolicy').planFor(current))
-                    && invoke('GameServer/Bot/AI/PersonalGearProgression').adventurer(current)
-                    ? await BotWarehouse.depositCold(current) : { state: current };
-                return ColdMarketListingService.resolve(deposited.state || current);
-            });
-        // The goal on arrival: the held card's step over the bag as the visit found it.
-        return preparation.then((marketLifecycle) => {
-            const goal = NeedsEvaluator.goal(marketLifecycle.state);
-            return (heldVisit(marketLifecycle.state)
-                ? Promise.resolve({ state: marketLifecycle.state, purchased: false, reason: 'other_town_deferred' })
-                : ColdMarketService.tryPurchase(marketLifecycle.state, goal))
-                .then((marketResult) => ({ marketLifecycle, marketResult, goal }));
-        })
-            .then(({ marketLifecycle, marketResult, goal }) => this.finishColdMarketStep(updatedState, workerPlan, tripEdge, marketLifecycle,
-                improved ? { ...marketResult, improved } : marketResult, goal))
-            .then((finalState) => {
-                // Material the step obtained: its round's and its improvement's (a crystallization's
-                // crystals), never the stock it collected from its own bank.
-                const craftEvents = [...CraftTelemetry.progressEvents(state, acquisitionPlan, arrived),
-                    ...(improved ? CraftTelemetry.progressEvents(collected, acquisitionPlan, updatedState) : [])];
-                return LifeEvents.recordMany(state.characterId, [...planEvents, ...travelEvents, ...result.events, ...craftEvents])
-                    .then(() => finalState);
-            })
-            .then(async (finalState) => {
-                // A side errand on a taken build only (temporary: until the town plan
-                // carries side errands as its own leaves).
-                const trip = workerPlan?.buildTaken === true && !LifeState.hotRow(finalState.characterId)
-                    && BotWarehouse.beginCraftReturn(finalState, Date.now(), { decided: true });
-                if (trip) finalState = await LifeState.upsertState(trip, 'craft_warehouse_return') || finalState;
-                // A bot that went hot meanwhile speaks through its own AI.
-                if (finalState.phase !== 'hot') GlobalChat.maybeAnnounce(finalState, result.events);
-                return {
-                    ok: true,
-                    state: finalState,
-                    debug: result.debug
-                };
-            });
-    },
-
-    finishColdMarketStep(updatedState, workerPlan, tripEdge, marketLifecycle, marketResult, goal) {
-        const purchasedState = marketResult.state || marketLifecycle.state || updatedState;
-        if (marketResult.pending) return purchasedState;
-        // The bot was activated while the market step ran (the activation fence waits
-        // 500 ms at most): its row is the actor's now; nothing cold is written over it.
-        const hotRow = LifeState.hotRow(purchasedState.characterId);
-        if (hotRow) return hotRow;
-        // marketResult.improved: the step carried out its held improvement (applyColdResolve).
-        if (marketResult.purchased || marketResult.improved) {
-            exchangeWaits.delete(Number(purchasedState.characterId));
-            const batchState = {
-                ...purchasedState,
-                activity: 'shopping',
-                timing: {
-                    ...(purchasedState.timing || {}),
-                    activityStartedAt: Number(purchasedState.timing?.activityStartedAt || Date.now()),
-                    nextResolveAt: Date.now() + 1000
-                }
-            };
-            // Keep the bot in town for one prompt follow-up pass.
-            // The next scheduler tick replans from the purchased (or improved)
-            // inventory and can buy another item in this same town
-            // without returning to the hunting ground in between.
-            return LifeState.upsertState(batchState, 'market_batch_continue')
-                .then((saved) => saved || batchState);
-        }
-        const listingIntent = marketListingIntent(purchasedState, goal);
-        // A sale trip must reach the buyers and its sale retry, which only open does.
-        const listingPromise = !marketLifecycle.closed && listingIntent.shouldOpen
-            && (!workerPlan?.economyPlan || listingIntent.cleanup || listingIntent.saleVisit)
-            ? openMarketListing(listingIntent, goal)
-            : Promise.resolve({ state: purchasedState, listed: false });
-        const marketStatePromise = listingPromise.then(async (listingResult) => {
-            let listingState = listingResult.state || purchasedState;
-            if (listingResult.pending) {
-                // The sale retry of a deal through a meeting is on the row already
-                // (ColdMarketListingService.open saves it before the answers): a save
-                // here would move the revision the staged meeting recorded. The fresh
-                // row may carry a meeting marker. A deal still preparing, or accepted
-                // as a meeting, keeps the bot in town; a refused one ends the visit
-                // below as every other sale outcome.
-                const id = listingState.characterId;
-                if (LifeState.hotRow(id)) return LifeState.hotRow(id);
-                listingState = LifeState.cachedState(id) || listingState;
-                if (TradeMeetingService.hasPreparation(id) || listingState.stats?.tradeMeeting) return listingState;
-            }
-            if (listingResult.listed && listingState.activity !== 'shopping') return listingState;
-            const sale = saleVisit(listingState);
-            return ColdMarketService.finishTownErrands(listingState, { saleVisit: sale }).then(async (restockedState) => {
-                if (LifeState.hotRow(restockedState.characterId)) return LifeState.hotRow(restockedState.characterId);
-                // A deal in preparation keeps the bot in town: a sale visit saved its
-                // end before the meeting was staged (ColdMarketService.finishTownErrands).
-                if (TradeMeetingService.hasPreparation(restockedState.characterId)) return restockedState;
-                // So does a meeting accepted while the errands ran (its marker on the row,
-                // not on the state this step began from): the meeting holds the bot and its
-                // end resumes the visit. Ended here, the bot went home with the meeting
-                // still accepted and its leg restarted from the field.
-                const meeting = LifeState.cachedState(restockedState.characterId);
-                if (meeting?.stats?.tradeMeeting) return meeting;
-                const improvement = invoke('GameServer/Bot/Economy/BotImprovementService');
-                const continuation = improvement.acquisitionTravel(restockedState,
-                    ColdSimulationCoordinator.economyDecisions.activity(restockedState));
-                if (continuation) return LifeState.upsertState(continuation, 'equipment_improvement_travel');
-                const forge = ColdShotEconomyService.acquisitionTravel(restockedState);
-                if (forge) return LifeState.upsertState(forge, 'shot_forge_travel');
-                // A paid-for C piece waits for a fresh worker command in town.
-                // Returning to the field here loses the purchase -> break ->
-                // exchange handoff when the purchase retired the previous card.
-                // One wait per key until the next buy or improvement: a worker
-                // that does not answer with the improving card on it has chosen
-                // otherwise, and its later card brings the bot back (acquisitionTravel).
-                const crystals = invoke('GameServer/Bot/Economy/BotCrystallization');
-                const id = Number(restockedState.characterId);
-                const exchangeKey = restockedState.activity === 'shopping' && crystals.ready(restockedState)
-                    && crystals.completionKey(restockedState);
-                if (!exchangeKey) exchangeWaits.delete(id);
-                else if (exchangeWaits.get(id) !== exchangeKey) {
-                    exchangeWaits.set(id, exchangeKey);
-                    return LifeState.upsertState({ ...restockedState, timing: { ...restockedState.timing,
-                        nextResolveAt: Date.now() + 1000 } }, 'equipment_exchange_continue').then(saved => {
-                        // The paid piece waits for its exchange: the purchase's goal is done.
-                        if (saved) DecisionEvents.raiseOn(saved.characterId, 'goal_done:goal');
-                        return saved || restockedState;
-                    });
-                }
-                try {
-                    restockedState = await improvement.reviewColdCrystalVisit(restockedState);
-                } catch (error) {
-                    FailureLog.note('population.soul_crystal_visit', error);
-                    restockedState = LifeState.cachedState(id) || restockedState;
-                }
-                try {
-                    restockedState = await invoke('GameServer/Bot/Economy/ColdRecipeLibraryService').review(restockedState);
-                } catch (error) {
-                    if (!FailureLog.refusal(error)) FailureLog.note('population.recipe_library_visit', error);
-                    restockedState = LifeState.cachedState(id) || restockedState;
-                }
-                if (LifeState.hotRow(id)) return LifeState.hotRow(id);
-                if (TradeMeetingService.hasPreparation(id) || restockedState.stats?.tradeMeeting) return restockedState;
-                const returnState = GoalExecutor.finishMarketVisit(restockedState);
-                if (returnState) exchangeWaits.delete(id);
-                return returnState
-                    ? LifeState.upsertState(returnState, 'market_visit_complete').then((saved) => saved || returnState)
-                    : restockedState;
-            });
-        });
-        return marketStatePromise.then((persistedState) => persistedState || purchasedState)
-            .then((marketState) => {
-            if (TradeMeetingService.hasPreparation(marketState.characterId) || marketState.stats?.tradeMeeting) return marketState;
-            // The needs after the visit's purchases and sales: read once for the board
-            // reconcile and the trip below. A failed read is no goal (none): the
-            // reconcile does not evaluate them again.
-            return Promise.resolve().then(() => NeedsEvaluator.needs(marketState)).catch((err) => {
-            FailureLog.note('population.goal_read', err);
-            return [];
-        }).then(async (needs) => {
-            const goal = needs?.[0] || null;
-            const remote = await BotAfkMarketService.reconcile(marketState, goal);
-            const current = remote.state || marketState;
-            // forState unloads only where the bag alone does (the mana floor comes first), so
-            // the cheap bag floor answers the common no; one moment for both reads.
-            const now = Date.now();
-            const travelState = tripEdge || (SurvivalFloor.bagFor(current, now)?.action === 'unload'
-                && SurvivalFloor.forState(current, now)?.action === 'unload')
-                ? GoalExecutor.beginMarketTravel(current, goal, Date.now()) : null;
-            return travelState ? LifeState.upsertState(travelState, 'goal_market_travel') : current;
-        });
-        });
-    },
-
-    async reviewColdOutcomeAfterCommit(state, outcome, options) {
-        if (require('./RaidSupplyPolicy').siege(outcome?.state || state)) return outcome;
-        if (outcome?.ok && !options.workerAdmission
-            && !invoke('GameServer/AfkTrade/TradeMeetingService').hasPreparation(state.characterId)) {
-            const current = LifeState.cachedState(state.characterId) || outcome.state;
-            if (current) outcome.state = await LifeState.reviewTrainingAfterCommit(current) || current;
-        }
-        // Native errands can start a new trip after publishing the bids.
-        // Finish this owner's resolve against that final route and money
-        // packet, including recovery and preparation-pending branches.
-        if (outcome?.ok && outcome.state && !TradeMeetingService.paysInPreparation(state.characterId)) {
-            const checked = await BotAfkMarketService.reviewPurchaseLimits(outcome.state);
-            outcome.state = checked.state || outcome.state;
-        }
-        return outcome;
-    },
-
-    async executeWorkerLifecycleCommand(state, request = {}, options = {}) {
-        try {
-            checkWorkerCommandAdmission(state, options);
-            if (!request.precomputedResult) {
-                return Promise.resolve({ ok: false, reason: 'worker_result_required', state });
-            }
-            if (state.stats?.partyMarketReturn?.cleanupReason === 'trade_meeting' || require('./RaidSupplyPolicy').occupation(state))
-                return await this.resolveColdState(state, request, options);
-            const card = request.precomputedPlan?.economyDecision;
-            const acquisitionLeaf = card && invoke('GameServer/Bot/Population/ColdEconomyDecision').compact(card).activity;
-            if (acquisitionLeaf?.activity !== 'improving' && /^henna:\d+$/.test(acquisitionLeaf?.rootKey || '')) {
-                const withdrawal = await invoke('GameServer/Clan/ClanConsumableSupply').forDecision(state, acquisitionLeaf,
-                    () => checkWorkerCommandAdmission(state, options));
-                if (withdrawal) {
-                    const refreshed = await invoke('GameServer/Bot/AI/DecisionEvents').raiseOn(state.characterId,
-                        withdrawal.partial ? 'goal_failed' : 'goal_done:goal');
-                    return { ok: true, state: refreshed || withdrawal.state, reason: 'clan_stock_collected' };
-                }
-            }
-            const acquisitionTravel = invoke('GameServer/Bot/Economy/BotImprovementService')
-                .acquisitionTravel(state, acquisitionLeaf);
-            if (acquisitionTravel) {
-                const saved = await LifeState.upsertState(acquisitionTravel, 'equipment_improvement_travel');
-                const checked = saved && await BotAfkMarketService.reviewPurchaseLimits(saved);
-                return { ok: !!saved, state: checked?.state || saved || state,
-                    reason: saved ? 'equipment_improvement_travel' : 'state_write_rejected' };
-            }
-            return await this.resolveColdState(state, request, options);
-        } catch (error) {
-            if (!(error instanceof WorkerCommandAdmissionRefusal)) throw error;
-            // The row moved past the cache: the next command must carry the row's checkpoint.
-            if (Array.isArray(error.checkpointDrift) && error.checkpointDrift.length) {
-                await LifeState.reloadRow(state?.characterId, error.checkpointDrift);
-            }
-            const latest = LifeState.cachedState(state?.characterId);
-            return { ok: false, reason: error.message, retryAfterMs: 1000, ...(latest ? { state: latest } : {}) };
-        }
-    },
-
-    // need: the worker's forced cleanup verdict the proposal carries (cleanupNeed).
-    prepareInventoryCleanupProposal(state, timestamp = Date.now(), simulation = null, before = state, need = undefined) {
-        return inventoryCleanupTravelState(PartyMarketBreak.withoutStartedTrip(before, state), timestamp, simulation, need);
-    },
-
     reserveCompetitionPartySlot() {
         return Config.backgroundPartyEnabled ? partyAdmission.reserve(BackgroundPartyState.admitted(), Config) : null;
+    },
+
+    formClanHunt(members, objective) {
+        return createAndCommitBackgroundParty(members, objective);
     },
 
     async formClanWarParty(members, operation) {
@@ -3312,8 +1782,10 @@ const PopulationService = {
         }
         this.partyFormationRunning = true;
         const ids = members.map(s => s.characterId);
+        const reserved = [];
         try {
-            const fenced = await Promise.all(ids.map(id => ColdSimulationCoordinator.fenceBot(id)));
+            const fenced = await Promise.all(ids.map(id => EconomyCoordinator.fenceBot(id)));
+            ids.forEach((id, i) => { if (fenced[i].ok) reserved.push(id); });
             if (fenced.some(r => !r.ok)) {
                 this.lastClanWarFormation = { at: Date.now(), clanId: operation.clanId, reason: 'member_busy' };
                 return null;
@@ -3333,7 +1805,7 @@ const PopulationService = {
                 return null;
             }
             const party = { partyId: `war_${timestamp.toString(36)}_${leader.characterId}`, leaderId: leader.characterId,
-                memberIds: ids, spotId: leader.spotId, status: 'active', startedAt: timestamp, nextResolveAt: timestamp + 1000,
+                memberIds: ids, spotId: leader.spotId, status: 'hot', startedAt: timestamp,
                 roleCoverage: PartyComposition.roleCoverage(current), cohesion: 0.75, risk: 0.3,
                 stats: { formedAt: timestamp, warOperation: home, memberGoals: current.map(PartyGoalPolicy.declaration) } };
             const result = await commitPartyMembership(party, current, { characterId: leader.characterId, eventType: 'clan_war_assembly',
@@ -3342,16 +1814,12 @@ const PopulationService = {
             return result.party || null;
         } finally {
             this.formationEnded(); release();
-            ids.map(id => LifeState.cachedState(id)).filter(Boolean).forEach(s => ColdSimulationCoordinator.notifyState(s));
+            reserved.forEach(id => EconomyCoordinator.releaseFence(id));
         }
     },
 
-    applyPartyStayTrips(party, trips, timestamp = Date.now()) {
-        return applyPartyStayTrips(party, trips, timestamp);
-    },
-
-    coldWorkerSnapshot() {
-        return ColdSimulationCoordinator.snapshot();
+    economyWorkerSnapshot() {
+        return EconomyCoordinator.snapshot();
     },
 
     summary() {
@@ -3359,41 +1827,19 @@ const PopulationService = {
     },
 
     logSummary(reason = 'summary') {
-        // Without diagnostics only the cheap cold-queue scan runs, for the line below.
+        // Detailed diagnostics gather separate per-actor counts.
         const summary = Config.developerDiagnostics ? this.summary() : { enabled: false,
-            coldQueue: LifeState.coldDueSummary(Date.now()) };
-        const coordinator = summary.line ? null : ColdSimulationCoordinator.snapshot();
+            live: LifeState.everyState().length };
+        const coordinator = summary.line ? null : EconomyCoordinator.snapshot();
         if (summary.line) console.info('BotPopulation :: %s %s', reason, summary.line);
-        else console.info('BotPopulation :: %s %s %s', reason, Status.goalText(summary.coldQueue, coordinator), Status.nearText(coordinator));
-        invoke('Perf/LiveRecorder').recordSummary(reason, summary, () => coordinator || ColdSimulationCoordinator.snapshot(),
+        else console.info('BotPopulation :: %s %s %s', reason, Status.goalText({}, coordinator), Status.nearText(coordinator));
+        invoke('Perf/LiveRecorder').recordSummary(reason, summary, () => coordinator || EconomyCoordinator.snapshot(),
             () => Status.vitals());
-        // A bot due for over a minute is not normal (user 2026-10-17): name it
-        // and say why it waits, one line per summary.
-        const queue = summary.coldQueue || {};
-        if (queue.oldest && queue.oldestAgeMs >= 60000) {
-            const bot = queue.oldest, at = Date.now();
-            const reason = ColdSimulationCoordinator.overdueReason(bot.characterId);
-            // What the bot carries that makes the worker hold it on purpose.
-            const held = LifeState.cachedState(bot.characterId);
-            if (Config.developerDiagnostics) {
-                Database.traceRevisions(bot.characterId);
-                ColdSimulationCoordinator.traceBot(bot.characterId, { at, activity: bot.activity, nextResolveAt: held?.timing?.nextResolveAt,
-                    lastResolvedAt: held?.timing?.lastResolvedAt, updatedAt: held?.updatedAt, revision: held?.simulation?.revision });
-            }
-            const carried = ['pvpEncounter', 'pveEncounter', 'tradeMeeting', 'travel', 'constPartySession']
-                .filter(key => held?.stats?.[key]).join('+');
-            console.info('BotPopulation :: overdue %s(%d) %s due %ds ago, last step %ds ago, reason %s%s, due total %d',
-                bot.name, bot.characterId, bot.activity, Math.round(queue.oldestAgeMs / 1000),
-                bot.lastResolvedAt > 0 ? Math.round((at - bot.lastResolvedAt) / 1000) : -1, reason,
-                carried ? ` carries ${carried}` : '', queue.due);
-        }
         return summary;
     }
 };
 
 PopulationService.arrivalPointForState = (state, spot) => SpotService.arrivalPointForState(state, spot);
-PopulationService.marketListingIntent = marketListingIntent;
-PopulationService.openMarketListing = openMarketListing;
 PopulationService.partyLimitsForObjective = partyLimitsForObjective;
 PopulationService.requiresClanEquipmentParty = requiresClanEquipmentParty;
 PopulationService.partyObjectivesShareRoute = partyObjectivesShareRoute;

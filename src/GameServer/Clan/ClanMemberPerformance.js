@@ -143,7 +143,7 @@ class Performance {
         for (const e of evidence?.memoryEvents || []) {
             if (['healed', 'resurrected', 'helped_in_combat'].includes(e.type)) this.aid(e.targetId, e.sourceId, e.at);
         }
-        if (previous?.phase !== 'cold' || state.phase !== 'cold') return;
+        if (previous?.phase !== 'hot' || state.phase !== 'hot') return;
         const delta = key => Number(state.stats?.[key] || 0) - Number(previous.stats?.[key] || 0);
         const wins = delta('fightsWon'), deaths = delta('deaths');
         if (!(wins > 0 || deaths > 0 && delta('fightsResolved') > 0)) return;

@@ -18,6 +18,7 @@ async function restart(session, buffer) {
     if (session.actor !== actor || session.socket?.destroyed) return;
     const World = invoke('GameServer/World/World');
     if (actor) {
+        invoke('GameServer/Bot/AI/PartyFinder').stop(session);
         invoke('GameServer/Bot/BotTradeService').cleanup(session, 'restart');
         invoke('GameServer/Bot/AI/PartyCompanionService').detachAll(session, {
             event: 'party_disconnected', source: 'leader_disconnect',

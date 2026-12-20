@@ -8,7 +8,7 @@ let nativeAttempted = false;
 // Shared passive backing for isolated stores and the authentic native Worker.
 const CharacterLocationIndex = require('./CharacterLocationIndex');
 const TableMirror = require('../Bot/Population/TableMirror');
-const { MAX_BATCH, MAX_MESSAGE_BYTES } = require('../Bot/Population/ColdSimulationProtocol');
+const { MAX_BATCH, MAX_MESSAGE_BYTES } = require('../Bot/Population/EconomyProtocol');
 const COPY = Symbol('actor-copy-membership');
 const ROW_FIELDS = ['id', 'worldGeneration', 'sourceGeneration', 'publication', 'order', 'axes'];
 const VALUE_TAGS = new Set(['number', 'string', 'boolean']);

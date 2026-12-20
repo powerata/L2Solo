@@ -10,6 +10,7 @@ const Effects = require('../../../Effects/EffectStore');
 const Stats = require('../../../Effects/EffectStats');
 const Range = require('../../../Actor/AttackRange');
 const Weapon = require('../../../Items/C4WeaponSA');
+let potionStock, policyOverlay;
 const Feedback = require('../../AI/BotActionFeedback');
 const Raid = require('../../AI/BotRaidSafety');
 const Casts = require('./LiveCasts');
@@ -98,7 +99,7 @@ function bow(actor, unit) {
 function supplies(actor, unit, now) {
     const bag = actor.backpack;
     if (!bag) return;
-    const { POTIONS, HOT_EFFECT_KEYS } = require('../../AI/HealingPotionStock');
+    const { POTIONS, HOT_EFFECT_KEYS } = potionStock ||= require('../../AI/HealingPotionStock');
     const hot = unit.effects.some(effect => HOT_EFFECT_KEYS.includes(effect.key));
     const read = (id, hp, effect) => {
         const item = bag.fetchItemFromSelfId?.(id);
@@ -149,7 +150,7 @@ function unit(actor, now = Date.now()) {
         attackAngle: Weapon.attackAngle(actor), accuracy: actor.fetchCollectiveAccur?.() ?? actor.fetchAccur?.(),
         reuse: {}, stock: {}, blockedSkills: [], potions: []
     };
-    const policy = session && require('../../AI/HotBotPolicyOverlay').get(session);
+    const policy = session && (policyOverlay ||= require('../../AI/HotBotPolicyOverlay')).get(session);
     if (policy) {
         view.skillPriorities = policy.skillPriorities;
         view.stance = policy.combatStance;

@@ -98,8 +98,11 @@ function checkDamageBonus() {
     const soulshot = { soulshot: true, spiritshot: false, blessedSpiritshot: false };
     const spiritshot = { soulshot: false, spiritshot: true, blessedSpiritshot: false };
     const blessed = { soulshot: false, spiritshot: true, blessedSpiritshot: true };
-    const hit = damage(null, null);
-    assert.strictEqual(damage(null, soulshot), 2 * hit, 'a soulshot doubles a normal hit (P.Atk x2)');
+    assert.strictEqual(damage(null, soulshot), 0, 'missing a decision cannot inflict damage');
+    const swing = { action: 'basic_attack' };
+    const hit = damage(swing, null);
+    assert(hit > 0);
+    assert.strictEqual(damage(swing, soulshot), 2 * hit, 'a soulshot doubles a normal hit (P.Atk x2)');
     const strike = { skill: { selfId: 3, level: 1 }, magic: false, power: 1000 };
     assert.strictEqual(damage(strike, soulshot) / damage(strike, null), (2000 + 1000) / (1000 + 1000),
         'a soulshot doubles P.Atk, not the skill power');

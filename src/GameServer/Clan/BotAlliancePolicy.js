@@ -40,7 +40,7 @@ function threshold(clan, common) {
 
 // One change per review. Consider only partners with an actual relationship
 // or an identified common aggressor, never pair up strangers by population.
-function review({ clans, wars, sieges, social, at }) {
+function review({ clans, wars, sieges, social, at, deferred, resourceThreats }) {
     const byId = new Map(clans.map(c => [c.id, c]));
     const groups = new Map(), threats = new Map(), victims = new Map(), fighting = new Set();
     const candidates = new Map();
@@ -52,6 +52,10 @@ function review({ clans, wars, sieges, social, at }) {
         threats.set(c.id, new Set());
         candidates.set(c.id, new Set());
         if (!eligible(c)) continue;
+        for (const id of resourceThreats?.get(c.id) || []) {
+            const rival = byId.get(id);
+            if (rival && (!c.allyId || c.allyId !== rival.allyId)) threats.get(c.id).add(id);
+        }
         for (const row of social?.clans?.get(c.id)?.relations || []) {
             if (row.kind !== 'clan' || !byId.has(row.targetId)) continue;
             if (row.trust > 0) candidates.get(c.id).add(row.targetId);
@@ -109,9 +113,11 @@ function review({ clans, wars, sieges, social, at }) {
             if (!host || host.level < FOUNDER_LEVEL || group.length >= MAX_CLANS || (!partner.allyId && groups.has(host.id))
                 || group.some(c => !eligible(c) || c.allyId && c.termId !== c.allyId)) continue;
             const link = bond(guest, partner, social, threats, at);
+            if (deferred?.(host, guest, group, link.common)) continue;
             const score = link.trust + (link.common ? 2.5 : 0) - Math.max(threshold(guest, link.common), threshold(partner, link.common));
             if (score < 0 || best && score <= best.score) continue;
-            if (group.some(c => fighting.has(Wars.pairKey(guest.id, c.id)) || bond(guest, c, social, threats, at).wary)) continue;
+            if (group.some(c => fighting.has(Wars.pairKey(guest.id, c.id)) || threats.get(c.id).has(guest.id)
+                || threats.get(guest.id).has(c.id) || bond(guest, c, social, threats, at).wary)) continue;
             if (sieges.some(s => {
                 const side = guest.id === s.owner ? 'defender' : s.battle?.formerOwners?.includes(guest.id)
                     ? 'attacker' : s.registrations?.[guest.id];

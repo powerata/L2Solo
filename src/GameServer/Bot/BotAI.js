@@ -350,15 +350,14 @@ const BotAI = {
         const bot = session.actor;
         if (!bot) return;
         const tickStartedAt = Date.now();
+        session.lastAiTickAt = tickStartedAt;
         invoke('GameServer/Bot/AI/PendingSweep').prune(session, bot, tickStartedAt);
-        let lodContext = { tier: 'preload' };
+        let lodContext = { tier: 'full' };
 
         try {
 
-        // Supply errands are parked as a cold workflow while away from the
-        // leader. No autonomous state, ambient event, or LLM pass may run
-        // until the destination callback resumes the shopping phase.
-        if (session.supplyErrandPhase === 'cold' || session.supplyErrandPhase === 'returning') return;
+        // The teleport callback resumes shopping after the escape cast.
+        if (session.supplyErrandPhase === 'escaping' || session.supplyErrandPhase === 'returning') return;
 
         const World = invoke('GameServer/World/World');
         const nativeActors = ActorQueries.native(World);
@@ -422,22 +421,13 @@ const BotAI = {
             }
         }
 
-        if (lodContext.tier === 'preload' && !botDead && !defendingPvp) {
-            if (Math.random() < 0.05) this.triggerFarAwayChatEvent(session, bot);
-            return;
-        }
-
         if (HotActorLodPolicy.shouldRefreshStatus(session, lodContext, tickStartedAt)) {
             const statusStartedAt = DiagnosticConfig.developerDiagnostics ? Date.now() : 0;
-            session.botStatus = BotStatus.getStatus(session);
+            session.botStatus = BotStatus.getStatus(session, { decisionOnly: true });
             HotActorLodPolicy.recordStatusRefresh(session, DiagnosticConfig.developerDiagnostics ? Date.now() - statusStartedAt : 0);
         }
         if (defendingPvp) {
             if (session.partyCompanion === true && session.followPlayerSession) PartyCompanionService.updateMember(session);
-            return;
-        }
-        if (HotActorLodPolicy.budgetExceeded(lodContext, tickStartedAt)) {
-            HotActorLodPolicy.recordDeferral();
             return;
         }
         // Autonomous state changes remain owned by the deterministic brain.
@@ -510,6 +500,7 @@ const BotAI = {
                 }
                 if (wasCompanion && session.followPlayerSession?.actor?.isDead?.()) {
                     const BotSocialMemory = invoke('GameServer/Bot/AI/BotSocialMemory');
+                    if (session.playerHunt) session.playerHunt.wipes++;
                     BotSocialMemory.recordEvent(session.followPlayerSession, session, 'party_wiped', 'bot_and_leader_dead');
                 }
             }

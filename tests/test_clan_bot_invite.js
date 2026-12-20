@@ -4,6 +4,7 @@ const path = require('path');
 const { DatabaseSync } = require('node:sqlite');
 
 require('../src/Global');
+invoke('GameServer/Bot/Population/PopulationConfig').speechLanguage = 'en';
 
 const ClanRules = invoke('GameServer/Clan/ClanRules');
 const ClanService = invoke('GameServer/Clan/ClanService');

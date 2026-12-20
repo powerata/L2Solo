@@ -7,7 +7,7 @@
 // The cost is on the failure path only: one Map get/set, one log line per site.
 // One instance per thread. Main: NodeL2's backstop and the hot sites. The cold worker ships its
 // counts in each heartbeat (ColdSimulationKernel `failures.swallowed`), and
-// ColdSimulationCoordinator.failureSnapshot merges them with main's.
+// EconomyCoordinator.failureSnapshot merges them with main's.
 const { format } = require('node:util');
 
 // Named sites (`area.what`, fixed in the code) and the backstop's unnamed ones are capped apart, so

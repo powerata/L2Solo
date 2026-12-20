@@ -1,7 +1,6 @@
 'use strict';
 
 const Supply = require('../Bot/Population/RaidSupplyPolicy');
-const Errands = require('../Bot/Population/CombinedErrandPolicy');
 const TIMEOUT_MS = 10 * 60 * 1000;
 
 // Only the selected clan roster receives an expiring personal purchase order.
@@ -28,23 +27,33 @@ function reserve(state, objective, target, market, claimed, timestamp = Date.now
     } };
 }
 
-// Called only on this member's existing cold lifecycle command. Travel,
-// arrival quotes, debit and the return trip keep their native owners.
+// Keep the reservation until a native purchase is reflected in the bag.
+// An interrupted trip, busy actor or stale offer is retried on the next pulse.
 async function advance(state, life, market, timestamp = Date.now()) {
     const marker = Supply.held(state, timestamp);
-    if (marker?.owner !== 'clan' || state.stats?.travel || state.stats?.marketReturn
-        || ['traveling', 'shopping', 'dead'].includes(state.activity)) return state;
+    if (marker?.owner !== 'clan' || !marker.supply || state.party?.partyId || state.stats?.tradeMeeting
+        || state.activity === 'dead') return state;
     const s = marker.supply;
     const missing = Math.max(0, s.target - Number(state.inventory?.[s.selfId]?.amount || 0));
     if (!missing) {
-        const next = Errands.withPending(state, Errands.pending(state).filter(e => e.raidPreparationId !== marker.id));
-        return await life.upsertState({ ...next, activity: 'party_wait',
-            stats: { ...next.stats, raidSupplyPreparation: null },
-            timing: { ...next.timing, nextResolveAt: timestamp + 1000 } }, 'clan_raid_supplied') || state;
+        return await life.upsertState({ ...state, activity: 'party_wait',
+            stats: { ...state.stats, raidSupplyPreparation: null } }, 'clan_raid_supplied') || state;
     }
-    const result = await market.acquire(state, s.selfId, missing, { purpose: 'raid_supply',
+    await market.acquire(state, s.selfId, missing, { purpose: 'raid_supply',
         raidPreparationId: marker.id, towns: [s.town], maxPrice: s.priceCap, money: Supply.cash(state) });
-    return result.state || state;
+    return state;
 }
 
-module.exports = { reserve, advance };
+async function maintain(life, active) {
+    const live = require('../Bot/Economy/LiveSupply');
+    for (const candidate of life.populationSeedStates()) {
+        if (candidate.stats?.raidSupplyPreparation?.owner !== 'clan') continue;
+        if (!active()) return;
+        const state = life.cachedState(candidate.characterId);
+        if (!state || !invoke('GameServer/World/World').registeredActorById(state.characterId)) continue;
+        await advance(state, life, live);
+        await new Promise(resolve => setImmediate(resolve));
+    }
+}
+
+module.exports = { reserve, advance, maintain };

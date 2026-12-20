@@ -21,7 +21,7 @@ async function main() {
         INSERT INTO characters(id,username,name,classId,race,level,maxHp,maxMp,sex,face,hair,hairColor,locX,locY,locZ,clanId)
         VALUES (21,'bot_instances','InstanceProbe',50,3,31,500,500,0,0,0,0,0,0,0,71);
         INSERT INTO bot_life_state(characterId,accountName,characterName,level,activity,phase,inventorySummary,statsJson,updatedAt)
-        VALUES (21,'bot_instances','InstanceProbe',31,'hunting','cold','{}','{"classId":50,"role":"buffer"}',1);
+        VALUES (21,'bot_instances','InstanceProbe',31,'hunting','hot','{}','{"classId":50,"role":"buffer"}',1);
         INSERT INTO items(id,characterId,selfId,name,amount,enchant,equipped,slot)
         VALUES (101,21,881,'Elven Ring',1,6,1,4);
         INSERT INTO clan_warehouse_items(id,clanId,selfId,name,kind,amount,enchant)

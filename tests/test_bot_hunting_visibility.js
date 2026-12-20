@@ -273,6 +273,39 @@ async function main() {
         available = [];
         Hunting.tick(skirtSession, skirtHunter, {}, ai);
         assert.equal(skirtHunter.moves.length, 1, 'with no mob in sight it walks off its cell to search');
+
+        // An empty scan must finish the old visibility batch even when
+        // there is no combat profile to build. Keep the party cursor intact.
+        const spotService = invoke('GameServer/Bot/AI/SpotService');
+        replace(spotService, 'idlePack', () => assert.fail('an empty scan must skip pack construction'));
+        replace(spotService, 'containsLocation', (_spot, loc) => loc.locX !== 300);
+        replace(invoke('GameServer/Bot/AI/BotHuntingTargetPolicy'), 'canHunt', target => target.fetchId() !== 2);
+        replace(invoke('GameServer/Bot/AI/HotResourceCompetition'), 'blockedTarget', (_session, target) => target.fetchId() === 5);
+        const probe = { actor: bot, plan: 'hunting', huntTargetScanPending: true,
+            huntingVisibilityScans: { solo: { nextId: 7, origin: [8, 8, 0] }, party: { nextId: 9 } },
+            lastTargetEvaluation: {}, lastEncounterReadiness: {} };
+        const emptyScan = (reason, freeOnly = false) => {
+            assert.equal(Hunting.findPreferredMonster(probe, bot, 2000, {
+                readyOnly: true, excludeTargetId: 4, spotOnly: {}, freeOnly
+            }), null);
+            assert.equal(probe.huntingTargetScan.empty, reason);
+            assert.equal(probe.huntingTargetScan.attackableNpcs, 0);
+            assert.equal(probe.huntingTargetScan.eligibleAttackableNpcs, 0);
+            assert.equal(probe.huntTargetScanPending, false);
+        };
+        emptyScan('no_mob');
+        assert.deepEqual(probe.huntingVisibilityScans, { party: { nextId: 9 } });
+        assert.equal(probe.lastTargetEvaluation, null);
+        assert.equal(probe.lastEncounterReadiness, undefined);
+        available = [{ ...npc(1, 100), isDead: () => true }];
+        emptyScan('no_mob');
+        // Earlier gates reject the tail. The last gate any NPC reaches determines the diagnostic.
+        for (const [id, reason] of [[2, 'protected'], [3, 'off_ground'], [4, 'excluded'], [5, 'contested']]) {
+            available.unshift(npc(id, id * 100));
+            emptyScan(reason);
+        }
+        available = [];
+        emptyScan('contested', true);
         console.log('Hunting visibility: walls, floors, bounded scans, approach cancellation, wandering and self-defense passed');
     } finally {
         restores.reverse().forEach(restore => restore());

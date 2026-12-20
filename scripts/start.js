@@ -8,6 +8,7 @@ const path = require('path');
 const WorldWipe = require('./world-wipe');
 const SavedGames = require('./saved-games');
 const HistoryStore = require('../src/HistoryStore');
+const DeepSeek = require('../src/DeepSeek');
 const { acquireDatabaseAccess } = require('./database-access');
 
 const rootDir = path.resolve(__dirname, '..');
@@ -131,9 +132,10 @@ function readConfig() {
     const localPath = overridePath ? null : path.join(rootDir, 'config', 'local.ini');
     const config = parseIni(fs.readFileSync(defaultPath, 'utf8'));
 
-    [sharedPath, localPath, overridePath].filter(Boolean).forEach((configPath) => {
-        if (fs.existsSync(configPath)) mergeConfig(config, parseIni(fs.readFileSync(configPath, 'utf8')));
-    });
+    const layers = [sharedPath, localPath, overridePath].filter(file => file && fs.existsSync(file))
+        .map(file => parseIni(fs.readFileSync(file, 'utf8')));
+    if (layers.some(layer => layer.OpenRouter || layer.AI?.apiUrl)) delete config.AI;
+    layers.forEach(layer => mergeConfig(config, layer));
 
     return config;
 }
@@ -169,7 +171,8 @@ function llmConfig() {
         ''
     ).trim();
     const apiKey = String(
-        (legacyConfig ? process.env.OPENROUTER_API_KEY : process.env.L2NODE_AI_API_KEY) ||
+        (DeepSeek.direct(apiUrl) ? process.env.DEEPSEEK_API_KEY || process.env.L2NODE_AI_API_KEY :
+            legacyConfig ? process.env.OPENROUTER_API_KEY : process.env.L2NODE_AI_API_KEY) ||
         optn.apiKey ||
         ''
     );
@@ -194,6 +197,7 @@ function llmConfig() {
 
     return {
         enabled: bool(optn.enabled, false),
+        monthlyUsd: optn.monthlyUsd, diplomacyUsd: optn.diplomacyUsd, chatUsd: optn.chatUsd,
         apiUrl,
         apiKey,
         model,
@@ -235,6 +239,7 @@ function llmConfigurationError(config) {
         return 'AI apiUrl is not a valid URL.';
     }
     if (!config.model) return 'AI is enabled, but model is empty.';
+    if (DeepSeek.direct(config.apiUrl) && !config.apiKey.trim()) return 'Укажите ключ API DeepSeek.';
     if (config.provider === 'openrouter' && !config.apiKey) {
         return 'OpenRouter is enabled, but apiKey is empty.';
     }
@@ -339,10 +344,14 @@ async function runLlmInferenceTest() {
                 headers['X-OpenRouter-Title'] = 'L2Solo Launcher';
             }
 
+            const body = llmTestBody(config);
+            const reservation = DeepSeek.direct(config.apiUrl)
+                ? DeepSeek.reserve(config, DeepSeek.prepare(body), 'diagnostic', rootDir) : null;
+            if (reservation?.error) throw new Error(reservation.error);
             const response = await fetch(config.apiUrl, {
                 method: 'POST',
                 headers,
-                body: JSON.stringify(llmTestBody(config)),
+                body: JSON.stringify(body),
                 signal: controller.signal
             });
             const raw = await response.text();
@@ -353,6 +362,7 @@ async function runLlmInferenceTest() {
                 payload = null;
             }
 
+            reservation?.settle(payload?.usage);
             if (!response.ok) {
                 throw new Error(`HTTP ${response.status}: ${llmErrorMessage(payload, raw || response.statusText)}`);
             }

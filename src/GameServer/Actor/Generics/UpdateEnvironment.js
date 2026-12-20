@@ -14,7 +14,7 @@ function isBotSession(session) {
 }
 
 function updateEnvironment(session, actor, { immediateNpcInfo = false, forceRefresh = false } = {}) {
-    const siege = require('../../Siege/Runtime');
+    const siege = invoke('GameServer/Siege/Runtime');
     siege.syncRelation(session, actor);
     const actorArea = new SpeckMath.Circle(actor.fetchLocX(), actor.fetchLocY(), CLIENT_VISIBILITY_RADIUS);
     const npcs = World.fetchNpcsInRadius(actor.fetchLocX(), actor.fetchLocY(), CLIENT_VISIBILITY_RADIUS).filter((ob) => ob.state.fetchDead() === false) ?? [];

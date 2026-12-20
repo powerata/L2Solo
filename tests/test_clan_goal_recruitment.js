@@ -54,7 +54,7 @@ seed.exec("INSERT INTO accounts(username,password) VALUES('bot_pop_recruitment',
 const character = seed.prepare(`INSERT INTO characters(id,username,name,classId,race,level,maxHp,maxMp,sex,face,hair,hairColor,locX,locY,locZ)
  VALUES(?,'bot_pop_recruitment',?,?,0,50,500,300,0,0,0,0,0,0,0)`);
 const life = seed.prepare(`INSERT INTO bot_life_state(characterId,accountName,characterName,level,phase,activity,spotId,hp,maxHp,mp,maxMp,
- inventorySummary,statsJson,updatedAt) VALUES(?,'bot_pop_recruitment',?,50,'cold','hunting','ordinary:fixture',500,500,300,300,?,?,?)`);
+ inventorySummary,statsJson,updatedAt) VALUES(?,'bot_pop_recruitment',?,50,'hot','hunting','ordinary:fixture',500,500,300,300,?,?,?)`);
 for (const value of [...roster, healer, damage,
     ...Array.from({ length: 71 }, (_, i) => member(base + 100 + i, 15, i === 70 ? heal : [])),
     ...Array.from({ length: 80 }, (_, i) => member(base + 200 + i, 17, buff))]) {

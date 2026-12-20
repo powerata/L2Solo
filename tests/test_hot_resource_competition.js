@@ -73,7 +73,6 @@ async function run() {
     a.currentTargetId = first.id;
     assert(Hot.beforeAttack(a, first, now, () => 0));
     assert(a.hotCompetitionCommit && b.hotCompetitionCommit, 'both sides are reserved during asynchronous admission');
-    assert.strictEqual(invoke('GameServer/Bot/Population/Cooldown').canCooldown(a).reason, 'social_party_commit');
     await a.hotCompetitionPending;
     assert(a.hotBackgroundPartyId && a.hotBackgroundPartyId === b.hotBackgroundPartyId);
     assert(!a.partyCompanion && !b.partyCompanion && !a.followPlayerSession, 'autonomous membership never becomes a player companion');
@@ -194,23 +193,17 @@ async function run() {
     assert(!Hot.tick(a, now + 1), 'an add on another member cancels the shared pause');
     assert([a, b, c, d].every(s => !s.hotCompetitionHold));
     b.incoming = null;
-    // A hot party consumes the same admission ceiling as a cold one.
+    // All active groups count against admission.
     Config.maxPlayingPopulation = 4 * Parties.admitted().length;
     assert.strictEqual(Population.reserveCompetitionPartySlot(), null);
-    // Verify the ordinary hot-to-cold transaction accepts the newly formed roster.
-    const party = Parties.find(partyId), states = party.memberIds.map(id => Life.cachedState(id));
-    const Owner = invoke('GameServer/Bot/Population/ColdSimulationOwner');
-    const cooled = await Database.transitionBackgroundParty({ partyId, expectedStatus: 'hot', expectedPartyRevision: party.revision,
-        expectedPhase: 'hot', phase: 'cold', nextResolveAt: now + 30000, statsJson: JSON.stringify(party.stats),
-        members: states.map(s => ({ characterId: s.characterId, expectedRevision: s.simulation.revision, expectedUpdatedAt: s.updatedAt,
-            patch: Owner.persistencePatch({ ...s, phase: 'cold', activity: 'grouped', timing: { ...s.timing, lastResolvedAt: now } }, now) })) });
-    assert(cooled.ok, JSON.stringify(cooled));
+    const party = Parties.find(partyId);
+    for (const id of party.memberIds) assert.equal(Life.cachedState(id).phase, 'hot');
     await Database.close(); Database.init();
     const saved = await Database.execute(['SELECT status, memberIdsJson FROM bot_background_parties WHERE partyId=?', [partyId]]);
-    assert.strictEqual(saved[0].status, 'active');
-    assert.strictEqual(JSON.parse(saved[0].memberIdsJson).length, 4, 'formation and both recruitment directions survive reopen and cooldown');
+    assert.strictEqual(saved[0].status, 'hot');
+    assert.strictEqual(JSON.parse(saved[0].memberIdsJson).length, 4, 'formation and both recruitment directions survive reopen');
     assert.strictEqual((await invoke('GameServer/Social/InteractionMemoryRepository').load(1)).relations.length, 0, 'joining alone gives no farming credit');
-    console.log('Hot resource competition: shared policy, native claim attribution, movement, persistent parties, recruitment, admission race and cooldown passed');
+    console.log('Hot resource competition: shared policy, native claim attribution, movement, persistent parties, recruitment, admission race and reopen passed');
 }
 run().catch(e => { console.error(e); process.exitCode = 1; }).finally(async () => {
     Date.now = original.now; World.user = original.user; World.fetchNpcsInRadius = original.npcs;

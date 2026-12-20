@@ -1,5 +1,6 @@
 const assert = require('assert');
 require('../src/Global');
+invoke('GameServer/Bot/Population/PopulationConfig').speechLanguage = 'en';
 const Protocol = invoke('GameServer/Bot/AI/BotDialogueProtocol');
 const Runner = invoke('GameServer/Bot/AI/BotDialogueRunner');
 const Knowledge = invoke('GameServer/Bot/AI/BotDialogueKnowledge');

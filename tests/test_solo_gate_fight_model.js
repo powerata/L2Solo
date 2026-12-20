@@ -70,18 +70,24 @@ assert(ratio([{ ...even, evasion: even.evasion + 10 }]) > ratio([even]), 'the bo
 
 // 4. A servitor still to be raised strikes after its cast; a raised one at once.
 {
-    const owner = { ...fighter, classId: 14, role: 'mage', pAtk: 50, skills: [] };
+    const owner = { ...fighter, classId: 14, role: 'mage', pAtk: 50, mAtk: 300, maxMp: 2000,
+        equipment: { weaponKind: 'Weapon.Etc' }, skills: [] };
     const pet = { pAtk: 400, atkSpd: 280, accur: 60, critical: 40, maxHp: 2000, pDef: 300, role: 'dps', skills: [],
         soloDamageReceiver: false, servitor: true };
     assert(ratio([owner, { ...pet, summonCastMs: 8000 }]) < ratio([owner, pet]), 'the cast comes first');
     assert(ratio([owner, pet]) > ratio([owner]), 'a raised servitor strikes');
+    assert.strictEqual(Matchup.expectedHit(owner, mob), 0, 'a Warlock never swings the staff');
+    assert.strictEqual(Matchup.damageRate([owner, pet], mob), Matchup.damageRate([pet], mob),
+        'without a learned nuke the pet deals all damage');
     // T140, the hot rule read by the gate (PetTankRule): the owner of a summoner
     // class strikes only under its pet's hate, so while the pet stands its damage
     // stops there, and a pet never leaves it worse off than no pet.
-    const summoner = { ...fighter, classId: 14, pAtk: 900 }, unbound = { ...summoner, classId: 2 };
+    const blaze = Cold.skillsFor(owner).find(skill => skill.selfId === 1220);
+    assert(blaze?.spell, 'the Warlock has a learned rank of Blaze at this level');
+    const summoner = { ...owner, skills: [blaze] }, unbound = { ...summoner, classId: 12 };
     const weakPet = { ...pet, pAtk: 40 };
     assert(ratio([summoner, weakPet]) < ratio([unbound, weakPet]), 'the pet\'s hate caps its owner\'s damage');
-    assert(ratio([{ ...summoner, pAtk: 60 }, pet]) > ratio([{ ...summoner, skills: [], role: 'mage' }, pet]), 'an owner below its pet\'s damage adds its own');
+    assert(ratio([summoner, pet]) > ratio([owner, pet]), 'an owner below its pet\'s damage adds its own');
     assert(Matchup.damageRate([summoner, weakPet], mob) <= 2 * Matchup.damageRate([weakPet], mob) + 1e-6, 'the pair deals at most twice the pet');
     assert(ratio([summoner, weakPet]) >= ratio([summoner]), 'a pet is never worse than no pet: it stands first, then the owner fights as alone');
 }

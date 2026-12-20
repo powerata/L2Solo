@@ -13,14 +13,14 @@ function spotFor(state, objective = null) {
 function eligible(state) {
     return Boolean(
         Number(state?.characterId || 0) > 0
-        && state.phase === 'cold'
+        && state.phase === 'hot'
         && ELIGIBLE_ACTIVITIES.has(state.activity)
         && !state.party?.partyId
         && !state.partyId
         && !require('./RaidSupplyPolicy').held(state)
         && partyTradeAllowed('party', state)
         && (!isMainThread || require('../../AfkTrade/TradeMeetingService').canJoinParty(state.characterId, state))
-        && spotFor(state)
+        && spotFor(state, state.stats?.clanPartyObjective || state.stats?.partyRequest)
     );
 }
 

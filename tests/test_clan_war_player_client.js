@@ -2,6 +2,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 require('../src/Global');
+invoke('GameServer/Bot/Population/PopulationConfig').speechLanguage = 'en';
 const DB = invoke('Database'), Clans = invoke('GameServer/Clan/ClanService');
 const War = invoke('GameServer/Clan/ClanWarRuntime'), World = invoke('GameServer/World/World');
 const Opcodes = invoke('GameServer/Network/Opcodes'), Request = require('../src/GameServer/Network/Request/ClanWar');

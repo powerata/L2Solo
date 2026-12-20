@@ -3,8 +3,8 @@ require('../src/Global');
 const Data = invoke('GameServer/DataCache');
 const Progression = invoke('GameServer/ClassProgression');
 const Profiles = invoke('GameServer/Bot/Population/ColdCombatProfile');
-const Cold = invoke('GameServer/Bot/Population/ColdClassPolicy');
-const Utility = invoke('GameServer/Bot/AI/BotCombatUtility');
+const Choices = require('./helpers/attackDecision');
+const Facts = invoke('GameServer/Bot/CombatAI/input/AttackFacts');
 const Gear = invoke('GameServer/Bot/AI/BotGear');
 const Roles = invoke('GameServer/Bot/AI/BotRoles');
 const Weapons = invoke('GameServer/Bot/AI/BotWeaponCompatibility');
@@ -48,15 +48,16 @@ for (const { classId } of templates) {
         const target = { fetchHp: () => 1000, fetchUndead: () => undead };
         const policy = { mode: `${party ? 'party' : 'solo'}_${pvp ? 'pvp' : 'pve'}` };
         const role = Roles.combatRoleFor(hot);
-        const expected = Utility.select(hot, target, role, policy);
-        const actual = Cold.select(profile, { ...state, mob, party, pvp, time: 1000 });
-        assert.strictEqual(actual?.skill.selfId, expected?.skill.fetchSelfId(), `class ${classId} ${JSON.stringify(state)} mode=${policy.mode} undead=${undead}`);
-        assert.deepStrictEqual(actual?.reasons, expected?.reasons, 'the selected class mode and intent must match');
-        const prep = Utility.selectChargePlan(hot, role, policy, target);
-        assert.strictEqual(Cold.select(profile, { ...state, mob, party, pvp, time: 1000, prepare: true })?.selfId, prep?.skill.fetchSelfId());
-        if (actual) {
+        const expected = Choices.live(hot, target, role, policy);
+        const actual = Choices.cold(profile, { ...state, mob, party, pvp, time: 1000 });
+        assert.strictEqual(actual.action, expected.action, 'hot/cold action for class ' + classId);
+        assert.strictEqual(actual.skillId, expected.skillId, `class ${classId} ${JSON.stringify(state)} mode=${policy.mode} undead=${undead}`);
+        assert.deepStrictEqual(actual.reasons, expected.reasons, 'the selected class mode and intent must match');
+        assert.strictEqual(actual.spenderId, expected.spenderId);
+        if (actual.skill) {
             state.cooldowns[actual.skill.selfId] = 2000;
-            assert.notStrictEqual(Cold.select(profile, { ...state, mob, party, pvp, time: 1000 })?.skill.selfId, actual.skill.selfId, 'reuse affects cached adapter on the next decision');
+            assert.notStrictEqual(Choices.cold(profile, { ...state, mob, party, pvp, time: 1000 }).skill?.selfId, actual.skill.selfId,
+                'reuse affects the next decision with the same book');
         }
         cases++;
     }
@@ -64,9 +65,9 @@ for (const { classId } of templates) {
         Object.assign(state, { hp: 250, mp: 1000, charges: 0, cooldowns: {} });
         hot.summon = { isDead: () => false };
         const target = { fetchHp: () => 1000, fetchUndead: () => false };
-        const expected = Utility.select(hot, target, Roles.combatRoleFor(hot), { mode: 'solo_pve' });
-        const actual = Cold.select(profile, { ...state, time: 1000, mob: { maxHp: 1000 }, summon: { active: true } });
-        assert.strictEqual(actual?.skill.selfId, expected?.skill.fetchSelfId());
+        const expected = Choices.live(hot, target, Roles.combatRoleFor(hot), { mode: 'solo_pve' });
+        const actual = Choices.cold(profile, { ...state, time: 1000, mob: { maxHp: 1000 }, summon: { active: true } });
+        assert.strictEqual(actual.skillId, expected.skillId);
         assert.strictEqual(actual?.score, expected?.score, 'active servitor preference must cross the cold adapter');
         summonCases++;
     }
@@ -80,12 +81,12 @@ for (const { classId } of templates) {
     const mystic = skills => Profiles.profileFor({ classId: 10, level: 19,
         stats: { classId: 10, coldCombat: { skillSource: 'database', skills } } });
     const learnt = { ...strikeOne }, kit = [learnt];
-    const low = Cold.soloAttackScores(mystic(kit));
+    const low = Facts.soloAttackScores(mystic(kit));
     assert(Number.isFinite(low[1177]), 'a mystic prices Wind Strike');
-    assert.deepStrictEqual(Cold.soloAttackScores(mystic(kit)), low, 'the same kit is priced the same again');
+    assert.deepStrictEqual(Facts.soloAttackScores(mystic(kit)), low, 'the same kit is priced the same again');
     Object.assign(learnt, strikeFive);
-    const high = Cold.soloAttackScores(mystic(kit));
-    assert.deepStrictEqual(high, Cold.soloAttackScores(mystic([{ ...strikeFive }])), 'a rank learnt in place prices as a fresh record');
+    const high = Facts.soloAttackScores(mystic(kit));
+    assert.deepStrictEqual(high, Facts.soloAttackScores(mystic([{ ...strikeFive }])), 'a rank learnt in place prices as a fresh record');
     assert.notStrictEqual(high[1177], low[1177], 'Wind Strike 5 is priced apart from Wind Strike 1');
 }
 console.log(`Class parity passed: ${cases} hot/cold decisions and charge plans; ${gearCases} gear boundary cases across 89 classes; ${summonCases} active-servitor cases`);

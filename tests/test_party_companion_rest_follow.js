@@ -8,6 +8,7 @@ const isolated = require('./helpers/isolatedSocialDatabase')('party-companion-fo
 require('./helpers/databaseIsolation');
 const { DatabaseSync } = require('node:sqlite');
 require('../src/Global');
+invoke('GameServer/Bot/Population/PopulationConfig').speechLanguage = 'en';
 isolated.assertConfigured(options.default);
 // The author's fixed shot merchant sells shots here (off by default since T116).
 invoke('GameServer/Bot/Population/PopulationConfig').staticShotsDisabled = false;
@@ -585,8 +586,7 @@ try {
                     });
                     let melee = 0;
                     FollowingState.tick(member,member.actor,generics,{...ai,executeCombat(){melee++;}});
-                    assert.strictEqual(melee,0,'Warcryer must remain a casting party support even with a physical weapon');
-                    assert.strictEqual(member.roleDecision.action,'retreat','a casting buffer must defend without chasing into melee');
+                    assert.strictEqual(melee, 1, 'a Warcryer with a physical weapon can assist after trying control');
                 }
                 if (classId===30 || classId===43) {
                     member.actor.hp = 30;
@@ -729,11 +729,13 @@ try {
         assert.strictEqual(calls.attacks.length, 1, 'the party tick must start a bow autoattack in safe PvE');
         assert.strictEqual(calls.skills.length, 0);
         FollowingState.tick(archer, archer.actor, calls, ai);
-        assert.strictEqual(calls.attacks.length, 1, 'a repeating safe autoattack must not be restarted');
+        assert.strictEqual(calls.attacks.length, 1, 'the in-flight shot must not be restarted');
         tank.actor.setHp(tank.actor.fetchMaxHp() * 0.49);
-        delete archer.partyArcherSkillReviewAt;
         FollowingState.tick(archer, archer.actor, calls, ai);
-        assert.strictEqual(calls.skills.length, 1, 'the party tick must switch a busy archer to a skill when the tank is wounded');
+        assert.strictEqual(calls.skills.length, 0, 'a wounded tank does not cancel an in-flight shot');
+        archer.actor.state.setHits(false);
+        FollowingState.tick(archer, archer.actor, calls, ai);
+        assert.strictEqual(calls.skills.length, 1, 'the archer switches to a skill when the shot completes');
         assert.strictEqual(calls.skills[0].selfId, 56);
         tank.actor.setHp(tank.actor.fetchMaxHp());
         FollowingState.tick(archer, archer.actor, calls, ai);
@@ -815,8 +817,7 @@ try {
             teleports.length = 0;
             FollowingState.tick(white, white.actor, {}, ai);
             FollowingState.tick(red, red.actor, {}, ai);
-            assert.deepStrictEqual(teleports.map(entry => entry.id), [2000902],
-                'only a white companion catches up with a player in town');
+            assert.equal(teleports.length, 0, 'distant companions cannot teleport to a town');
             assert.strictEqual(red.actor.moves.length, 0, 'a companion with karma does not walk into town');
             assert.strictEqual(red.roleDecision?.action, 'hold_position');
             assert.strictEqual(red.roleDecision?.reason, 'karma_keeps_out_of_town');
@@ -824,8 +825,7 @@ try {
             karmaLeader.locX = dion.locX + 20000;
             teleports.length = 0;
             FollowingState.tick(red, red.actor, {}, ai);
-            assert.deepStrictEqual(teleports.map(entry => entry.id), [2000903],
-                'a companion with karma catches up once the player is outside a town');
+            assert.equal(teleports.length, 0, 'a distant field hunt requires travel too');
 
             karmaLeader.locX = dion.locX;
             const giran = { locX: 83396, locY: 147904, locZ: -3404 };
@@ -1093,11 +1093,12 @@ try {
         const nativeAnswerSession = fakeSession('bot_native_party_answer', nativeAnswerBot);
         const nativeDeclineBot = fakeActor(2000046, { locX: 70, locY: 0 });
         const nativeDeclineSession = fakeSession('bot_native_party_decline', nativeDeclineBot);
-        // Ordinary player invites remain eligible even for solitary bots.
+        // These solitary bots explicitly asked for a group.
         const solitaryPersona = {
             primaryDrive: 'wealth',
             traits: { sociability: 0, empathy: 0, commitment: 0 }
         };
+        inviteBotSession.coldLifeState = nativeAnswerSession.coldLifeState = { activity: 'party_wait' };
         inviteBotSession.persona = solitaryPersona;
         nativeAnswerSession.persona = solitaryPersona;
         const MemoryPolicy = require('../src/GameServer/Social/InteractionMemoryPolicy');
@@ -1119,7 +1120,7 @@ try {
         assert.strictEqual(World.answerForTeamUp(nativeAnswerSession, nativeAnswerBot, { id: 1 }), true, 'a bot should be able to accept through the native answer lifecycle');
         assert.strictEqual(nativeAnswerSession.pendingPartyInvite, null, 'the accepted native invitation must be consumed once');
         assert.strictEqual(nativeAnswerSession.followPlayerSession, leaderSession, 'native acceptance should attach the bot to the requesting leader');
-        assert.deepStrictEqual(broughtCompanions, [inviteBotSession, nativeAnswerSession], 'every accepted invite path should bring the bot to the leader immediately');
+        assert.deepStrictEqual(broughtCompanions, [], 'both invite paths preserve the actual meeting position');
         const nativeAcceptedPacket = [...leaderSession.packets].reverse().find((packet) => packet[0] === 0x3a);
         assert.strictEqual(nativeAcceptedPacket.readInt32LE(1), 1, 'native bot acceptance must return JoinParty success');
 
@@ -1773,7 +1774,7 @@ try {
 
     const manaLeader = fakeActor(2000102, { locX: 0, locY: 0, classId: 0, mp: 5, maxMp: 100 });
     const manaLeaderSession = fakeSession('player_mana_policy_party', manaLeader);
-    const rechargeHealer = fakeActor(2000103, { locX: 80, locY: 0, classId: 15 });
+    const rechargeHealer = fakeActor(2000103, { locX: 80, locY: 0, classId: 30 });
     learnSkill(rechargeHealer, { selfId: 1013, name: 'Recharge', spell: true, mp: 20 });
     const rechargeHealerSession = fakeSession('bot_party_recharger', rechargeHealer);
     rechargeHealerSession.followPlayerSession = manaLeaderSession;
@@ -1949,7 +1950,7 @@ try {
     });
     assert.strictEqual(healerAssistOptions, null, 'a healer must hold the support line even with a melee weapon');
 
-    for (const classId of [17, 49, 50, 51, 52, 97, 98, 115, 116, 21, 34, 100, 107]) {
+    for (const classId of [16, 17, 30, 43, 49, 50, 51, 52, 97, 98, 105, 112, 115, 116, 21, 34, 100, 107]) {
         const member = fakeActor(2000800 + classId, { locX: 700, classId });
         member.backpack.fetchEquippedWeapon = () => ({ fetchKind: () => 'Weapon.Sword', fetchName: () => 'Orcish Sword' });
         const memberSession = fakeSession(`bot_support_class_${classId}`, member);
@@ -1959,8 +1960,8 @@ try {
         FollowingState.tick(memberSession, member, {}, {
             say() {}, executeCombat() { attacks++; }, executePvPCombat() {}
         });
-        assert.strictEqual(attacks, BotRoles.isPartyMusicFighter(member) ? 1 : 0,
-            `class ${classId}: only music fighters may chase the party's melee target`);
+        assert.strictEqual(attacks, [49, 50, 51, 52, 115, 116, 21, 34, 100, 107].includes(classId) ? 1 : 0,
+            `class ${classId}: physical buffers may join melee, caster support holds formation`);
     }
     publishSessions([healerLeaderSession, healerAssistSession]);
 

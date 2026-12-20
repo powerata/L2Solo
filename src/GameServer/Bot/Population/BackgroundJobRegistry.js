@@ -81,7 +81,7 @@ class Registry {
             throw new TypeError('invalid_background_deadline');
         }
         this.cancelDeadline(key);
-        this.deadlines ||= new (require('./ColdSimulationKernel').DueHeap)();
+        this.deadlines ||= new (require('./DeadlineHeap').DueHeap)();
         const token = { key, dueAt, callback };
         this.deadlineTokens.set(key, token);
         this.deadlines.push(token);

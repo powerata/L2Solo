@@ -2,6 +2,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 require('../src/Global');
+invoke('GameServer/Bot/Population/PopulationConfig').speechLanguage = 'ru';
 const Alliance = require('../src/GameServer/Clan/BotAlliance');
 const Policy = require('../src/GameServer/Clan/BotAlliancePolicy');
 const Social = require('../src/GameServer/Clan/ClanSocialPolicy');
@@ -80,14 +81,23 @@ async function defense(at) {
     director.autonomous = new Set([10, 20, 30]);
     const loc = { locX: 50000, locY: 15000, locZ: -5000 };
     for (const id of [1, 2, 3, 16, 31]) director.index({ characterId: id, level: 50, classId: id === 2 ? 16 : 1,
-        phase: 'cold', activity: 'hunting', accountName: 'bot_pop_ally', spotId: id <= 15 ? 'home' : 'battle', loc,
+        phase: 'hot', activity: 'hunting', accountName: 'bot_pop_ally', spotId: id <= 15 ? 'home' : 'battle', loc,
         stats: { clanId: Math.ceil(id / 15) * 10 }, vitals: { hp: 100, maxHp: 100, mp: 100, maxMp: 100 } }, id);
     assert((await declare(31, 20)).ok);
     const request = (plan = {}, time = at) => Alliance.aidRequest(director, clan, plan, time, traits, [1, 2, 3], new Map());
     assert.equal(request(), null, 'a declaration alone cannot summon another war');
     await DB.execute([`INSERT INTO clan_war_combat(eventKey,fromClanId,toClanId,attackerId,victimId,at,killed)
         VALUES ('ally-rescue',30,20,31,18,?,1)`, [at]]);
-    await director.review(Clans.findById(20), at);
+    const world = invoke('GameServer/World/World'), spots = invoke('GameServer/Bot/AI/SpotService');
+    const registered = world.registeredActorById, visible = world.fetchVisibleUsers, findSpot = spots.findCurrentSpot;
+    const body = id => ({ fetchId: () => id, fetchLocX: () => loc.locX, fetchLocY: () => loc.locY, fetchLocZ: () => loc.locZ });
+    const scout = { actor: body(16) }, rival = { actor: body(31) };
+    try {
+        world.registeredActorById = id => id === 16 ? { session: scout, actor: scout.actor } : null;
+        world.fetchVisibleUsers = session => session === scout ? [rival] : [];
+        spots.findCurrentSpot = () => ({ id: 'battle' });
+        await director.review(Clans.findById(20), at);
+    } finally { world.registeredActorById = registered; world.fetchVisibleUsers = visible; spots.findCurrentSpot = findSpot; }
     const sighting = director.plans.get(20).intel[0];
     assert.equal(sighting.observerId, 16);
     assert.equal(sighting.spotId, 'battle');
@@ -104,15 +114,22 @@ async function defense(at) {
         dataSendToMe: data => messages.push(data) }] : [];
     try { await director.review(clan, at); } finally { Clans.onlineSessions = original; }
     assert.equal(messages.length, 1);
-    assert(messages[0].includes(Buffer.from('River requested help', 'utf16le')));
+    assert(messages[0].includes(Buffer.from('Клан River запросил помощь у альянса', 'utf16le')));
     const plan = director.plans.get(10);
     assert.equal(plan.lastDecision.reason, 'alliance_defense');
     assert.equal(plan.lastDecision.requesterId, 20);
     assert.equal(War.view.between(10, 30).status, 'outgoing');
     assert.equal(director.prepareAssembly(clan, plan, at, []).reason, 'no_fresh_intel');
     assert((await declare(31, 10)).ok);
-    const ready = director.prepareAssembly(clan, plan, at, []);
-    assert.equal(ready.intel, sighting);
+    let ready;
+    try {
+        world.registeredActorById = id => {
+            const actor = { ...body(id), fetchClanId: () => 10, isDead: () => false, fetchIsOnline: () => true };
+            return { actor, session: { actor } };
+        };
+        ready = director.prepareAssembly(clan, plan, at, []);
+    } finally { world.registeredActorById = registered; }
+    assert.deepEqual(ready.intel, { ...sighting, priority: 70 });
     assert.equal(ready.selected.length, 3);
     assert.equal(plan.intel.length, 0, 'our own scouts have no report');
     assert.deepEqual(Alliance.aidSightings(director, clan, at + Config.intelTtlMs), []);
@@ -135,6 +152,17 @@ async function run() {
     assert.equal(await DB.reviewBotAlliances(start + minute + 1, social, () => ({}), () => assert.fail()), null,
         'the live leader must still be a generated bot');
     await DB.execute(['UPDATE clans SET leaderId=16 WHERE id=20']);
+    let proposal;
+    const paused = await DB.reviewBotAlliances(start + minute + 2, social, () => ({}), () => assert.fail(), {
+        approve(host, guest, group, reason) {
+            proposal = [host.id, guest.id, group.length, reason];
+            return false;
+        }
+    });
+    assert.equal(paused, null);
+    assert.deepEqual(proposal, [10, 20, 1, 'trust']);
+    assert.equal((await DB.execute(['SELECT allyId FROM clans WHERE id=10']))[0].allyId, 0,
+        'no alliance is written while the leaders are considering it');
     const revision = Clans.membershipRevision();
     const change = await Alliance.tick(start + minute * 2);
     assert.equal(change.reason, 'trust');

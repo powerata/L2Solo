@@ -39,7 +39,7 @@ function canonical(request) {
             || !safe(route.fee) || ![true, false].includes(route.scroll) || typeof route.method !== 'string'
             || Buffer.byteLength(JSON.stringify(route)) > 256) throw Error('trade_meeting_route');
         if (!safe(party.revision) || !safe(party.hotAt)
-            || !['hot', 'cold', 'player'].includes(party.phase)
+            || !['hot', 'player'].includes(party.phase)
             || !safe(party.sequence, true) || party.sequence !== (side ? seqB : seqA)) throw Error('trade_meeting_authority');
         return { revision: party.revision, sequence: party.sequence,
             phase: party.phase, hotAt: party.hotAt, route: { fee: route.fee, scroll: route.scroll, method: route.method, durationMs: route.durationMs }, needRevision: requireSafe(party.needRevision),
@@ -232,8 +232,7 @@ function create(io) {
         const original = JSON.parse(row[`leg${suffix}`] || 'null');
         if (original?.sequence === sequence) {
             if (original.legId !== legId || original.fee !== fee || original.scroll !== scroll) throw Error('trade_meeting_consent_changed');
-            const resumed = io.startTrip?.(ids(row)[side], row, side, original);
-            return result(row, resumed ? fence(row, []) : {});
+            return result(row);
         }
         if (original || sequence !== row[`nextLeg${suffix}`]) throw Error('trade_meeting_leg_changed');
         requireSafe(sequence + 1, true);
@@ -244,7 +243,6 @@ function create(io) {
             write('UPDATE board_trade_meeting_lines SET heldCount=0 WHERE meetingId=? AND ordinal=?', [id, 5 + side]);
         }
         const receipt = { sequence, legId, fee, scroll };
-        io.startTrip?.(ids(row)[side], row, side, receipt);
         write(`UPDATE board_trade_meetings SET routeReserve${suffix}=routeReserve${suffix}-?,nextLeg${suffix}=?,leg${suffix}=? WHERE id=?`,
             [fee, sequence + 1, JSON.stringify(receipt), id]);
         const next = meeting(id);

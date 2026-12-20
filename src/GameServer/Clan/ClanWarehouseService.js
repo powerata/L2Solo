@@ -1,6 +1,6 @@
 const { DiagnosticMetricMap } = require('../Bot/Population/DiagnosticMetricMap');
 const DiagnosticConfig = require('../Bot/Population/PopulationConfig');
-const Crafting = require('./ClanCraftingPolicy');
+const LiveInventory = require('./ClanLiveInventory');
 const LifeState = invoke('GameServer/Bot/Population/BotLifeState');
 const cursors = new Map();
 const Database = invoke('Database');
@@ -44,12 +44,9 @@ function recordReason(code) {
 }
 
 async function depositHot(member, clan, rows, demand, limit, goalKey, supplyGoalKeys, itemGoals) {
-    const session = invoke('GameServer/Bot/BotManager').findSessionById(member.characterId);
-    const actor = session?.actor;
-    if (!actor?.backpack || Number(actor.fetchClanId?.()) !== Number(clan.id)
-        || actor.isDead?.() || actor.state?.fetchHits?.() || actor.state?.fetchCasts?.()
-        || session.activeTrade || session.trade || session.activeNegotiation || session.botTradeReservations?.size
-        || actor.fetchPrivateStoreType?.()) return [];
+    const participant = LiveInventory.participant(member.characterId, clan.id);
+    if (!participant) return [];
+    const { actor } = participant;
     await invoke('GameServer/Persistence/CharacterWriteQueue').flushCharacter(member.characterId);
     const items = actor.backpack.fetchItems();
     const snapshots = items.map(item => ({ id: item.fetchId(), selfId: item.fetchSelfId(), amount: item.fetchAmount(),
@@ -62,29 +59,14 @@ async function depositHot(member, clan, rows, demand, limit, goalKey, supplyGoal
         const itemGoal = itemGoals.find(goal => number(goal.target?.itemId ?? goal.target?.selfId) === candidate.selfId);
         const rewardUnitPrice = itemGoal ? invoke('GameServer/Items/NpcSellRules').npcBuyPrice(
             number(ItemTemplateIndex.find(DataCache.items, candidate.selfId)?.template?.price)) : 0;
-        const result = await Database.transferInventoryToClanWarehouse({ clanId: clan.id, characterId: member.characterId,
+        const result = await LifeState.applyClanMaterialTransfer({ clanId: clan.id, characterId: member.characterId,
             item: candidate, amount: candidate.amount, supplyGoalKeys, goalKey: itemGoal?.goalKey,
             rewardUnitPrice, expectedPhase: 'hot', allowParty: true,
-            validateLive: () => session.actor === actor && !actor.isDead?.() && !session.activeTrade && !session.trade
-                && !session.activeNegotiation && !session.botTradeReservations?.size && !actor.fetchPrivateStoreType?.()
-                && !actor.state?.fetchHits?.() && !actor.state?.fetchCasts?.()
-                && Number(actor.fetchClanId?.()) === Number(clan.id),
-            resolveKey: `${clan.id}:hot-supplies:${member.characterId}:${candidate.id}:${Date.now()}` });
+            validateLive: () => participant.canGive(candidate, candidate.amount),
+            resolveKey: `${clan.id}:hot-supplies:${member.characterId}:${candidate.id}:${Date.now()}` }, false, participant.publish);
         if (!result.ok) { recordReason(result.code); continue; }
-        const item = items.find(item => Number(item.fetchId()) === candidate.id);
-        if (!item) continue;
-        const remaining = item.fetchAmount() - result.amount;
-        if (remaining > 0) item.setAmount(remaining);
-        else actor.backpack.items = actor.backpack.items.filter(entry => entry !== item);
-        if (result.reward > 0) {
-            const cash = (await Database.fetchItems(member.characterId)).find(row => Number(row.selfId) === 57);
-            actor.backpack.items = actor.backpack.items.filter(entry => entry.fetchSelfId() !== 57);
-            if (cash) actor.backpack.insertItem(cash.id, 57, cash);
-        }
-        LifeState.acceptNewerLifecycleRow(result.state);
         moved.push(candidate);
     }
-    session.dataSendToMe?.(invoke('GameServer/Network/Response').itemsList(actor.backpack.fetchItems()));
     return moved;
 }
 
@@ -95,7 +77,7 @@ async function wornByClan(clan) {
     clanWorn.set(number(clan.id), input);
     const rows = new Map();
     for (const member of clan.members || []) {
-        if (member.phase === 'cold' || member.phase === 'hot' || member.isPlayer && clan.state?.mode === 'autonomous') {
+        if (member.phase === 'hot' || member.isPlayer && clan.state?.mode === 'autonomous') {
             rows.set(number(member.characterId), await Database.fetchItems(member.characterId, 'clan_warehouse_worn'));
         }
     }
@@ -121,11 +103,12 @@ function spareWearableIds(member) {
 // compensates 0-25% of the price by the giver's generosity (25% while it saves
 // for its own purchase) from its free money, else it is a gift; the giver is paid
 // before it gives, so a busy giver keeps the item for the next pass. The warehouse
-// exchange then compares every eligible recipient. Only a free cold bot can give.
+// exchange then compares every eligible recipient. Only an available member can give.
 async function offerSpareGear(clan, member, warehouseRows, warehouseRevision) {
     const id = number(member.characterId);
     // A party holds the member's data: it offers once it is free.
-    if (member.partyId || member.party?.partyId) return { deposited: 0, warehouseRevision };
+    const participant = LiveInventory.participant(id, clan.id);
+    if (!participant || member.partyId || member.party?.partyId) return { deposited: 0, warehouseRevision };
     const spare = spareWearableIds(member);
     const seen = seenSpare.get(id);
     const freshIds = (seen ? spare.filter((selfId) => !seen.has(selfId)) : spare).slice(0, 16);
@@ -147,10 +130,7 @@ async function offerSpareGear(clan, member, warehouseRows, warehouseRevision) {
     let traits = {};
     try { traits = JSON.parse(persona?.traitsJson || '{}'); } catch (_) { traits = {}; }
     const saving = DuesPolicy.ownGearPurchase(member) === 'short';
-    if (Database.materializeClanSupplies && !await Database.materializeClanSupplies(id, member.simulationRevision, freshIds)) {
-        remember();
-        return { deposited: 0, warehouseRevision };
-    }
+    await invoke('GameServer/Persistence/CharacterWriteQueue').flushCharacter(id);
     const rows = await Database.fetchItems(id, 'clan_warehouse_spare_gear');
     let deposited = 0;
     for (const offer of fresh) {
@@ -174,10 +154,11 @@ async function offerSpareGear(clan, member, warehouseRows, warehouseRevision) {
             warehouseRevision = number(JSON.parse(state?.stateJson || '{}').warehouseRevision, warehouseRevision);
         }
         const moved = await LifeState.applyClanMaterialTransfer({
-            clanId: clan.id, characterId: id, item: row, amount: 1,
+            clanId: clan.id, characterId: id, item: { ...row, stackable: false }, amount: 1,
+            expectedPhase: 'hot', validateLive: () => !participant.session.hotBackgroundPartyId && participant.canGive(row, 1),
             expectedWarehouseRevision: warehouseRevision, expectedSimulationRevision: member.simulationRevision,
             resolveKey: `${clan.id}:gear-offer:${id}:${row.id}`
-        });
+        }, false, participant.publish);
         if (!moved.ok) {
             recordReason(moved.code);
             if (price > 0) {
@@ -212,9 +193,10 @@ async function resolveClan(clan, options = {}) {
     }
     const deadlineAt = Number.isFinite(Number(options.deadlineAt)) ? Number(options.deadlineAt) : Infinity;
     const batchSize = Math.max(1, Math.min(32, number(options.batchSize, Config.warehouseDepositBatchSize)));
+    await invoke('GameServer/Clan/ClanPartyService').reconcileHunt(clan);
     const warehouseRows = await Database.fetchClanWarehouseItems(clan.id);
     let members = (clan.members || []).filter((member) => (
-        ['cold', 'hot'].includes(member.phase)
+        member.phase === 'hot'
         && !BotServiceIdentity.isStaticService(member)
         && number(member.characterId) > 0
     ));
@@ -241,7 +223,6 @@ async function resolveClan(clan, options = {}) {
     let units = 0;
     let budgetStopped = false;
     const results = [];
-    const bucket = Math.floor(Date.now() / Math.max(1000, number(Config.resolveIntervalMs, 60000)));
 
     for (const member of members) {
         if (Date.now() >= deadlineAt || attempted >= batchSize) {
@@ -251,77 +232,27 @@ async function resolveClan(clan, options = {}) {
         }
         cursors.set(number(clan.id), number(member.characterId));
         if (cursors.size > 128) cursors.delete(cursors.keys().next().value);
-        if (member.phase === 'hot') {
-            try {
-                const moved = await depositHot(member, clan, warehouseRows, demand, batchSize - attempted, goal?.goalKey, supplyGoalKeys, itemGoals);
-                attempted += moved.length;
-                deposited += moved.length;
-                units += moved.reduce((sum, item) => sum + item.amount, 0);
-                if (moved.length) {
-                    warehouseRows.splice(0, warehouseRows.length, ...await Database.fetchClanWarehouseItems(clan.id));
-                    const [row] = await Database.execute(['SELECT stateJson FROM clan_simulation_clans WHERE clanId = ?', [clan.id]]);
-                    warehouseRevision = number(JSON.parse(row.stateJson).warehouseRevision);
-                }
-            } catch (error) { blocked++; recordReason('hot_supplies_deferred'); }
-            continue;
-        }
-        const gear = await offerSpareGear(clan, member, warehouseRows, warehouseRevision);
-        deposited += gear.deposited;
-        warehouseRevision = gear.warehouseRevision;
-        const supplyIds = Object.values(member.inventory || {})
-            .filter(item => Policy.isClanWarehouseCandidate(item, { ...Config, demand }))
-            .map(item => Number(item.selfId));
-        if (Database.materializeClanSupplies && !await Database.materializeClanSupplies(member.characterId, member.simulationRevision, supplyIds)) continue;
-        const items = await Database.fetchItems(member.characterId, 'clan_warehouse_resolve');
-        const candidates = Policy.depositCandidates(member, items, warehouseRows, { ...Config, demand, goalKey: goal?.goalKey });
-        for (const candidate of candidates) {
-            if (Date.now() >= deadlineAt || attempted >= batchSize) {
-                budgetStopped = Date.now() >= deadlineAt;
-                if (budgetStopped) DiagnosticConfig.developerDiagnostics && (metrics.budgetStops += 1);
-                break;
-            }
-            attempted += 1;
-            const itemGoal = itemGoals.find(entry => number(entry.target?.itemId ?? entry.target?.selfId) === candidate.selfId);
-            const rewardUnitPrice = itemGoal ? invoke('GameServer/Items/NpcSellRules').npcBuyPrice(
-                number(ItemTemplateIndex.find(DataCache.items, candidate.selfId)?.template?.price)) : 0;
-            const result = await (LifeState.applyClanMaterialTransfer ? LifeState.applyClanMaterialTransfer.bind(LifeState) : Database.transferInventoryToClanWarehouse)({
-                clanId: clan.id,
-                characterId: member.characterId,
-                item: candidate,
-                amount: candidate.amount,
-                expectedWarehouseRevision: warehouseRevision,
-                expectedSimulationRevision: member.simulationRevision,
-                goalKey: itemGoal?.goalKey || null,
-                rewardUnitPrice,
-                supplyGoalKeys,
-                resolveKey: `${clan.id}:warehouse:${member.characterId}:${candidate.id}:${bucket}`
-            });
-            results.push(result);
-            if (result.ok) {
-                deposited += 1;
-                units += number(result.amount);
-                warehouseRevision = number(result.warehouseRevision, warehouseRevision);
-                member.simulationRevision = number(result.simulationRevision, member.simulationRevision);
-                const stored = warehouseRows.find((row) => Number(row.selfId) === Number(candidate.selfId)
-                    && Number(row.enchant || 0) === Number(candidate.enchant || 0));
-                if (stored) stored.amount = number(stored.amount) + number(result.amount);
-                else warehouseRows.push({
-                    selfId: candidate.selfId,
-                    name: candidate.name,
-                    kind: candidate.kind,
-                    amount: number(result.amount),
-                    enchant: candidate.enchant || 0,
-                    reservedAmount: 0
-                });
-                if (candidate.reason === 'recipe') DiagnosticConfig.developerDiagnostics && (metrics.recipes += 1);
-                else if (candidate.reason === 'progression_item') DiagnosticConfig.developerDiagnostics && (metrics.progressionItems += 1);
-                else DiagnosticConfig.developerDiagnostics && (metrics.materials += 1);
-                recordReason(result.code);
+        try {
+            const moved = await depositHot(member, clan, warehouseRows, demand, batchSize - attempted, goal?.goalKey, supplyGoalKeys, itemGoals);
+            attempted += moved.length;
+            deposited += moved.length;
+            units += moved.reduce((sum, item) => sum + item.amount, 0);
+            results.push(...moved);
+            if (moved.length) {
+                warehouseRows.splice(0, warehouseRows.length, ...await Database.fetchClanWarehouseItems(clan.id));
+                const [row] = await Database.execute(['SELECT stateJson FROM clan_simulation_clans WHERE clanId = ?', [clan.id]]);
+                warehouseRevision = number(JSON.parse(row.stateJson).warehouseRevision);
             } else {
-                blocked += 1;
-                if (result.code === 'warehouse_item_reserved' || result.code === 'ownership_conflict') DiagnosticConfig.developerDiagnostics && (metrics.reservationConflicts += 1);
-                recordReason(result.code);
+                const gear = await offerSpareGear(clan, member, warehouseRows, warehouseRevision);
+                attempted += gear.deposited;
+                deposited += gear.deposited;
+                units += gear.deposited;
+                warehouseRevision = gear.warehouseRevision;
             }
+        } catch (error) {
+            blocked++;
+            recordReason('hot_supplies_deferred');
+            require('../../FailureLog').note('clan.warehouse', error);
         }
     }
 

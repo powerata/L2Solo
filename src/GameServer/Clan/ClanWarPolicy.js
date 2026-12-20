@@ -47,19 +47,43 @@ function lossResponse({ pressure, traits = {}, members, readyMembers, mutual }) 
 }
 function available(state, at, { allowHot = false } = {}) {
     const s = state?.stats || {};
-    return (state?.phase === 'cold' || allowHot && state?.phase === 'hot') && String(state.accountName || '').startsWith('bot_')
+    return state?.phase === 'hot' && String(state.accountName || '').startsWith('bot_')
         && ['hunting', 'grouped', 'resting', 'party_wait'].includes(state.activity)
         && state.vitals?.hp >= Math.max(1, Number(state.vitals.maxHp) * 0.7)
         && state.vitals?.mp >= Math.max(0, Number(state.vitals.maxMp) * 0.35)
         && !s.travel && !s.pvpEncounter && !s.tradeMeeting && !s.supplyErrand && !s.warehouseWorkflow
         && !s.warehouseErrand && !s.raidSupplyPreparation && !require('../Bot/Population/RaidSupplyPolicy').siege(state, at)
         && !s.playerPartyTakeover && !s.clanPartyObjective && !s.partyMarketReturn
-        && !s.craftShop && !s.pkProfile && !(s.karma > 0) && !(s.coldCompetition?.wait?.until > at);
+        && !s.craftShop && !s.pkProfile && !(s.karma > 0) && !s.raidAdmission && !s.raidEncounter
+        && !s.pendingPartyJoin && !state.playerPartyId;
 }
-// A guard order authorises movement to a witnessed hunting ground only.
+const raidOrders = new Set(['raid_scout', 'raid_cover', 'raid_intercept']);
+function raidOrder(op) { return raidOrders.has(op?.kind); }
+function farmOrder(op) { return op?.kind === 'capture_spot' || op?.kind === 'relocate_farm'; }
+// Non-war orders authorise movement only. The physical witnesses and
+// ordinary combat rules are still required for every first strike.
 function guard(operation) {
-    return operation?.kind === 'guard_spot' && operation.enemyClanId === 0 && operation.clanId > 0
+    return (operation?.kind === 'guard_spot' || farmOrder(operation) || raidOrder(operation))
+        && operation.enemyClanId === 0 && operation.clanId > 0
         && !!operation.targetSpotId && ['locX', 'locY', 'locZ'].every(k => Number.isFinite(operation.targetLoc?.[k]));
+}
+function assignmentKey(order) {
+    const task = order.enemyClanId ? 'war' : order.kind;
+    return [task, order.enemyClanId, order.targetSpotId || order.spotId].join('/');
+}
+function cooldowns(plan, op, at, cooldown) {
+    const until = Object.fromEntries(Object.entries(plan.operationCooldowns || {}).filter(([, t]) => t > at));
+    until[assignmentKey(op)] = at + cooldown;
+    return { operationCooldowns: until, nextOperationAt: Math.min(...Object.values(until)) };
+}
+function redirectable(party) {
+    const s = party.stats || {}, objective = s.objective || {};
+    return party.status === 'hot' && !s.warOperation && !s.clanOperation && !s.raidAdmission
+        && !s.raidEncounter && !s.raidPreparation && !s.playerPartyTakeover && !s.forming
+        && !s.pendingRecruits?.length && !s.travel && !s.pvpEncounter && !s.agreement?.materialNeeds?.length
+        && objective.priority !== 'required' && !objective.clanGoalKey && !objective.helpDeal && !objective.clanOperation
+        && !objective.raidBoss && !objective.raidBossTemplateId && !objective.opportunisticRaid && !objective.materialParty
+        && objective.sourceKind !== 'raid' && objective.kind !== 'raid' && !objective.fullRoster;
 }
 function operationOutcome(operation, members, war, at) {
     if (!guard(operation) && !war.mutual) return 'war_ended';
@@ -79,4 +103,5 @@ function roster(candidates, role, min = 3, max = 9) {
     }
     return [];
 }
-module.exports = { threshold, grievance, accepts, ceasefires, canDeclare, lossResponse, available, guard, operationOutcome, roster };
+module.exports = { threshold, grievance, accepts, ceasefires, canDeclare, lossResponse, available, guard, raidOrder, farmOrder,
+    assignmentKey, cooldowns, redirectable, operationOutcome, roster };

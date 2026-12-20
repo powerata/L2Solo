@@ -1,6 +1,7 @@
 const path = require('path');
 const { isMainThread } = require('worker_threads');
 const SharedGeodata = require('./SharedGeodata');
+const PathSearch = require('./PathSearch');
 const GardenOfEvaBarriers = require('./GardenOfEvaBarriers');
 const SiegeBarriers = require('../Siege/Barriers');
 const VirtualObstacles = invoke('GameServer/Geodata/VirtualObstacles/index');
@@ -42,50 +43,6 @@ function getSharedGeodata(directory) {
         sharedGeodata = SharedGeodata.create(directory);
     }
     return sharedGeodata;
-}
-
-class BinaryMinHeap {
-    constructor(compare) {
-        this.items = [];
-        this.compare = compare;
-    }
-
-    get length() {
-        return this.items.length;
-    }
-
-    push(value) {
-        const items = this.items;
-        let index = items.length;
-        items.push(value);
-        while (index > 0) {
-            const parent = (index - 1) >> 1;
-            if (this.compare(items[parent], value) <= 0) break;
-            items[index] = items[parent];
-            index = parent;
-        }
-        items[index] = value;
-    }
-
-    shift() {
-        const items = this.items;
-        if (!items.length) return null;
-        const first = items[0];
-        const last = items.pop();
-        if (!items.length) return first;
-
-        let index = 0;
-        while (index * 2 + 1 < items.length) {
-            const left = index * 2 + 1;
-            const right = left + 1;
-            const child = right < items.length && this.compare(items[right], items[left]) < 0 ? right : left;
-            if (this.compare(items[child], last) >= 0) break;
-            items[index] = items[child];
-            index = child;
-        }
-        items[index] = last;
-        return first;
-    }
 }
 
 function getRegionX(x) {
@@ -394,7 +351,15 @@ const GeodataEngine = {
         return VirtualObstacles.checkObstacle(x, y, regionKey);
     },
 
-    getCellData(x, y, z) {
+    getCellData(x, y, z, memo) {
+        // A walk and A* read cell centres only. Reuse the region lookup,
+        // never the layer, which depends on the height of the previous cell.
+        if (memo) {
+            this.readCell(x >> 4, y >> 4, heightCell, memo);
+            if (heightCell.closed) return { z, nswe: 0 };
+            const layer = nearestLayer(heightCell, z);
+            return layer < 0 ? { z, nswe: 15 } : { z: heightCell.z[layer], nswe: heightCell.nswe[layer] };
+        }
         const regionX = getRegionX(x);
         const regionY = getRegionY(y);
         const regionKey = `${regionX}_${regionY}`;
@@ -567,8 +532,8 @@ const GeodataEngine = {
     // May a body walk straight from one point to another: the straight walk
     // reaches the target's cell and floor (movement goals, route legs, the
     // bots' target choice and hit gate).
-    canWalkStraight(fromX, fromY, fromZ, toX, toY, toZ) {
-        return this.walkStraight(fromX, fromY, fromZ, toX, toY, toZ, null);
+    canWalkStraight(fromX, fromY, fromZ, toX, toY, toZ, exactFloor = false) {
+        return this.walkStraight(fromX, fromY, fromZ, toX, toY, toZ, null, exactFloor);
     },
 
     // How far a straight move from a point toward another goes (C4: Lisvus
@@ -605,9 +570,9 @@ const GeodataEngine = {
     // Lisvus moveCheck has no height limit). The 64 climb is our choice
     // (Mobius 40). Returns the entered cell, its layer nearest the floor left,
     // or null.
-    stepTo(from, cellX, cellY, exit) {
+    stepTo(from, cellX, cellY, exit, memo) {
         if ((from.nswe & exit) === 0) return null;
-        const to = this.getCellData((cellX << 4) + 8, (cellY << 4) + 8, from.z);
+        const to = this.getCellData((cellX << 4) + 8, (cellY << 4) + 8, from.z, memo);
         return to.nswe !== 0 && to.z - from.z <= MAX_LAYER_STEP ? to : null;
     },
 
@@ -617,7 +582,7 @@ const GeodataEngine = {
     // both corners open). True when the walk ends on the target's cell and
     // floor. With `stop` it also reports the last cell it stood on and that
     // cell's floor.
-    walkStraight(fromX, fromY, fromZ, toX, toY, toZ, stop) {
+    walkStraight(fromX, fromY, fromZ, toX, toY, toZ, stop, exactFloor = false) {
         if (GardenOfEvaBarriers.blocks(fromX, fromY, fromZ, toX, toY, toZ) ||
             SiegeBarriers.blocks(fromX, fromY, fromZ, toX, toY, toZ)) {
             if (stop) {
@@ -631,8 +596,9 @@ const GeodataEngine = {
 
         const targetCx = toX >> 4;
         const targetCy = toY >> 4;
-        const startCell = this.getCellData((cx << 4) + 8, (cy << 4) + 8, fromZ);
-        const targetCell = this.getCellData((targetCx << 4) + 8, (targetCy << 4) + 8, toZ);
+        const memo = { key: -1 };
+        const startCell = this.getCellData((cx << 4) + 8, (cy << 4) + 8, fromZ, memo);
+        const targetCell = this.getCellData((targetCx << 4) + 8, (targetCy << 4) + 8, toZ, memo);
         const hasLayerData = this.hasGeo(fromX, fromY) && this.hasGeo(toX, toY);
         let cell = startCell;
         let cz = startCell.z;
@@ -664,14 +630,14 @@ const GeodataEngine = {
             const yExit = nextCy > cy ? SOUTH : NORTH;
             let next;
             if (nextCx !== cx && nextCy !== cy) {
-                const side = this.stepTo(cell, nextCx, cy, xExit);
-                next = side && this.stepTo(side, nextCx, nextCy, yExit);
+                const side = this.stepTo(cell, nextCx, cy, xExit, memo);
+                next = side && this.stepTo(side, nextCx, nextCy, yExit, memo);
                 if (!next) {
-                    const other = this.stepTo(cell, cx, nextCy, yExit);
-                    next = other && this.stepTo(other, nextCx, nextCy, xExit);
+                    const other = this.stepTo(cell, cx, nextCy, yExit, memo);
+                    next = other && this.stepTo(other, nextCx, nextCy, xExit, memo);
                 }
             } else {
-                next = this.stepTo(cell, nextCx, nextCy, nextCx !== cx ? xExit : yExit);
+                next = this.stepTo(cell, nextCx, nextCy, nextCx !== cx ? xExit : yExit, memo);
             }
             if (!next) {
                 blocked = true;
@@ -692,7 +658,7 @@ const GeodataEngine = {
         // or below it. Missing geodata keeps the historical permissive
         // fallback so uncovered outdoor regions do not become opaque.
         if (stop) { stop.cx = cx; stop.cy = cy; stop.cz = cz; }
-        return !blocked && (!hasLayerData || Math.abs(cz - targetCell.z) <= MAX_LAYER_STEP);
+        return !blocked && (!hasLayerData || Math.abs(cz - targetCell.z) <= (exactFloor ? 0 : MAX_LAYER_STEP));
     },
 
     // Runs the whole search in one go (findPathSteps without pauses).
@@ -733,28 +699,27 @@ const GeodataEngine = {
                 : 0;
             return Math.max(horizontalDistance, verticalSteps * 16);
         };
-        const atGoalCell = node => node.cx === endCx && node.cy === endCy && (!hasLayerData || node.cz === endCell.z);
+        const atGoalCell = (cx, cy, cz) => cx === endCx && cy === endCy && (!hasLayerData || cz === endCell.z);
         // A small arrival radius can miss every cell centre even when the
         // requested point itself is walkable on the destination floor.
         const useExactArrival = preserveTurns && goalRadius > 0 && Math.abs(endCell.z - endZ) <= goalRadius &&
             Math.hypot(endCenterX - endX, endCenterY - endY, endCell.z - endZ) > goalRadius &&
             this.canWalkStraight(endCenterX, endCenterY, endCell.z, endX, endY, endCell.z);
-        const reachedGoal = (node) => {
-            if (goalRadius <= 0) return atGoalCell(node);
-            if (useExactArrival && atGoalCell(node)) return true;
-            const dx = ((node.cx << 4) + 8) - endX;
-            const dy = ((node.cy << 4) + 8) - endY;
-            const dz = preserveTurns ? node.cz - endZ : 0;
+        const reachedGoal = (cx, cy, cz) => {
+            if (goalRadius <= 0) return atGoalCell(cx, cy, cz);
+            if (useExactArrival && atGoalCell(cx, cy, cz)) return true;
+            const dx = ((cx << 4) + 8) - endX;
+            const dy = ((cy << 4) + 8) - endY;
+            const dz = preserveTurns ? cz - endZ : 0;
             return Math.hypot(dx, dy, dz) <= goalRadius
-                && (!hasLayerData || Math.abs(node.cz - endCell.z) <= goalZTolerance);
+                && (!hasLayerData || Math.abs(cz - endCell.z) <= goalZTolerance);
         };
 
         const startPosition = { locX: startX, locY: startY, locZ: startZ };
-        const immediate = { cx: startCx, cy: startCy, cz: startCell.z };
         const alreadyAtGoal = preserveTurns && goalRadius > 0
             ? Math.hypot(startX - endX, startY - endY, startZ - endZ) <= goalRadius &&
                 (!hasLayerData || Math.abs(startCell.z - endCell.z) <= goalZTolerance)
-            : reachedGoal(immediate);
+            : reachedGoal(startCx, startCy, startCell.z);
         if (alreadyAtGoal) {
             if (GardenOfEvaBarriers.blocks(startX, startY, startZ, endX, endY, endZ) ||
                 SiegeBarriers.blocks(startX, startY, startZ, endX, endY, endZ)) return null;
@@ -764,103 +729,72 @@ const GeodataEngine = {
             return [{ locX: endX, locY: endY, locZ: endZ }];
         }
 
-        const startNode = {
-            cx: startCx,
-            cy: startCy,
-            cz: startCell.z,
-            g: 0,
-            h: heuristic(startCx, startCy, startCell.z),
-            f: 0,
-            parent: null
-        };
-        startNode.f = startNode.g + heuristicWeight * startNode.h;
+        // A straight leg needs no open list. Keep the exact destination layer
+        // required by A*, and bound this uninterrupted walk for distant goals.
+        // Radius searches stop short and siege recovery needs every turn.
+        if (!preserveTurns && goalRadius === 0 &&
+            Math.abs(endCx - startCx) + Math.abs(endCy - startCy) <= Math.min(maxNodes, 512) &&
+            this.canWalkStraight(startX, startY, startZ, endX, endY, endZ, true)) {
+            if (options.searchStats) options.searchStats.exhausted = false;
+            return [startPosition, { locX: endX, locY: endY, locZ: endZ }];
+        }
 
-        let insertOrder = 0;
-        startNode.order = insertOrder++;
-        const openList = new BinaryMinHeap((left, right) => (
-            left.f - right.f || left.h - right.h || left.order - right.order
-        ));
-        openList.push(startNode);
-        const bestCosts = new Map();
-        bestCosts.set(`${startCx},${startCy},${startCell.z}`, 0);
-
-        let targetNode = null;
-        let nodesExpanded = 0;
-
-        while (openList.length > 0) {
-            const current = openList.shift();
-            const currentKey = `${current.cx},${current.cy},${current.cz}`;
-            if (current.g !== bestCosts.get(currentKey)) {
-                continue;
-            }
-
-            nodesExpanded++;
-            if ((nodesExpanded & 127) === 0) yield;
-            if (nodesExpanded > maxNodes) {
-                break;
-            }
-
-            if (reachedGoal(current)) {
-                targetNode = current;
-                break;
-            }
-
-            const currentCell = this.getCellData((current.cx << 4) + 8, (current.cy << 4) + 8, current.cz);
-            for (const dir of NEIGHBOURS) {
-                const nCx = current.cx + dir.dx;
-                const nCy = current.cy + dir.dy;
-                const nCell = this.stepTo(currentCell, nCx, nCy, dir.exit);
-                if (!nCell) continue;
-                const key = `${nCx},${nCy},${nCell.z}`;
-
-                if (GardenOfEvaBarriers.blocks((current.cx << 4) + 8, (current.cy << 4) + 8, current.cz,
-                    (nCx << 4) + 8, (nCy << 4) + 8, nCell.z)) continue;
-                if (SiegeBarriers.blocks((current.cx << 4) + 8, (current.cy << 4) + 8, current.cz,
-                    (nCx << 4) + 8, (nCy << 4) + 8, nCell.z)) continue;
-
-                const g = current.g + 16;
-                const previousCost = bestCosts.get(key);
-                if (previousCost !== undefined && previousCost <= g) {
-                    continue;
+        const open = PathSearch.acquire();
+        const pathPoints = [];
+        let exactArrival = false;
+        try {
+            const memo = { key: -1 };
+            const bestCosts = new Map();
+            open.push(startCx, startCy, startCell.z, 0, heuristic(startCx, startCy, startCell.z), heuristicWeight, -1);
+            bestCosts.set(PathSearch.cellKey(startCx, startCy, startCell.z), 0);
+            let target = -1;
+            let nodesExpanded = 0;
+            while (open.length) {
+                const current = open.pop();
+                const cx = open.x[current], cy = open.y[current], cz = open.z[current];
+                if (open.g[current] !== bestCosts.get(PathSearch.cellKey(cx, cy, cz))) continue;
+                nodesExpanded++;
+                if ((nodesExpanded & 127) === 0) yield;
+                if (nodesExpanded > maxNodes) break;
+                if (reachedGoal(cx, cy, cz)) {
+                    target = current;
+                    exactArrival = useExactArrival && atGoalCell(cx, cy, cz);
+                    break;
                 }
 
-                const h = heuristic(nCx, nCy, nCell.z);
-                const f = g + heuristicWeight * h;
+                const x = (cx << 4) + 8, y = (cy << 4) + 8;
+                const currentCell = this.getCellData(x, y, cz, memo);
+                const g = open.g[current] + 16;
+                for (const dir of NEIGHBOURS) {
+                    const nx = cx + dir.dx, ny = cy + dir.dy;
+                    const next = this.stepTo(currentCell, nx, ny, dir.exit, memo);
+                    if (!next) continue;
+                    const key = PathSearch.cellKey(nx, ny, next.z);
+                    const previousCost = bestCosts.get(key);
+                    if (previousCost !== undefined && previousCost <= g) continue;
 
-                const neighbor = {
-                    cx: nCx,
-                    cy: nCy,
-                    cz: nCell.z,
-                    g: g,
-                    h: h,
-                    f: f,
-                    parent: current,
-                    order: insertOrder++
-                };
-
-                bestCosts.set(key, g);
-                openList.push(neighbor);
+                    const tx = (nx << 4) + 8, ty = (ny << 4) + 8;
+                    if (GardenOfEvaBarriers.blocks(x, y, cz, tx, ty, next.z) ||
+                        SiegeBarriers.blocks(x, y, cz, tx, ty, next.z)) continue;
+                    bestCosts.set(key, g);
+                    open.push(nx, ny, next.z, g, heuristic(nx, ny, next.z), heuristicWeight, current);
+                }
             }
-        }
-        
-        if ((invoke('GameServer/Bot/Population/PopulationConfig').developerDiagnostics === true) && options.debug !== false) {
-            console.log(`findPath :: nodesExpanded = ${nodesExpanded}, targetNodeFound = ${!!targetNode}`);
-        }
 
-        if (options.searchStats) options.searchStats.exhausted = !targetNode && !openList.length && nodesExpanded <= maxNodes;
-        let node = targetNode;
-        if (!node) {
-            return null;
-        }
-
-        const pathPoints = [];
-        while (node) {
-            pathPoints.push({
-                locX: (node.cx << 4) + 8,
-                locY: (node.cy << 4) + 8,
-                locZ: node.cz
-            });
-            node = node.parent;
+            if (invoke('GameServer/Bot/Population/PopulationConfig').developerDiagnostics === true && options.debug !== false) {
+                console.log(`findPath :: nodesExpanded = ${nodesExpanded}, targetNodeFound = ${target >= 0}`);
+            }
+            if (options.searchStats) options.searchStats.exhausted = target < 0 && !open.length && nodesExpanded <= maxNodes;
+            if (target < 0) return null;
+            for (let node = target; node >= 0; node = open.parent[node]) {
+                pathPoints.push({
+                    locX: (open.x[node] << 4) + 8,
+                    locY: (open.y[node] << 4) + 8,
+                    locZ: open.z[node]
+                });
+            }
+        } finally {
+            PathSearch.release(open);
         }
         pathPoints.reverse();
 
@@ -901,7 +835,7 @@ const GeodataEngine = {
             }
         }
 
-        if (goalRadius <= 0 || (useExactArrival && atGoalCell(targetNode))) {
+        if (goalRadius <= 0 || exactArrival) {
             const destination = { locX: endX, locY: endY, locZ: endZ };
             if (!preserveTurns) path[path.length - 1] = destination;
             else if (endX !== path.at(-1).locX || endY !== path.at(-1).locY) {

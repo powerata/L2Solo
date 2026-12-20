@@ -3,6 +3,7 @@ try {
     const assert = require('assert');
 
     require('../src/Global');
+    invoke('GameServer/Bot/Population/PopulationConfig').speechLanguage = 'en';
     nativeFixture.assertConfigured(options.default);
 
     const World = invoke('GameServer/World/World');

@@ -6,7 +6,7 @@ const DataCache = invoke('GameServer/DataCache');
 const Database = invoke('Database');
 const ClassProgression = invoke('GameServer/ClassProgression');
 const BotClassProgression = invoke('GameServer/Bot/BotClassProgression');
-const GeneratedColdSeeder = invoke('GameServer/Bot/Population/GeneratedColdSeeder');
+const PopulationSeeder = invoke('GameServer/Bot/Population/PopulationSeeder');
 const BotRoles = invoke('GameServer/Bot/AI/BotRoles');
 
 DataCache.init();
@@ -24,7 +24,7 @@ const starterRegions = ['human', 'elf', 'dark_elf', 'orc', 'dwarf'];
 for (let index = 2000000; index < 2005000; index++) {
     const characterId = index;
     starterRegions.forEach((starterRegion) => {
-        const base = GeneratedColdSeeder.baseForIndex(index, starterRegion);
+        const base = PopulationSeeder.baseForIndex(index, starterRegion);
         const firstClass = BotClassProgression.nextClass(base.classId, 20, characterId);
         const secondOptions = ClassProgression.secondProfMap[firstClass] || [];
         if (!secondOptions.length) return;

@@ -23,4 +23,14 @@ const SPOT_CELL_SIZE = 6000;
 // visibility radius.
 const NPC_GRID_SIZE = CLIENT_VISIBILITY_RADIUS;
 
-module.exports = { CLIENT_VISIBILITY_RADIUS, SPOT_CELL_SIZE, NPC_GRID_SIZE, inClientView };
+// The live grid uses numeric keys. Standalone worlds can still supply an
+// object keyed by "x_y". The signed cell coordinates of C4 fit in 16 bits.
+function npcCellKey(grid, x, y) {
+    return grid instanceof Map ? x * 65536 + y : `${x}_${y}`;
+}
+
+function npcSector(grid, key) {
+    return grid instanceof Map ? grid.get(key) : grid[key];
+}
+
+module.exports = { CLIENT_VISIBILITY_RADIUS, SPOT_CELL_SIZE, NPC_GRID_SIZE, inClientView, npcCellKey, npcSector };

@@ -8,17 +8,27 @@ const Intent = require('../src/GameServer/Bot/Economy/TradeIntent');
 const ids = [730341, 730342], point = { locX: 83396, locY: 147904, locZ: -3400 };
 (async () => {
     const fixture = await createWorld(ids.map(id => ({ id, classId: 0, level: 30 })), 'player-party-trade-interruption');
+    const World = invoke('GameServer/World/World');
+    const lookup = World.registeredActorById;
     try {
         await Life.init();
         for (const id of ids) {
             await Database.setItem(id, { selfId: 57, name: 'Adena', amount: 120000, slot: 0 });
             await Database.setItem(id, { selfId: 1867, name: 'Animal Skin', amount: 20, slot: 0 });
             await Life.upsertState({ characterId: id, name: `Trader${id}`, level: 30,
-                phase: 'cold', activity: 'shopping', adena: 120000, loc: point,
+                phase: 'hot', activity: 'shopping', adena: 120000, loc: point,
                 inventory: Life.inventorySummaryFromItems(await Database.fetchItems(id)),
                 vitals: { hp: 100, maxHp: 100, mp: 100, maxMp: 100 },
                 stats: { money: [100, 0, 1000, 0] }, timing: {} }, 'fixture');
         }
+        const active = new Map();
+        for (const id of ids) {
+            const session = await fixture.session(id);
+            Object.assign(session.actor, { fetchLocX: () => point.locX, fetchLocY: () => point.locY,
+                fetchLocZ: () => point.locZ, isDead: () => false });
+            active.set(id, { session, actor: session.actor });
+        }
+        World.registeredActorById = id => active.get(Number(id));
         const parties = await Promise.all(ids.map(id => Database.prepareTradeParticipant(id)));
         const request = { token: 'player-party-refund', actorA: ids[0], actorB: ids[1],
             seqA: parties[0].sequence, seqB: parties[1].sequence, town: 'Giran', point,
@@ -48,5 +58,5 @@ const ids = [730341, 730342], point = { locX: 83396, locY: 147904, locZ: -3400 }
         assert.equal(Meetings.hasPreparation(ids[1]), false, 'an unaccepted bilateral preparation is retired on both sides');
         assert.equal(Meetings.counters().preparations, 0);
         console.log('Player party trade interruption: native refunds, receipts and unaccepted preparation cleanup passed');
-    } finally { Meetings.reset(); await fixture.close(); }
+    } finally { World.registeredActorById = lookup; Meetings.reset(); await fixture.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -4,11 +4,11 @@ const assert = require('assert');
 
 require('../src/Global');
 
-const Protocol = require('../src/GameServer/Bot/Population/ColdSimulationProtocol');
-const { ColdSimulationCoordinator } = require('../src/GameServer/Bot/Population/ColdSimulationCoordinator');
+const Protocol = require('../src/GameServer/Bot/Population/EconomyProtocol');
+const { EconomyCoordinator } = require('../src/GameServer/Bot/Population/EconomyCoordinator');
 
 function coordinator(payloadFor) {
-    const c = new ColdSimulationCoordinator();
+    const c = new EconomyCoordinator();
     c.workerEpoch = 'reply-refusal';
     c.ready = true;
     c.worker = { terminate: async () => {}, postMessage(message) {

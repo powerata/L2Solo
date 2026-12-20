@@ -274,6 +274,7 @@
     "Participation": "Participación",
     "Schedule": "Calendario",
     "Provider connection": "Conexión con el proveedor",
+    "DeepSeek Flash": "DeepSeek Flash",
     "Models": "Modelos",
     "Clan AI features": "Funciones de IA de los clanes",
     "Model responses": "Respuestas del modelo",
@@ -634,21 +635,17 @@
       "label": "Encantamiento máximo de joyas",
       "description": "Nivel máximo permitido para joyas. Con 0, esta opción no impone ningún límite."
     },
+    "BotPopulation.globalMarket": {
+      "label": "Mercado global",
+      "description": "Permite intercambios entre ciudades. Reinicia el servidor al cambiar esta opción."
+    },
+    "BotPopulation.marketFeePercent": {
+      "label": "Comisión del mercado",
+      "description": "Porcentaje de cada venta que se cobra como comisión."
+    },
     "BotPopulation.maxPlayingPopulation": {
       "label": "Población máxima de bots",
-      "description": "Cantidad objetivo de bots dinámicos activos y simulados en segundo plano, sin incluir servicios fijos. El límite es de 2000. Los valores altos consumen más memoria y CPU."
-    },
-    "BotPopulation.starterBotsPerRace": {
-      "label": "Bots iniciales por raza",
-      "description": "Promedio por raza en cada oleada. Se reparte cinco veces esa cantidad entre las regiones iniciales según la distribución de clases."
-    },
-    "BotPopulation.generatedColdBatchSize": {
-      "label": "Bots en segundo plano por lote",
-      "description": "Máximo de bots generados considerados por lote de población. Los lotes grandes pueblan el mundo más rápido y aumentan la carga al iniciar."
-    },
-    "BotPopulation.generatedColdSeedDelayMs": {
-      "label": "Intervalo entre oleadas",
-      "description": "Tiempo en milisegundos entre oleadas de población. Controla la rapidez con que un mundo nuevo alcanza la cantidad objetivo."
+      "description": "Objetivo de 0 a 1000 aventureros activos. Los servicios fijos se cuentan por separado. Reducir el objetivo conserva los personajes existentes."
     },
     "BotPopulation.pvpAggression": {
       "label": "Agresividad PvP",
@@ -881,6 +878,22 @@
     "Sieges.durationMinutes": {
       "label": "Duración del asedio (minutos)",
       "description": "Duración programada en minutos de los nuevos asedios."
+    },
+    "AI.monthlyUsd": {
+      "label": "Límite mensual (USD)",
+      "description": "Total por mes UTC. La estrategia también puede usar el saldo libre."
+    },
+    "AI.diplomacyUsd": {
+      "label": "Diplomacia (USD)",
+      "description": "Límite mensual para guerras y alianzas."
+    },
+    "AI.chatUsd": {
+      "label": "Chat (USD)",
+      "description": "Límite mensual para conversaciones y pruebas de la API."
+    },
+    "AI.strategyThinking": {
+      "label": "Razonamiento estratégico",
+      "description": "Permite el razonamiento al elegir un objetivo del clan y aumenta el consumo de tokens."
     },
     "AI.enabled": {
       "label": "Activar IA",

@@ -3,7 +3,7 @@ const BotRaidMemory = require('../../Bot/AI/BotRaidMemory');
 const IMPERIAL_GRAVEKEEPER_ID = 5181;
 
 function receivedHit(session, actor, npc, hit, options = {}) {
-    const siege = require('../../Siege/Runtime');
+    const siege = invoke('GameServer/Siege/Runtime');
     if (!siege.canHarm(actor, npc, options.skill) || siege.hitStructure(actor, npc, hit, options.skill)) return;
     if (invoke('GameServer/Effects/EffectStore').hasDebuff(npc, 'petrification')) return;
     if (npc.state?.fetchDead?.()) return;

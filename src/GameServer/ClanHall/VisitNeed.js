@@ -146,17 +146,9 @@ function actorFor(state, hall) {
     };
     return actor;
 }
-// The same rule as the hot visit and the hot restart (VisitPolicy): a cold
-// bot is never at the manager, so a party member restarts in town.
 function eligible(state) {
-    return state?.phase === 'cold' && VisitPolicy.mayUse(VisitPolicy.fromState(state));
+    return state?.phase === 'hot' && VisitPolicy.mayUse(VisitPolicy.fromState(state));
 }
-// Whether a far bot's step is its hall's (main's command, ColdVisit; the worker's
-// kernel reads the same): a visit under way, its rebuff answered the hall at a free
-// moment of its hunt or rest (Bot/AI/Rebuff; a town visit ends first, as a body's
-// BotVisit waits; ColdVisit carries it out or drops it, and marks it done), or a
-// restart there after death. hall = the bot's owned hall row (null = none). A
-// hall-clan bot's rest is no visit: it rests where it stands, as any bot.
 function needed(state, hall) {
     if (state?.stats?.clanHallVisit) return true;
     if (Rebuff.pending(state?.stats, 'hall') && (state.activity === 'hunting' || state.activity === 'resting')) return true;

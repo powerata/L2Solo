@@ -19,8 +19,8 @@ async function run() {
             VALUES (?,?,?,0,0,100,100,0,0,0,0,0,0,0)`, [id, `bot_takeover_${id}`, `Takeover${id}`]]);
         await Database.execute([`INSERT INTO bot_life_state(
             characterId,accountName,characterName,phase,activity,partyId,hp,maxHp,mp,maxMp,level,
-            nextResolveAt,lastResolvedAt,updatedAt,statsJson,simulationRevision
-        ) VALUES (?,?,?,'hot','grouped',?,100,100,100,100,20,NULL,?,?,?,3)`, [
+            lastResolvedAt,updatedAt,statsJson,simulationRevision
+        ) VALUES (?,?,?,'hot','grouped',?,100,100,100,100,20,?,?,?,3)`, [
             id,
             `bot_takeover_${id}`,
             `Takeover${id}`,
@@ -31,8 +31,8 @@ async function run() {
         ]]);
     }
     await Database.execute([`INSERT INTO bot_background_parties(
-        partyId,leaderId,memberIdsJson,spotId,startedAt,nextResolveAt,cohesion,risk,status,roleCoverageJson,statsJson,updatedAt
-    ) VALUES (?,?,?,?,?,NULL,0.8,0.2,'hot','{}','{}',?)`, [
+        partyId,leaderId,memberIdsJson,spotId,startedAt,cohesion,risk,status,roleCoverageJson,statsJson,updatedAt
+    ) VALUES (?,?,?,?,?,0.8,0.2,'hot','{}','{}',?)`, [
         partyId, 101, JSON.stringify([101, 102]), 'test', timestamp - 60000, timestamp
     ]]);
 
@@ -116,15 +116,14 @@ async function run() {
         isDetached: () => false }), null, 'a reattached runtime actor cannot retire its native membership');
     assert.equal(JSON.parse((await Database.execute(['SELECT statsJson FROM bot_life_state WHERE characterId=101']))[0].statsJson)
         .playerPartyTakeover.playerId, 9001);
-    await Database.execute(["UPDATE bot_life_state SET phase='cold' WHERE characterId IN (101,102)", []]);
-    const restoredCold = await Database.restoreTakenOverBackgroundParty({ partyId, playerId: 9001 });
-    assert(restoredCold.ok, JSON.stringify(restoredCold));
-    assert.strictEqual(restoredCold.party.status, 'active');
-    assert(Number(restoredCold.party.nextResolveAt) > 0);
-    assert(Number(JSON.parse(restoredCold.party.statsJson).formedAt) >= timestamp,
+    const resumed = await Database.restoreTakenOverBackgroundParty({ partyId, playerId: 9001 });
+    assert(resumed.ok, JSON.stringify(resumed));
+    assert.strictEqual(resumed.party.status, 'hot');
+    assert(!Object.hasOwn(resumed.party, 'nextResolveAt'));
+    assert(Number(JSON.parse(resumed.party.statsJson).formedAt) >= timestamp,
         'restoration must start a fresh autonomous party-session window');
-    assert.strictEqual(JSON.parse(restoredCold.party.statsJson).partySpot, null, 'back from a player the party decides its spot afresh');
-    assert(restoredCold.rows.every((row) => row.phase === 'cold' && row.partyId === partyId));
+    assert.strictEqual(JSON.parse(resumed.party.statsJson).partySpot, null, 'back from a player the party decides its spot afresh');
+    assert(resumed.rows.every((row) => row.phase === 'hot' && row.partyId === partyId));
     await Database.close();
 }
 

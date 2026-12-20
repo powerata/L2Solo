@@ -1,4 +1,5 @@
 'use strict';
+process.env.BOT_GLOBAL_MARKET = 'false'; // A conditional sale keeps one copy in the bag.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 require('./helpers/databaseIsolation');
@@ -143,7 +144,7 @@ async function run() {
         assert.equal(cleaned.inventory[21].amount, 1);
         assert.equal(cleaned.inventory[21].instances[0].enchant, 6);
         assert.equal(cleaned.adena, 1000 + 2 * price);
-        assert.equal(Afk.findOwnerProjection(id + 1).shop.lines[0].count, 1, 'NPC cleanup cannot consume backed stock');
+        assert.equal(Afk.findOwnerShop(id + 1).lines[0].count, 1, 'NPC cleanup cannot consume backed stock');
 
         // Exercise the hot NPC handler with the real native item rows as well.
         keepEnchanted = false;

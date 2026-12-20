@@ -9,7 +9,7 @@ process.on('exit', () => fs.rmSync(fixture.directory, { recursive: true, force: 
 const Database = invoke('Database');
 const Data = invoke('GameServer/DataCache');
 const Life = invoke('GameServer/Bot/Population/BotLifeState');
-const Seeder = invoke('GameServer/Bot/Population/GeneratedColdSeeder');
+const Seeder = invoke('GameServer/Bot/Population/PopulationSeeder');
 const Disposition = invoke('GameServer/Bot/Economy/ItemDisposition');
 const Native = require('./helpers/nativeMarketFixture');
 Data.init();
@@ -50,7 +50,7 @@ async function run() {
         equipment: Life.equipmentSummaryFromInventory(inventory) };
     await Database.execute([`INSERT INTO bot_life_state
         (characterId,accountName,characterName,level,phase,activity,hp,maxHp,mp,maxMp,inventorySummary,statsJson,updatedAt)
-        VALUES (?,?,?,6,'cold','hunting',100,100,100,100,?,?,?)`,
+        VALUES (?,?,?,6,'hot','hunting',100,100,100,100,?,?,?)`,
         [id, 'bot_loadout_44', 'Loadout44', JSON.stringify(inventory), JSON.stringify(stats), Date.now()]]);
     assert.equal(before.filter(row => row.equipped && [7,14].includes(row.slot)).length, 2);
     await Life.init();

@@ -602,7 +602,8 @@ async function verifyPlayerOrders(store, clans) {
                 assert(ranger, 'the approach has a visible battlement defender');
                 siege.guards = new Map([[ranger.guard.siegeKey, ranger.guard]]);
                 const notices = () => packets.filter(packet => packet[0] === 0x4a && packet.readInt32LE(5) === 4
-                    && packet.subarray(9).toString('utf16le').includes('need ranged support')).length;
+                    && packet.subarray(9).toString('utf16le').includes(invoke('GameServer/Bot/Population/PopulationConfig').speechLanguage === 'ru'
+                        ? 'Нужны дальники' : 'need ranged support')).length;
                 const before = notices();
                 const ground = approach === route && guards.get(1);
                 if (ground) {
@@ -692,7 +693,8 @@ async function verifyPlayerOrders(store, clans) {
                 actor.setHp(actor.fetchMaxHp());
                 const hp = wall.fetchHp();
                 update(`now clear door-${approach.door} p3`);
-                assert(invoke('GameServer/Bot/AI/PartyArcherCombatPolicy').conserveSkills(p3, actor, wall));
+                const pressure = invoke('GameServer/Bot/CombatAI/input/PartyPressure').live(p3, actor, wall);
+                assert(!pressure.exposed && pressure.threats < 2 && pressure.lowestHp >= 0.5);
                 assault.tick(p3, actor, {}, now);
                 assert.equal(actor.attack.activeCast?.skill.fetchSelfId(), 19);
                 for (const impact of impacts) await impact();
@@ -725,7 +727,11 @@ async function verifyPlayerOrders(store, clans) {
                 assert.equal(clearOptions(actor, ground, []).length, 0, 'a Prophet cannot hold Clear open with a staff versus a healthy guard');
                 guard.setHp(1);
                 try {
-                    assert.equal(clearOptions(actor, ground, []).length, 1, 'the same caster can still finish a wounded guard');
+                    for (const classId of [17, 16, 30, 43]) {
+                        actor.setClassId(classId);
+                        assert.equal(clearOptions(actor, ground, []).length, 0,
+                            'caster support cannot finish a wounded guard with a weapon');
+                    }
                 } finally { guard.setHp(guard.fetchMaxHp()); }
                 update('release p3');
             } finally {
@@ -2457,6 +2463,7 @@ async function verifyBotAttack(store, clans) {
 
         const savedParties = [captain.botSiegeParty, engineer.botSiegeParty];
         const captainHp = leader.fetchHp();
+        const savedEngineerClass = engineer.actor.fetchClassId();
         try {
             captain.botSiegeParty = engineer.botSiegeParty = siegeParty;
             siege.revise(next => { next.botAttacks[clan.id].reserve = [reserveId]; });
@@ -2464,11 +2471,13 @@ async function verifyBotAttack(store, clans) {
             engineer.actor.setLocXYZH(gludio.camp);
             leader.setHp(0);
             leader.state.setDead(true);
+            engineer.actor.setClassId(16);
             engineer.actor.skillset.populateSnapshot([{ selfId: 1016, level: 1 }]);
             Assault.tick(engineer, engineer.actor, tactics, now);
             assert.equal(engineer.actor.attack.activeCast?.skill.fetchSelfId(), 1016, 'the camp healer raises a fallen party member before the breach');
         } finally {
             engineer.actor.attack.abortCast(engineer, engineer.actor);
+            engineer.actor.setClassId(savedEngineerClass);
             engineer.actor.skillset.populateSnapshot([{ selfId: 1177, level: 1 }]);
             [captain.botSiegeParty, engineer.botSiegeParty] = savedParties;
             leader.state.setDead(false);

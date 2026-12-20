@@ -49,7 +49,7 @@ async function plannerChecks() {
     for (const [selfId, amount] of Policy.requirements(Recipes.resolveByRecipeId(443))) {
         if (![1865, 4045, 1887].includes(selfId)) inventory[selfId] = stock(selfId, amount);
     }
-    const member = { characterId: id, classId: 27, level: 54, phase: 'cold',
+    const member = { characterId: id, classId: 27, level: 54, phase: 'hot',
         inventory, adena: 0, currentRegion: 'Giran', stats: { classId: 27 } };
     const recipes = Shops.availableRecipes(Shops.STATION_CRAFTER);
     const request = { member, spots: [], warehouseRows: [{ selfId: 1865, kind: 'Other.Material', amount: 100 }],
@@ -74,17 +74,23 @@ async function plannerChecks() {
 }
 
 async function handoffChecks() {
+    const manager = invoke('GameServer/Bot/BotManager');
+    const findSession = manager.findSessionById;
+    const session = { actor: { backpack: {}, fetchClanId: () => 99, fetchIsOnline: () => true,
+        fetchPrivateStoreType: () => 0, isDead: () => false, state: { fetchHits: () => false, fetchCasts: () => false } } };
+    manager.findSessionById = key => key === id ? session : null;
     const original = { init: Life.init, find: Life.findByCharacterId, save: Life.upsertState,
         transfer: Life.applyClanMaterialTransfer };
     const clan = { id: 99 }, goal = { goalKey: 'personal-stock-test', target: { memberId: id } };
     const plan = { strategy: 'craft', status: 'active', target: { selfId: 92, slot: 14 },
         materials: [stock(1865, 90)], warehouseMaterials: [stock(1865, 90)] };
-    let state = { characterId: id, simulation: { revision: 1 }, inventory: { 1865: stock(1865, 43) }, stats: {} };
+    let state = { characterId: id, phase: 'hot', simulation: { revision: 1 }, inventory: { 1865: stock(1865, 43) }, stats: {} };
     const transfers = [];
     Life.init = async () => {};
     Life.findByCharacterId = async () => state;
     Life.upsertState = async next => (state = next);
     Life.applyClanMaterialTransfer = async request => {
+        assert(request.validateLive());
         transfers.push(request);
         state = { ...state, inventory: { 1865: stock(1865, state.inventory[1865].amount + request.amount) },
             simulation: { revision: state.simulation.revision + 1 } };
@@ -102,6 +108,7 @@ async function handoffChecks() {
         assert.equal(transfers.length, 1, 'replaying the old plan cannot withdraw the same deficit again');
     } finally {
         Life.init = original.init; Life.findByCharacterId = original.find; Life.upsertState = original.save;
+        manager.findSessionById = findSession;
         Life.applyClanMaterialTransfer = original.transfer;
     }
 }

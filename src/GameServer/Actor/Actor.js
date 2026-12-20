@@ -141,7 +141,7 @@ class Actor extends ActorModel {
         if (!semantic.staticReuse) {
             const magic = skill.fetchSpell?.() === true;
             const speed = Number(magic ? this.fetchCollectiveCastSpd?.() : this.fetchCollectiveAtkSpd?.()) || 333;
-            reuse = require('../Formulas').skillReuseMs(reuse, speed,
+            reuse = invoke('GameServer/Formulas').skillReuseMs(reuse, speed,
                 EffectStats.multiplier(this, magic ? 'mReuseMul' : 'pReuseMul'),
                 EffectStats.multiplier(this, magic ? 'mReuseDiv' : 'pReuseDiv'));
         }

@@ -152,7 +152,7 @@ async function hotDecisionRefill() {
 
 async function coldDecisionRefill() {
     const bot = await member(110, 'cold', clanId, 10000, giran, shotRates);
-    const coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
+    const coordinator = invoke('GameServer/Bot/Population/EconomyCoordinator');
     const decisions = coordinator.economyDecisions, decided = decisions.decided;
     const Board = invoke('GameServer/Bot/Economy/BotAfkMarketService');
     await stock(plan.selfId, 40);

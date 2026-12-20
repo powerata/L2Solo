@@ -26,7 +26,7 @@ function prepared(members, timestamp) {
         const p = Combat.profileFor(s);
         return { ...s, vitals: { hp: p.maxHp, maxHp: p.maxHp, mp: p.maxMp, maxMp: p.maxMp } };
     });
-    const resolver = invoke('GameServer/Bot/Population/BackgroundResolver');
+    const resolver = require('./RaidPreparationForecast');
     let at = timestamp;
     for (let pass = 0; pass < 6; pass++) {
         const preparation = resolver.prepareRaidParty(states, at);

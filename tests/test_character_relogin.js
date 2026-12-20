@@ -61,6 +61,7 @@ async function restartLifecycle() {
         'GameServer/World/World': world, 'GameServer/World/ArenaDuelService': { release() {} },
         'GameServer/World/Generics/NativeUiSession': { reset() {} },
         'GameServer/Bot/BotTradeService': { cleanup: () => events.push('trade') },
+        'GameServer/Bot/AI/PartyFinder': { stop: () => events.push('stop offers') },
         'GameServer/Bot/AI/PartyCompanionService': { detachAll: () => events.push('party') }
     });
     const pending = restart(session);
@@ -69,7 +70,7 @@ async function restartLifecycle() {
     assert.deepEqual(events, [], 'duplicate restart does not tear down during persistence');
     save.resolve();
     await settle();
-    assert.deepEqual(events, ['trade', 'party', 'retire', ['online', false], 'delete', 'destroy', 'restart']);
+    assert.deepEqual(events, ['stop offers', 'trade', 'party', 'retire', ['online', false], 'delete', 'destroy', 'restart']);
     assert.equal(session.actor, null, 'restart ACK has no attached old actor');
     roster.resolve([]);
     await pending;
@@ -121,6 +122,7 @@ async function loginCompletions() {
             'GameServer/Clan/ClanService': { clanForActor: () => null },
             'GameServer/World/GameTime': { isNight: () => false },
             'GameServer/Quest/QuestService': { ensureLoaded: async () => {}, active: () => [] },
+            'GameServer/Bot/AI/PartyFinder': { start: current => assert.equal(current, session) },
             'GameServer/Bot/Population/PopulationService': { requestPhaseScan() {} },
             'GameServer/AfkTrade/AfkTradeService': { deliverNotifications: async () => {} }
         }, { utils: { ...utils, infoWarn: (...args) => { throw new Error(args.join(' ')); } } });

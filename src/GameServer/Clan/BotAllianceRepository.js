@@ -21,7 +21,7 @@ function create({ all, write, inTransaction, generatedBotRow }) {
     return {
         // The serialized writer sees the same affiliations, leaders, siege
         // registrations and war declarations for the decision and the update.
-        reviewBotAlliances(at, social, profileFor, publish) {
+        reviewBotAlliances(at, social, profileFor, publish, advice) {
             let change;
             return inTransaction(() => {
                 const clans = all(`SELECT c.id,c.name,c.level,c.leaderId,c.allyId,c.allyName,c.dissolvingExpiryTime,
@@ -41,7 +41,8 @@ function create({ all, write, inTransaction, generatedBotRow }) {
                     json_extract(state,'$.battle.formerOwners') AS formerOwners FROM castle_sieges`)
                     .map(row => ({ owner: row.owner, registrations: JSON.parse(row.registrations || '{}'),
                         battle: { formerOwners: JSON.parse(row.formerOwners || '[]') } }));
-                const decision = Policy.review({ clans, wars, sieges, social, at });
+                const decision = Policy.review({ clans, wars, sieges, social, at, deferred: advice?.deferred,
+                    resourceThreats: require('./ClanResourceDiplomacy').threats(at) });
                 if (!decision) return null;
                 if (decision.kind === 'quiet') {
                     write('UPDATE bot_alliance_terms SET quietSince=? WHERE clanId=?', [decision.quietSince, decision.clanId]);
@@ -49,6 +50,7 @@ function create({ all, write, inTransaction, generatedBotRow }) {
                 }
                 const { kind, reason, allyId, group, changed } = decision;
                 const joined = kind === 'join', host = group.find(c => c.id === allyId);
+                if (joined && advice && !advice.approve(host, group.at(-1), group.slice(0, -1), reason)) return null;
                 const name = joined ? (host.allyId ? host.allyName : allianceName(host, clans)) : changed[0].allyName;
                 for (const c of changed) {
                     write('UPDATE clans SET allyId=?,allyName=?,allyCrestId=0 WHERE id=?', [joined ? allyId : 0, joined ? name : '', c.id]);

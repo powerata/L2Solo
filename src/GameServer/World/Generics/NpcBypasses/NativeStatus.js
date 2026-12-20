@@ -59,7 +59,7 @@ function hot(session, target, tab) {
         ['Spot detail', s.spot ? `${s.spot.name} / Lv ${s.spot.minLevel}-${s.spot.maxLevel} / density ${s.spot.density}` : 'none']];
     return { ...identity(s), phase: 'active', hp: pct(s.vitals?.hpPct), mp: pct(s.vitals?.mpPct), rows: fields(tab === 'details' ? details : overview) };
 }
-function cold(state, tab) {
+function savedProfile(state, tab) {
     const stats = state.stats || {}, travel = stats.travel, lead = stats.marketLead, wanted = stats.marketWanted;
     const persona = invoke('GameServer/Bot/AI/BotPersona').of(state);
     // The goal over the card the bot holds, its floor and errands.
@@ -71,7 +71,7 @@ function cold(state, tab) {
         ['Travel', travel ? `${travel.reason} -> ${travel.townName || 'field'}` : 'none'],
         ['Market lead', lead ? `${lead.itemName} in ${lead.town} for ${lead.price}` : 'none'],
         ['WTB', wanted?.itemName || (wanted?.itemId ? `Item ${wanted.itemId}` : 'none')],
-        ['Party bonds', `${Object.keys(stats.partyHistory || {}).length} remembered partners`], ['Vitals source', 'Latest background simulation state; Refresh to update']];
+        ['Party bonds', `${Object.keys(stats.partyHistory || {}).length} remembered partners`], ['Vitals source', 'Last saved profile']];
     return { ...identity(state), phase: 'background', hp: savedPercent(state.vitals, 'hp', 'maxHp'),
         mp: savedPercent(state.vitals, 'mp', 'maxMp'), rows: fields(tab === 'details' ? details : overview) };
 }
@@ -98,7 +98,7 @@ async function render(session, open = false) {
                 if (session.actor !== actor || !session.nativeStatusOpen || session.nativeStatusRevision !== revision) return;
                 target = Manager.findSessionByName(view.name);
             }
-            data = (target ? hot(session, target, view.tab) : saved ? cold(saved, view.tab) : null)
+            data = (target ? hot(session, target, view.tab) : saved ? savedProfile(saved, view.tab) : null)
                 || { ...data, name: view.name, phase: 'missing', rows: [], message: 'Character is unavailable. Try Refresh.' };
         }
     } catch (error) {
@@ -150,5 +150,16 @@ function handler(session, parts) {
     } else if (action !== 'refresh') return;
     return render(session);
 }
+// The legacy panel shares the last saved facts with the native inspector
+// when a player asks for a bot that is still being placed.
+handler.openSavedPanel = (session, state) => {
+    const Html = invoke('GameServer/World/Generics/HtmlKit');
+    const profile = savedProfile(state, 'overview');
+    const rows = profile.rows.map(({ label, value }) => [Html.esc(label), Html.esc(value)]);
+    const body = Html.font(Html.esc(profile.name), Html.COLOR.title) + '<br>' +
+        Html.statusTable([['Level', String(profile.level)], ...rows]) + '<br>' +
+        Html.actionFooter([{ label: 'Refresh', command: 'bot-status ' + profile.name }]);
+    session.dataSendToMe(Response.npcHtml(session.actor.fetchId(), Html.page(body, { title: 'Saved Bot Status' })));
+};
 handler.open = open; handler.render = render;
 module.exports = handler;

@@ -8,7 +8,7 @@ const Spots = invoke('GameServer/Bot/Population/SpotProfiles');
 const Risk = invoke('GameServer/Bot/Population/SpotRiskPolicy');
 const Efficiency = invoke('GameServer/Bot/AI/BotHuntEfficiency');
 const Life = invoke('GameServer/Bot/Population/BotLifeState');
-const Protocol = invoke('GameServer/Bot/Population/ColdSimulationProtocol');
+const Protocol = invoke('GameServer/Bot/Population/EconomyProtocol');
 Data.init();
 
 const at = 1800000000000;
@@ -53,7 +53,8 @@ const necro = { classId: 13, level: 45, role: 'mage', maxHp: 932, maxMp: 1489,
         { selfId: 1172, level: 8, passive: false, spell: true, power: 36, mp: 30, hitTime: 1500, reuse: 2500 }
     ] };
 const lizard = Cold.npcCombatStats(Data.npcs.find(row => row.selfId === 784));
-const nativeChoice = invoke('GameServer/Bot/Population/ColdClassPolicy').select(necro,
+const Choices = require('./helpers/attackDecision');
+const nativeChoice = Choices.cold(necro,
     { hp: necro.maxHp, mp: necro.maxMp, cooldowns: {}, time: at, mob: lizard });
 assert.equal(nativeChoice.skill.selfId, 1172);
 const realRotation = Match.coldProfiles(necro, {}, at);
@@ -124,7 +125,7 @@ try {
     }
 } finally { Cold.profileFor = savedProfile; Cold.fightProfile = savedFight; Spots.cache = savedSpots; }
 
-const bow = { role: 'archer', pAtk: 100, pDef: 100, maxHp: 1000, atkSpd: 300,
+const bow = { classId: 9, role: 'archer', pAtk: 100, pDef: 100, maxHp: 1000, atkSpd: 300,
     weaponMask: 32, equipment: { weaponKind: 'Weapon.Bow' }, skills: [] };
 const resistedTarget = { ...target, vulnerabilities: { bowWpnVuln: 0.1 } };
 const bowRatio = Match.soloSurvival([bow], resistedTarget).survivalRatio;
@@ -319,8 +320,12 @@ try {
     const continued = Resolver.resolveSolo({ state: inCombat, spot: easy, elapsedMs: 0, timestamp: at, rng: () => 0.5 });
     assert(continued.debug.attemptedFights > 0, 'a pending fight cannot disappear into pre-fight recovery');
     // The rest after a fight, from a step time with a saved fraction: still whole.
-    const postFight = Resolver.resolveSolo({ state: { ...inCombat, vitals: { ...inCombat.vitals, hp: 20, mp: 0 } },
+    const empty = Resolver.resolveSolo({ state: { ...inCombat, vitals: { ...inCombat.vitals, hp: 20, mp: 0 } },
         spot: easy, elapsedMs: 0, timestamp: at + 0.5, rng: () => 0.5 });
+    assert.equal(empty.debug.wins, 0, 'even one remaining HP does not permit a staff finisher');
+    const postFight = Resolver.resolveSolo({ state: { ...inCombat, vitals: { ...inCombat.vitals, hp: 20, mp: mage.skills[0].mp } },
+        spot: easy, elapsedMs: 0, timestamp: at + 0.5, rng: () => 0.5 });
+    assert.equal(postFight.debug.skillUses, 1, 'the last nuke ends the fight before recovery');
     assert(postFight.events.some(event => event.summary.includes('sat down to recover')), 'the fight left it hurt');
     assert(Number.isSafeInteger(postFight.patch.stats.restUntil), `a post-fight rest deadline is whole milliseconds (${postFight.patch.stats.restUntil})`);
     Cold.npcForSpot = () => ({ ...target, level: 25, selfId: 156, aggressiveInterruption: true,

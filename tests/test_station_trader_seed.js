@@ -17,7 +17,7 @@ const Database = invoke('Database');
 invoke('GameServer/DataCache').init();
 const World = invoke('GameServer/World/World');
 World.user = World.user || { sessions: [], revision: 0 };
-const Seeder = invoke('GameServer/Bot/Population/GeneratedColdSeeder');
+const Seeder = invoke('GameServer/Bot/Population/PopulationSeeder');
 const LifeState = invoke('GameServer/Bot/Population/BotLifeState');
 const SupplierRoles = invoke('GameServer/Bot/Economy/SupplierRoles');
 const Identity = invoke('GameServer/Bot/AI/BotServiceIdentity');

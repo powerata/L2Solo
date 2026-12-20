@@ -23,7 +23,7 @@ const sellGoal = { type: 'sell_inventory', status: 'active', plan: { expectedBen
 
 let clock = 0;
 const at = (ms) => { clock = ms; };
-const lineOf = (ownerId, selfId) => (AfkTrade.findOwnerProjection(ownerId)?.shop?.lines || [])
+const lineOf = (ownerId, selfId) => (AfkTrade.findOwnerShop(ownerId)?.lines || [])
     .find((line) => Number(line.selfId) === selfId && Number(line.count) > 0);
 const review = (ownerId) => BotAfkMarket.reconcile(LifeState.snapshot(ownerId), sellGoal);
 
@@ -66,7 +66,7 @@ async function run() {
         selfId, applicableUnits: 1000, delayHours: 0, availability: { from: clock, until: clock } });
     await BotAfkMarket.listOnBoard({ ...hunting, activity: 'shopping',
         stats: { ...hunting.stats, shopTown: { town: hunting.currentRegion, at: 1 } } }, { now: clock, demandFor });
-    const opened = { shop: AfkTrade.findOwnerProjection(ownerId)?.shop };
+    const opened = { shop: AfkTrade.findOwnerShop(ownerId) };
     assert(opened.shop, 'the bot opens an AFK sell shop');
     const listed = (opened.shop.lines || []).map((line) => [Number(line.selfId), Number(line.price)]);
     assert(listed.length, 'it lists what is worth more on the board than at the NPC');

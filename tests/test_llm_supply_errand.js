@@ -1,8 +1,11 @@
 const assert = require('assert');
 
 require('../src/Global');
-// The errand buys D soulshots from an NPC offer: off by default since T116 (no C4 NPC sells them).
-invoke('GameServer/Bot/Population/PopulationConfig').staticShotsDisabled = false;
+// This dialogue fixture quotes a legacy NPC offer. Global-market worlds
+// always source graded shots from crafters instead, even with reserves on.
+Object.assign(invoke('GameServer/Bot/Population/PopulationConfig'), {
+    speechLanguage: 'ru', globalMarket: false, staticShotsDisabled: false
+});
 
 const BotSupplyErrand = invoke('GameServer/Bot/AI/BotSupplyErrand');
 const BotTownTravel = invoke('GameServer/Bot/AI/BotTownTravel');
@@ -269,9 +272,9 @@ async function main() {
             adena: 100,
             itemName: 'Soulshot: D-grade'
         });
-        assert(affordability.includes('3,400'));
+        assert(affordability.includes('3\u00a0400'));
         assert(affordability.includes('100'));
-        assert(affordability.includes('Transfer Adena'));
+        assert(affordability.includes('Передай Adena'));
     } finally {
         MarketOpportunity.bestSupplyOffer = originals.bestSupplyOffer;
         BotTownTravel.request = originals.request;

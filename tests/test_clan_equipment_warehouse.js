@@ -30,7 +30,7 @@ function seedDatabase() {
     const insertState = seed.prepare(`INSERT INTO bot_life_state(
         characterId, accountName, characterName, level, adena, activity, phase,
         inventorySummary, statsJson, updatedAt
-    ) VALUES (?, 'bot_clan_warehouse', ?, 40, 100000, 'hunting', 'cold', ?, ?, ?)`);
+    ) VALUES (?, 'bot_clan_warehouse', ?, 40, 100000, 'hunting', 'hot', ?, ?, ?)`);
     [4, 15].forEach((classId, index) => {
         const id = 4800001 + index;
         const name = `ClanCrafter${index + 1}`;

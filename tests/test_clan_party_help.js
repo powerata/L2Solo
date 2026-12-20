@@ -50,7 +50,7 @@ const Config = invoke('GameServer/Bot/Population/PopulationConfig');
 const Response = invoke('GameServer/Network/Response');
 const originals = [];
 function stub(object, key, value) { const old = object[key]; originals.push(() => { object[key] = old; }); object[key] = value; }
-const bot = (id, extra = {}) => ({ characterId: id, name: `Bot${id}`, phase: 'cold', activity: 'hunting',
+const bot = (id, extra = {}) => ({ characterId: id, name: `Bot${id}`, phase: 'hot', activity: 'hunting',
     level: 20, spotId: 'safe', vitals: { hp: 500 }, stats: { clanId: 11 }, ...extra });
 let now = 1000000, rows, parties, clanIds, reads, commits, creates, packets;
 // Declared native listener, distinct from the original cold member IDs 1/2/3.
@@ -61,7 +61,7 @@ function reset() {
 }
 const callbacks = {
     async commit(party) { commits++; parties = [party]; return { party, failed: [] }; },
-    async create(members, objective) { creates++; const party = { partyId: 'new', status: 'active',
+    async create(members, objective) { creates++; const party = { partyId: 'new', status: 'hot',
         leaderId: members[0].characterId, memberIds: members.map(m => m.characterId), stats: { objective } };
         parties = [party]; return party; }
 };
@@ -101,14 +101,14 @@ async function run() {
     assert(!Help.hasDue());
 
     reset();
-    parties = [{ partyId: 'existing', status: 'active', leaderId: 2, memberIds: [2, 3], spotId: 'safe', stats: {} }];
+    parties = [{ partyId: 'existing', status: 'hot', leaderId: 2, memberIds: [2, 3], spotId: 'safe', stats: {} }];
     rows[1].party = rows[2].party = { partyId: 'existing' };
     Help.request(1, 11, now); const joined = await Help.processOne(callbacks, now);
     assert.deepStrictEqual(joined.memberIds, [2, 3, 1]); assert.strictEqual(commits, 1); assert.strictEqual(creates, 0);
     assert.strictEqual(packets.length, 1);
 
     reset();
-    parties = [{ partyId: 'existing', status: 'active', leaderId: 2, memberIds: [2, 3], spotId: 'safe', stats: {} }];
+    parties = [{ partyId: 'existing', status: 'hot', leaderId: 2, memberIds: [2, 3], spotId: 'safe', stats: {} }];
     rows[1].party = rows[2].party = { partyId: 'existing' };
     Help.request(1, 11, now);
     await Help.processOne({ ...callbacks, commit: async () => ({ party: null, failed: [rows[0]] }) }, now);
@@ -153,7 +153,7 @@ async function run() {
     assert(Help.observe(2, rows[1], now), 'a member back in the cache and free makes the plea due');
     // A clan help party full when tried takes the requester when a member leaves it.
     reset(); rows.push(bot(4), bot(5), bot(6)); clanIds = [1, 2, 3, 4, 5, 6];
-    parties = [{ partyId: 'existing', status: 'active', leaderId: 2, memberIds: [2, 3, 4, 5, 6], spotId: 'safe', stats: {} }];
+    parties = [{ partyId: 'existing', status: 'hot', leaderId: 2, memberIds: [2, 3, 4, 5, 6], spotId: 'safe', stats: {} }];
     rows.slice(1).forEach(row => { row.party = { partyId: 'existing' }; row.activity = 'grouped'; });
     Help.request(1, 11, now);
     assert.strictEqual(await Help.processOne(callbacks, now), null, 'a full help party takes no one');
@@ -184,7 +184,7 @@ async function run() {
     Help.request(1, 11, now);
     assert.strictEqual(await Help.processOne(callbacks, now), null, 'clan assignments remain protected for requesters');
 
-    reset(); rows[1].level = 60; rows[2].phase = 'hot'; Help.request(1, 11, now);
+    reset(); rows[1].level = 60; rows[2].phase = 'offline'; Help.request(1, 11, now);
     assert.strictEqual(await Help.processOne(callbacks, now), null); assert.strictEqual(creates, 0);
     reset(); rows[1].stats.equipmentPlan = { requiresParty: true }; rows[2].activity = 'shopping'; Help.request(1, 11, now);
     assert.strictEqual(await Help.processOne(callbacks, now), null);
@@ -206,11 +206,12 @@ async function run() {
     reset();
     const Population = invoke('GameServer/Bot/Population/PopulationService');
     const Database = invoke('Database');
-    const Coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
+    const Coordinator = invoke('GameServer/Bot/Population/EconomyCoordinator');
     const Metrics = invoke('GameServer/Bot/Population/PopulationMetrics');
     stub(Population, 'resolving', false); stub(Population, 'partyFormationRunning', false);
     stub(Config, 'enabled', true); stub(Config, 'backgroundPartyEnabled', true);
     stub(Database, 'pending', () => 1);
+    stub(Coordinator, 'ready', true); stub(Coordinator, 'snapshotsLoaded', true);
     stub(Coordinator, 'snapshot', () => ({ ready: true, snapshotsLoaded: true, queue: {} }));
     stub(Metrics, 'currentEventLoopLag', () => 0);
     Help.request(1, 11, now); await Population.helpClanParty(now);

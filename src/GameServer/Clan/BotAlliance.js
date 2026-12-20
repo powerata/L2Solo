@@ -3,6 +3,8 @@ const Policy = require('./BotAlliancePolicy');
 const WarPolicy = require('./ClanWarPolicy');
 const Rules = require('./ClanWarRules');
 const Config = require('./ClanWarConfig');
+const Diplomacy = require('./ClanDiplomacy');
+const consultations = new Diplomacy.Consultations();
 const REVIEW_MS = 60000;
 let running = null, nextReview = 0;
 
@@ -17,8 +19,8 @@ function announce(clans, change) {
     const Response = invoke('GameServer/Network/Response');
     const members = change.memberIds.map(id => clans.findById(id)).filter(Boolean);
     const names = members.filter(c => change.changedIds.includes(c.id)).map(c => c.name).join(', ');
-    const text = change.kind === 'join' ? `${names} joined the alliance ${change.name}.`
-        : `${names} left the alliance ${change.name}.`;
+    const { speech } = require('../Bot/AI/BotSpeechLanguage');
+    const text = speech(change.kind === 'join' ? '{0} joined the alliance {1}.' : '{0} left the alliance {1}.', names, change.name);
     for (const clan of members) {
         const changed = change.changedIds.includes(clan.id);
         for (const session of clans.onlineSessions(clan)) {
@@ -34,10 +36,37 @@ async function review(at) {
     const persona = require('../Bot/AI/BotPersona');
     const outlook = require('./ClanOutlook');
     const social = invoke('GameServer/Clan/ClanSocialRuntime').view;
+    let request, explanation;
+    const keyFor = (host, guest, group, common) => [host.id, host.leaderId, guest.id, guest.leaderId,
+        ...group.map(c => c.id), common].join('/');
+    const advice = Diplomacy.configured() ? {
+        deferred: (host, guest, group, common) =>
+            consultations.lookup(keyFor(host, guest, group, common), at)?.vote?.allowed === false,
+        approve(host, guest, group, reason) {
+            const key = keyFor(host, guest, group, reason === 'common_threat');
+            const entry = consultations.lookup(key, at);
+            if (entry) {
+                explanation = entry.vote?.explanation;
+                return !entry.pending && entry.vote?.allowed !== false;
+            }
+            request = { key, input: { action: 'join', reason, clan: Diplomacy.profile(host, host.traits),
+                partner: Diplomacy.profile(guest, guest.traits), groupSize: group.length,
+                memory: Diplomacy.memory(social, host.id, guest.id, at),
+                partnerMemory: Diplomacy.memory(social, guest.id, host.id, at) } };
+            return false;
+        }
+    } : null;
     const change = await invoke('Database').reviewBotAlliances(at, social, clan => ({
         traits: persona.snapshot(clan.leaderId)?.traits, outlook: outlook.of(clan)
-    }), event => clans.publishAlliance(event));
-    if (change) announce(clans, change);
+    }), event => clans.publishAlliance(event), advice);
+    if (request) consultations.start(request.key, request.input, at);
+    if (change) {
+        announce(clans, change);
+        if (explanation && change.kind === 'join') {
+            const host = clans.findById(change.allyId);
+            if (host) Diplomacy.announce(host, explanation);
+        }
+    }
     return change;
 }
 
@@ -73,11 +102,11 @@ function* requests(director, clan, at) {
     }
 }
 
-function aidRequest(director, clan, plan, at, traits, members, responses) {
+function aidRequest(director, clan, plan, at, traits, members, responses, deferred) {
     if (!clan.allyId || members.length < Config.minMembers) return null;
     for (const { ally, enemy, sighting, revision, trust, losses } of requests(director, clan, at)) {
         const target = director.clans.findById(enemy);
-        if (!target || director.war.view.between(clan.id, enemy).outgoing || responses.get(enemy) === 'withdraw'
+        if (!target || deferred?.(enemy) || director.war.view.between(clan.id, enemy).outgoing || responses.get(enemy) === 'withdraw'
             || !WarPolicy.canDeclare(plan, enemy, at)
             || Rules.declaration({ ...clan, members: clan.members.length }, { ...target, members: target.members.length })) continue;
         const urgency = Math.max(0, Math.min(40, trust + losses * 5 + (traits.commitment ?? 0.5) * 10));

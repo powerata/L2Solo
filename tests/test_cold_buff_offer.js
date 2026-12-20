@@ -11,8 +11,8 @@ const Cold = invoke('GameServer/Bot/Economy/ColdBuffService');
 const Policy = invoke('GameServer/Bot/Economy/BuffServicePolicy');
 const Memory = invoke('GameServer/Social/InteractionMemoryRuntime');
 const { ColdSimulationKernel } = require('../src/GameServer/Bot/Population/ColdSimulationKernel');
-const { ColdSimulationCoordinator } = require('../src/GameServer/Bot/Population/ColdSimulationCoordinator');
-const Protocol = require('../src/GameServer/Bot/Population/ColdSimulationProtocol');
+const { EconomyCoordinator } = require('../src/GameServer/Bot/Population/EconomyCoordinator');
+const Protocol = require('../src/GameServer/Bot/Population/EconomyProtocol');
 const timestamp = 1800000000000;
 const ids = [719400, 719401, 719402, 719403];
 const state = (id, classId, revision) => ({ characterId: id, name: `Buff${id}`, level: 55,
@@ -24,7 +24,7 @@ const state = (id, classId, revision) => ({ characterId: id, name: `Buff${id}`, 
     simulation: { revision } });
 async function run() {
     const world = await createWorld(ids.map(id => ({ id, level: 55 })), 'cold-buff-offer');
-    const mark = invoke('GameServer/Bot/Population/ColdSimulationCoordinator').markDirty;
+    const mark = invoke('GameServer/Bot/Population/EconomyCoordinator').markDirty;
     const assess = Memory.assess;
     const disposers = [];
     const stub = (target, key, fn) => { const saved = target[key]; target[key] = fn; disposers.push(() => { target[key] = saved; }); };
@@ -95,8 +95,8 @@ async function run() {
         await Life.init();
         await Database.execute(['UPDATE bot_life_state SET simulationRevision=42 WHERE characterId=?', [provider.characterId]]);
         Life.acceptLifecycleRow((await Database.execute(['SELECT * FROM bot_life_state WHERE characterId=?', [provider.characterId]]))[0]);
-        invoke('GameServer/Bot/Population/ColdSimulationCoordinator').markDirty = () => true;
-        const coordinator = new ColdSimulationCoordinator();
+        invoke('GameServer/Bot/Population/EconomyCoordinator').markDirty = () => true;
+        const coordinator = new EconomyCoordinator();
         stub(coordinator, 'reviewCommittedEconomy', async state => state);
         stub(Life, 'enqueueEquipmentGoalAdvanceForState', () => null);
         stub(invoke('GameServer/Bot/Population/BotLifeEvents'), 'recordMany', () => null);
@@ -150,7 +150,7 @@ async function run() {
         console.log(`test_cold_buff_offer: native chooser/effects, ${Buffer.byteLength(JSON.stringify(packet))} byte offer, revisions, guarded main purchase and ack passed`);
     } finally {
         for (const restore of disposers.reverse()) restore();
-        invoke('GameServer/Bot/Population/ColdSimulationCoordinator').markDirty = mark;
+        invoke('GameServer/Bot/Population/EconomyCoordinator').markDirty = mark;
         Memory.assess = assess;
         await world.close();
     }

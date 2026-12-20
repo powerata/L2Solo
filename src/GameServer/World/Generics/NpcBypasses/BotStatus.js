@@ -12,7 +12,7 @@ function botStatus(session, parts) {
         if (!current()) return;
         session.botStatusName = target?.actor?.fetchName() || saved?.name || saved?.characterName || name || '';
         if (session.nativeStatusVersion === 1) return invoke('GameServer/World/Generics/NpcBypasses/NativeStatus').open(session, session.botStatusName);
-        if (saved) return BotManager.renderColdBotStatusPanel(session, saved);
+        if (saved) return invoke('GameServer/World/Generics/NpcBypasses/NativeStatus').openSavedPanel(session, saved);
         return BotManager.renderBotStatusPanel(session, target);
     };
     let targetSession = null;
@@ -21,10 +21,10 @@ function botStatus(session, parts) {
         targetSession = BotManager.findSessionByName(name);
         if (!targetSession) {
             const LifeState = invoke('GameServer/Bot/Population/BotLifeState');
-            return LifeState.findByName(name).then((coldState) => {
+            return LifeState.findByName(name).then((saved) => {
                 if (!current()) return;
                 const active = BotManager.findSessionByName(name);
-                if (active || coldState) return show(active, active ? null : coldState);
+                if (active || saved) return show(active, active ? null : saved);
                 const SystemMessage = invoke('GameServer/Network/Response/SystemMessage');
                 session.dataSendToMe(SystemMessage.text(`Bot "${String(name).slice(0, 32)}" not found.`));
             });

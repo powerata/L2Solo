@@ -296,13 +296,13 @@ Potions.tryUseInCombat = () => false;
     // Both an in-flight reservation and a new cast after the leader dies must remain visible.
     for (const effect of ['sleep', 'fear']) {
         for (const dieBeforeCast of [false, true]) {
-            const { bot, own, enemy } = setup();
+            const { bot, own, enemy } = setup({ classId: 13 });
             const leader = session(actor(nextId++), { accountId: 'human' });
             own.partyCompanion = true; own.followPlayerSession = leader;
             const ally = session(actor(nextId++), { partyCompanion: true, followPlayerSession: leader });
             World.insertUser(leader); World.insertUser(ally);
             World.refreshPartyMemberships([own]);
-            bot.skills = [{ fetchSelfId: () => 1069, fetchSkillType: () => Rules.EFFECT,
+            bot.skills = [{ fetchSelfId: () => effect === 'sleep' ? 1069 : 1169, fetchSkillType: () => Rules.EFFECT,
                 fetchTargetKind: () => 'enemy', fetchSemantic: () => ({ effect, effectType: 'debuff', sourceTarget: 'one' }),
                 fetchDistance: () => 900, fetchConsumedMp: () => 10 }];
             Threats.record(bot, enemy, now);

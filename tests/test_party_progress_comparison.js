@@ -72,7 +72,7 @@ const spots = [
 ];
 const row = (adena, shots = 0) => ({ kills: 100, exp: 100, adena, loot: 0, shots, potions: 0, deaths: 0 });
 let gates = 0, builds = 0;
-const state = { characterId: 990130, level: 20, adena: 0, spotId: 'peer', phase: 'cold', activity: 'hunting',
+const state = { characterId: 990130, level: 20, adena: 0, spotId: 'peer', phase: 'hot', activity: 'hunting',
     loc: { locX: 0, locY: 0 }, inventory: {}, vitals: { hp: 100, mp: 100, maxMp: 100 },
     stats: { classId: 0, role: 'dps', wishFocus: ['power:1:7', 0, 5000], wishSections: { affordAt: { at: 5000, kind: 'focus' } }, money: [1000, .001, 0, 5000],
         partyRequest: { priority: 'required', spotId: 'peer', reason: 'gear_acquisition' } } };
@@ -273,7 +273,7 @@ assert.equal(Hunt.sampledRows(sampled, at, 'solo').length, 1, 'joining does not 
 assert.equal(Hunt.sampledRows(sampled, at, 'party').length, 1);
 assert.equal(Hunt.buffPurchaseCost({ stats: { huntClock: { at: at - 1 }, lastBuffServicePurchase: { at, price: 100 } } }, at), 100);
 assert.equal(Hunt.buffPurchaseCost({ stats: { huntClock: { at }, lastBuffServicePurchase: { at, price: 100 } } }, at), 0);
-assert(Match.damageRate([{ pAtk: 100, atkSpd: 300, role: 'dps', skills: [], equipment: {} }])
-    < Match.damageRate([{ pAtk: 120, atkSpd: 300, role: 'dps', skills: [], equipment: {} }]),
+assert(Match.damageRate([{ classId: 0, pAtk: 100, atkSpd: 300, role: 'dps', skills: [], equipment: {} }])
+    < Match.damageRate([{ classId: 0, pAtk: 120, atkSpd: 300, role: 'dps', skills: [], equipment: {} }]),
     'buff evaluation uses the same native attack envelope as survival');
 console.log('PASS solo/party clocks, equipment ETA, fees, random loot, consumables, clan assignment boundary and sample retention');

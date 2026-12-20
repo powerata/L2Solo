@@ -2,24 +2,12 @@ const { speech: botText, intentText } = require('./BotSpeechLanguage');
 const refreshPartyMemberships = require('../../World/PartyMembershipPublication');
 const PartyRewardMath = invoke('GameServer/Actor/PartyRewardMath');
 
-const pending = new Map();
-
 function isJoinRequest(text) {
     return /\b(?:can|could|may)\s+i\s+join(?:\s+(?:you\s+guys|you|(?:your|the|this)\s+(?:party|group|team)))?\b|\b(?:let|add|take|invite)\s+me\s+(?:join|into|to)\s+(?:your|the|this)\s+(?:party|group|team)\b|\bcan\s+i\s+party\s+with\s+you\b/i.test(intentText(text));
 }
 
 function actorId(subject) {
     return Number(subject?.actor?.fetchId?.() || subject?.characterId || subject?.id || 0);
-}
-
-function playerLocation(playerSession) {
-    const actor = playerSession?.actor;
-    if (!actor) return null;
-    return {
-        locX: actor.fetchLocX(),
-        locY: actor.fetchLocY(),
-        locZ: actor.fetchLocZ()
-    };
 }
 
 function partyIdFor(target) {
@@ -30,23 +18,23 @@ function partyIdFor(target) {
 function rejection(reason, extra = {}) {
     const replies = {
         player_unavailable: botText("I cannot add you while you are dead or offline."),
-        player_party_not_empty: botText("You already have a bot party. Make room before taking over our group."),
+        player_party_not_empty: botText("You already have a bot party. Leave it before joining our hunt."),
         target_not_in_autonomous_party: botText("I am not in an autonomous party you can join."),
         party_not_available: botText("Our party is not available anymore."),
-        invalid_party_roster: botText("Our roster is not in a safe state to hand over."),
+        invalid_party_roster: botText("There is no room in this party."),
         party_roster_changed: botText("Our roster changed while we were deciding. Ask again."),
-        party_member_unavailable: botText("One of us is unavailable, so we cannot hand over the party safely."),
+        party_member_unavailable: botText("One of us is unavailable."),
         party_member_already_attached: botText("One of us already joined another leader."),
-        party_special_operation: botText("We are committed to a special operation and cannot change leaders now."),
+        party_special_operation: botText("We are committed to a special operation."),
         party_busy: botText("We are in the middle of a special operation. Ask again later."),
         level_mismatch: botText("The level spread is too wide for everyone to share experience, so we will pass."),
         relationship_hostile: botText("Someone in the party does not trust you enough to accept."),
         recently_abandoned: botText("Someone in the party remembers being abandoned. Not this time."),
-        activation_failed: botText("We agreed, but the whole party could not reach you safely."),
+        composition: botText("We need a different lineup for this spot."),
         party_changed: botText("The party changed while we were deciding. Ask again."),
         member_changed: botText("One of us changed state while we were deciding. Ask again."),
         party_membership_changed: botText("Our roster changed while we were deciding. Ask again."),
-        persistence_failed: botText("We could not transfer party ownership safely. Ask again in a moment.")
+        persistence_failed: botText("We could not confirm the hunt. Ask again in a moment.")
     };
     return {
         ok: false,
@@ -127,116 +115,88 @@ async function evaluate(playerSession, party, states) {
             const availability = hotSession?.actor
                 ? BotAvailability.evaluate(playerSession, hotSession, { loadMemory: false })
                 : BotAvailability.evaluateState(playerSession, state, { loadMemory: false });
-            const refusal = availability.relationshipReason === 'relationship_hostile' ? 'relationship_hostile'
-                : BotAvailability.socialRefusal(availability.memory, Date.now());
+            const refusal = availability.relationshipReason || BotAvailability.socialRefusal(availability.memory)
+                || (BotSocialMemory.recentlyAbandoned(availability.memory, Date.now()) ? 'recently_abandoned' : null);
             if (refusal) return rejection(refusal, { refusingMemberId: state.characterId });
         }
     }
     return { ok: true, reason: clanmate ? 'same_clan' : 'party_accepts', clanmate };
 }
 
-function sessionsForParty(party) {
-    const Manager = invoke('GameServer/Bot/BotManager');
-    return party.memberIds.map((memberId) => Manager.findSessionById(Number(memberId)));
-}
-
-async function loadStates(party) {
-    if (!party?.memberIds?.length) return [];
-    return invoke('GameServer/Bot/Population/BotLifeState').statesByIds(party.memberIds);
-}
-
-async function perform(playerSession, target, source) {
-    const partyId = partyIdFor(target);
-    if (!partyId) return rejection('target_not_in_autonomous_party');
+// Player requests and offers from a bot use the same live admission check.
+// Nothing is reserved while the client is deciding. Recheck on acceptance.
+async function check(playerSession, target, expected = null) {
+    const Hunt = require('../../Clan/PlayerClanParty');
     const Parties = invoke('GameServer/Bot/Population/BackgroundPartyState');
     const Life = invoke('GameServer/Bot/Population/BotLifeState');
-    const Companion = invoke('GameServer/Bot/AI/PartyCompanionService');
-    let party = Parties.find(partyId);
-    let states = await loadStates(party);
-    let policy = await evaluate(playerSession, party, states);
+    const partyId = partyIdFor(target);
+    if (!partyId) return rejection('target_not_in_autonomous_party');
+    const actor = playerSession?.actor;
+    if (!actor || playerSession.characterLeaving || actor.isDead() || playerSession.activeTrade
+        || playerSession.pendingActorTeleport || playerSession.playerAutopilot) return rejection('player_unavailable');
+    const party = Parties.find(partyId);
+    if (!party || !party.memberIds.includes(actorId(target)) || (expected && (expected.partyId !== partyId
+        || expected.leaderId !== party.leaderId || expected.roster !== party.memberIds.join(',')))) return rejection('party_changed');
+    if (!Hunt.hasRoom(party, 0)) return rejection('party_not_available');
+    if (!invoke('GameServer/Bot/AI/PartyCompanionService').canJoinClanParty(playerSession)) return rejection('player_party_not_empty');
+    const cold = party.status === 'active';
+    const owner = cold ? null : Hunt.leader(party, 0);
+    if (!cold && (!owner || owner.actor.isDead())) return rejection('party_not_available');
+    const rosterKey = party.memberIds.join(',');
+    const loot = Hunt.lootMode(party, owner);
+    if (expected?.loot != null && expected.loot !== loot) return rejection('party_changed');
+    const states = party.memberIds.map(id => Life.cachedState(id));
+    const policy = await evaluate(playerSession, party, states);
     if (!policy.ok) return policy;
+    if (playerSession.actor !== actor || playerSession.characterLeaving || Parties.find(partyId) !== party
+        || party.memberIds.join(',') !== rosterKey || Hunt.lootMode(party, owner) !== loot
+        || (cold ? party.status !== 'active' : Hunt.leader(party, 0) !== owner) || !Hunt.hasRoom(party, 0)
+        || invoke('GameServer/Bot/Population/HotPartyLifecycle').pending.has(partyId)) return rejection('party_changed');
+    const roster = cold ? null : invoke('GameServer/Bot/AI/HotBackgroundParty').roster(owner);
+    const Admission = require('../Population/GuestPartyAdmission');
+    if (!Admission.admit(party, Admission.liveState(playerSession), cold ? states : roster.map(Admission.liveState), Date.now(), true))
+        return rejection('composition');
+    return { ok: true, party, owner, roster, actor, rosterKey, loot };
+}
 
-    if (party.status === 'active') {
-        const activation = await invoke('GameServer/Bot/Population/HotPartyLifecycle').activate(
-            partyId,
-            'player_party_takeover',
-            { playerLoc: playerLocation(playerSession), forceNearPlayer: true, raidFanout: false }
-        );
-        if (!activation?.ok) return rejection('activation_failed', { detail: activation?.reason || null });
-    }
-
-    await Life.settleWrites(party.memberIds);
-    party = Parties.find(partyId);
-    states = await loadStates(party);
-    policy = await evaluate(playerSession, party, states);
-    if (!policy.ok) return policy;
-    if (party.status !== 'hot') return rejection('party_changed');
-
-    const sessions = sessionsForParty(party);
-    const runtimeValidation = Companion.canAttachRoster(playerSession, sessions, {
-        expectedBackgroundPartyId: partyId
-    });
-    if (!runtimeValidation.ok) return rejection(runtimeValidation.reason);
-
-    const persisted = await invoke('Database').takeOverBackgroundParty({
-        partyId,
-        expectedPartyRevision: party.revision,
-        playerId: actorId(playerSession),
-        source,
-        members: states.map((state) => ({
-            characterId: state.characterId,
-            expectedRevision: Number(state.simulation?.revision || 0),
-            expectedUpdatedAt: state.updatedAt
-        }))
-    });
-    if (!persisted?.ok) return rejection(persisted?.reason || 'persistence_failed');
-
-    const acceptedParty = Parties.acceptRow(persisted.party);
-    const acceptedStates = persisted.rows.map((row) => Life.acceptLifecycleRow(row));
-    const attached = Companion.attachRoster(playerSession, sessions, {
-        expectedBackgroundPartyId: partyId,
-        lifeStates: acceptedStates,
-        distribution: Companion.distributionForLeader(playerSession)
-    });
-    if (!attached.ok) {
-        utils.infoWarn('BotParty', 'persisted party takeover could not attach runtime roster party=%s reason=%s', partyId, attached.reason);
+async function request({ playerSession, target, source = 'player_request', expected = null } = {}) {
+    try {
+        let checked = await check(playerSession, target, expected);
+        if (!checked.ok) return checked;
+        // A listing or pending invitation never spawns the group. Once both
+        // sides agree, publish it on its own ground, then verify the live roster.
+        if (!checked.owner) {
+            const { party, actor, rosterKey, loot } = checked;
+            const snapshot = { partyId: party.partyId, leaderId: party.leaderId, roster: rosterKey, loot };
+            const spawned = await invoke('GameServer/Bot/Population/HotPartyLifecycle').activate(party.partyId, 'party_invite');
+            if (!spawned.ok || playerSession.actor !== actor || playerSession.characterLeaving) return rejection('party_changed');
+            checked = await check(playerSession, target, snapshot);
+            if (!checked.ok) return checked;
+            if (!checked.owner) return rejection('party_not_available');
+        }
+        const { party, owner, actor, roster } = checked;
+        const Hunt = require('../../Clan/PlayerClanParty');
+        if (actor !== playerSession.actor || invoke('GameServer/Bot/Population/BackgroundPartyState').find(party.partyId) !== party
+            || party.memberIds.join(',') !== checked.rosterKey || Hunt.leader(party, 0) !== owner
+            || Hunt.lootMode(party, owner) !== checked.loot)
+            return rejection('party_changed');
+        const reply = Hunt.join(playerSession, null,
+            { partyId: party.partyId, partyLeaderId: party.leaderId });
+        if (playerSession.playerClanParty?.partyId !== party.partyId) return rejection('party_changed', { reply });
+        const Social = invoke('GameServer/Bot/AI/BotSocialMemory');
+        for (const bot of roster) if (!bot.playerAutopilot && !bot.playerClanParty)
+            Social.recordEvent(playerSession, bot, 'party_formed', source);
+        const replyText = Hunt.near(actor, owner.actor)
+            ? botText("Welcome! Follow {0}, we are still hunting here.", owner.actor.fetchName())
+            : botText("Meet our leader at {0}, {1}.", owner.actor.fetchLocX(), owner.actor.fetchLocY());
+        return { ok: true, applied: true, reason: 'joined_hunt', partyId: party.partyId, reply: replyText };
+    } catch (error) {
+        utils.infoWarn('BotParty', 'join failed: %s', error.message);
         return rejection('persistence_failed');
     }
-
-    const Social = invoke('GameServer/Bot/AI/BotSocialMemory');
-    sessions.forEach((session) => Social.recordEvent(playerSession, session, 'party_formed', source));
-    if (invoke('GameServer/Bot/Population/PopulationConfig').developerDiagnostics === true) console.info('BotParty :: player %s took over party %s members=%d source=%s',
-        playerSession.actor.fetchName?.() || actorId(playerSession), partyId, sessions.length, source);
-    return {
-        ok: true,
-        applied: true,
-        reason: policy.clanmate ? 'same_clan_party_taken_over' : 'party_taken_over',
-        reply: policy.clanmate
-            ? botText("Of course. Clan comes first—you are leading now.")
-            : botText("All right. You are leading now; let us keep moving."),
-        partyId: acceptedParty.partyId,
-        count: sessions.length,
-        clanmate: policy.clanmate
-    };
 }
 
-function request({ playerSession, target, source = 'player_request' } = {}) {
-    const partyId = partyIdFor(target);
-    if (!partyId) return Promise.resolve(rejection('target_not_in_autonomous_party'));
-    if (playerSession) playerSession.partyTakeoversPending = (playerSession.partyTakeoversPending || 0) + 1;
-    const current = pending.get(partyId) || Promise.resolve();
-    const run = current.catch(() => {}).then(() => perform(playerSession, target, source))
-        .catch((error) => {
-            utils.infoWarn('BotParty', 'party takeover failed party=%s: %s', partyId, error.message || error);
-            return rejection('persistence_failed');
-        });
-    pending.set(partyId, run);
-    return run.finally(() => {
-        if (playerSession) playerSession.partyTakeoversPending--;
-        if (pending.get(partyId) === run) pending.delete(partyId);
-    });
-}
-
+// Older saves may still contain an inherited roster. Only its release uses takeover ownership.
 function restorationTarget(playerSession, companionSessions = []) {
     const playerId = actorId(playerSession);
     if (!playerId || companionSessions.length < 2) return null;
@@ -258,10 +218,6 @@ async function restoreAutonomousParty({ partyId, playerId, companionSessions = [
     const Life = invoke('GameServer/Bot/Population/BotLifeState');
     const party = Parties.acceptRow(restored.party);
     const states = restored.rows.map((row) => Life.acceptLifecycleRow(row));
-    const Coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
-    states.filter((state) => state.phase === 'cold').forEach((state) => {
-        Coordinator.markDirty?.(state, { reason: 'player_party_restored', critical: true });
-    });
     const statesById = new Map(states.map((state) => [Number(state.characterId), state]));
     const changedSessions = [];
     companionSessions.forEach((session) => {
@@ -269,17 +225,16 @@ async function restoreAutonomousParty({ partyId, playerId, companionSessions = [
         const state = statesById.get(id);
         if (!state) return;
         session.coldLifeState = state;
-        session.hotBackgroundPartyId = state.phase === 'hot' ? party.partyId : null;
-        session.plan = state.phase === 'hot' ? 'hunting' : session.plan;
-        session.backgroundPartyReturn = state.phase === 'hot' && party.spotId
+        session.hotBackgroundPartyId = party.partyId;
+        session.plan = 'hunting';
+        session.backgroundPartyReturn = party.spotId
             ? { partyId: party.partyId, spotId: party.spotId }
             : undefined;
         changedSessions.push(session);
     });
     refreshPartyMemberships(changedSessions, invoke);
     changedSessions.forEach((session) => {
-        const state = statesById.get(actorId(session));
-        if (state.phase === 'hot' && session.actor) {
+        if (session.actor) {
             invoke('GameServer/Bot/BotAI').wakeup(session, { urgent: true });
         }
     });
@@ -290,11 +245,12 @@ async function restoreAutonomousParty({ partyId, playerId, companionSessions = [
 
 module.exports = {
     request,
+    check,
     evaluate,
     isJoinRequest,
     partyIdFor,
     activeCompetition,
+    specialOperation,
     restorationTarget,
-    restoreAutonomousParty,
-    pending
+    restoreAutonomousParty
 };

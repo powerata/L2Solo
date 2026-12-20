@@ -34,6 +34,9 @@ function assignments(snapshot, living) {
         const context = { self: provider, tankId: snapshot.tankId, hunt: snapshot.hunt, focus,
             raid: snapshot.mode === 'raid' };
         for (const skill of known(provider, 'buff')) {
+            // A sustained toggle can be switched on in combat. Requiring it
+            // before a pull can spend every turn toggling the same stance.
+            if (skill.rule.operateType === 'toggle') continue;
             if (!canProvide(provider, skill) || !usable(provider, skill)
                 || manaCost(provider, skill) + budget > provider.maxMp) continue;
             const key = family(skill);

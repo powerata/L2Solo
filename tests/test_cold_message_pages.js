@@ -1,6 +1,6 @@
 const assert = require('assert');
 const { collectionPages, PAGE_BYTES } = require('../src/GameServer/Bot/Population/ColdMessagePages');
-const Protocol = require('../src/GameServer/Bot/Population/ColdSimulationProtocol');
+const Protocol = require('../src/GameServer/Bot/Population/EconomyProtocol');
 
 const rows = Array.from({ length: 130 }, (_, id) => ({ id, text: 'мир🙂'.repeat(900) }));
 const pages = collectionPages('snapshot_page', 'test', { rows }, 'fixed');

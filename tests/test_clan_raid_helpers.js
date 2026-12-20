@@ -16,7 +16,7 @@ const fixture = require('./fixtures/raid_priority_world.json'), timestamp = Date
 const core = fixture.expected.map(id => {
     const row = fixture.members.find(s => s.characterId === id);
     return { ...row, characterId: id, classId: row.stats.classId, clanId: 77, level: id === 2006587 ? 50 : row.level,
-        phase: 'cold', activity: 'hunting', partyId: null, party: {}, adena: 100000000,
+        phase: 'hot', activity: 'hunting', partyId: null, party: {}, adena: 100000000,
         stats: { ...row.stats, clanId: 77, money: [100000000,0,0,0], coldCombat: { ...row.captured,
             skills: Combat.skillSnapshotsFromRecords(row.skills.map(([selfId,level]) => ({selfId,level}))) } },
         inventory: Life.inventorySummaryFromItems(row.items) };
@@ -81,32 +81,9 @@ const retained = Raid.assessment(clan([...core, ...helpers].reverse()), spot, { 
 assert.deepEqual(retained.eligible.filter(s => !marker.coreMemberIds.includes(s.characterId)).map(s => s.characterId),
     marker.memberIds.filter(id => !marker.coreMemberIds.includes(id)), 'revalidation preserves helper party membership');
 const Forecast = require('../src/GameServer/Bot/Population/RaidCombatAssessment');
-const Resolver = invoke('GameServer/Bot/Population/BackgroundResolver');
 const preparedGroups = Expedition.groups(marker).map(ids => Forecast.prepared(owned.filter(s => ids.includes(s.characterId)), timestamp));
 assert(preparedGroups.every(group => group.ready));
-const combatAt = Math.max(...preparedGroups.map(group => group.at));
-const fighters = preparedGroups.flatMap(group => group.states);
-const npc = Data.npcs.find(npc => npc.selfId === fixture.bossId);
-const mob = { ...Combat.npcCombatStats(npc), maxHp: 1000000000, raidBossMaxHp: 1000000000 };
-const fight = count => Resolver.resolvePartyFight({ members: fighters.slice(0, count), spot,
-    targetNpcId: fixture.bossId, timestamp: combatAt, rng: () => .5, sharedEncounter: true, encounterKey: 'raid:budget',
-    encounter: { version: 1, key: 'raid:budget', hp: mob.maxHp, mob, at: combatAt, slices: 1 } });
-for (const count of [9, 18, 27, 36, 40]) {
-    const result = fight(count);
-    assert.equal(result.debug.durationMs, 15000, `${count} participants receive a whole combat interval`);
-    assert(!result.debug.actionBound);
-    assert(result.debug.actions > 96, 'raid actions no longer share one ordinary-party allowance');
-    assert(result.members.every(member => member.actions > 0), 'later helper parties receive turns too');
-}
-const Formulas = invoke('GameServer/Formulas');
-const originalAttackMs = Formulas.normalAttackMs;
-try {
-    Formulas.normalAttackMs = () => 1;
-    const fast = fight(40);
-    assert(fast.debug.actionBound, 'a pathological rotation still has a finite action bound');
-    assert.equal(fast.debug.actions, fast.debug.actionLimit);
-    assert(fast.debug.durationMs < 15000);
-} finally { Formulas.normalAttackMs = originalAttackMs; }
+assert.equal(preparedGroups.flatMap(group => group.states).length, 40);
 const helperHealer = { ...owned.find(s => s.characterId === helper.characterId), classId: 16,
     stats: { ...owned.find(s => s.characterId === helper.characterId).stats, classId: 16 } };
 assert.equal(Casualty.disposition(helperHealer, { previousDamageCasualties: 50 }), 'continue');
@@ -121,39 +98,13 @@ const tooHigh = helpers.map(s => ({ ...s, level: spot.avgLevel+9 }));
 assert.equal(Raid.assessment(clan([...core,...tooHigh]), spot, null, input).reason, 'raid_fight_too_long');
 const foreign = helpers.map(s => ({ ...s, clanId: 88 }));
 assert.equal(Raid.assessment(clan([...core,...foreign]), spot, null, input).reason, 'raid_fight_too_long');
-const Recovery = require('../src/GameServer/Clan/ClanRaidHelperRecovery');
-const ColdCombat = invoke('GameServer/Bot/Population/BackgroundResolver').combat;
-const controller = { profile: { level: 50, mAtk: 1000, skills: [{ selfId: 1201, level: 1, mp: 1, spell: true }] },
-    vitals: { hp: 100, mp: 100 } };
-const guarded = { raidMinionCount: 1, level: 50, mDef: 100 };
-assert(ColdCombat.coldRaidControlCapacity([controller], guarded) > 0);
-controller.vitals.hp = 0;
-assert.equal(ColdCombat.coldRaidControlCapacity([controller], guarded), 0, 'fallen helpers provide no imaginary minion control');
-const nativeHelper = owned.find(s => s.characterId === helper.characterId);
-const profile = Combat.profileFor(nativeHelper, timestamp);
-const dead = { ...nativeHelper, vitals: { hp: 0, maxHp: profile.maxHp, mp: 0, maxMp: profile.maxMp } };
-const first = Recovery.recover(marker, [core[0],dead], timestamp).get(dead.characterId);
-assert.equal(first.nextResolveAt, timestamp + Recovery.RESTART_MS);
-const waiting = { ...dead, stats: first.patch.stats };
-const recovered = Recovery.recover(marker, [core[0],waiting], first.nextResolveAt);
-assert.equal(recovered.size, 1, 'helper recovery never rests/heals the core for free');
-const restarted = recovered.get(dead.characterId);
-assert.equal(restarted.patch.clearDeathExperience, 'restart_to_town');
-assert(restarted.patch.vitals.hp > 0);
-let returning = { ...waiting, ...restarted.patch }, previousAt = first.nextResolveAt, at = restarted.nextResolveAt;
-for (let step = 0; step < 20 && returning.stats.raidHelperRecovery; step++) {
-    const rested = Recovery.recover(marker, [{ ...returning, timing: { ...returning.timing, lastResolvedAt: previousAt } }], at).get(dead.characterId);
-    returning = { ...returning, ...rested.patch };
-    previousAt = at; at = Math.max(at + 15000, rested.nextResolveAt);
-}
-assert.equal(returning.stats.raidHelperRecovery, null, 'native rest and preparation return the helper to combat');
 const RaidCombat = require('../src/GameServer/Bot/AI/PartyRaidCombat');
 const mainTank = { actor: { fetchId: () => core.find(s => Raid.raidRole(s) === 'tank').characterId, fetchClassId: () => 4 } };
 const helperTank = { actor: { fetchId: () => helper.characterId, fetchClassId: () => 4 } };
 assert.equal(RaidCombat.mainRaidTank([helperTank,mainTank], { leaderId: helper.characterId, stats: { objective: { fullRoster: marker } } }), mainTank);
 const lifecycle = require('node:child_process').spawnSync(process.execPath, ['--require', require.resolve('./helpers/databaseIsolation'),
     require.resolve('./test_clan_full_raid_roster'), '--helpers'], { stdio: 'inherit', env: process.env });
-assert.equal(lifecycle.status, 0, 'the expanded native roster passes atomic cold/hot opening and single reward regressions');
+assert.equal(lifecycle.status, 0, 'the expanded native roster passes atomic live opening and single reward regressions');
 const forming = require('node:child_process').spawnSync(process.execPath, ['--require', require.resolve('./helpers/databaseIsolation'),
     require.resolve('./test_clan_full_raid_roster'), '--forms'], { stdio: 'inherit', env: process.env });
 assert.equal(forming.status, 0, 'an expedition of forty far members forms through the worker');

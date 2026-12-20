@@ -50,8 +50,7 @@ ShotStock.usePolicy = () => ({ usePerHour: 1 });
 
 const SPOT = { id: 'hunt-tables-dummy', npcEntries: [], avgLevel: 1 };
 
-// The dummy shows the class policy (ColdClassPolicy, which reads the
-// target's max HP) the typical mob's HP of its level; its own HP never ends.
+// The dummy exposes a typical mob's max HP to AttackFacts while its own HP never runs out.
 // It is a living target of no race and no weakness: the model applies a real
 // mob's terms (HuntModel.mobHour: the matchup's modifier) and, for an undead
 // one, the rotation measured on an undead dummy (undeadMul: its undead-only

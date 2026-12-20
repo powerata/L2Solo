@@ -27,7 +27,7 @@ async function main() {
             await q(`INSERT INTO characters(id,username,name,classId,race,level,maxHp,maxMp,sex,face,hair,hairColor,locX,locY,locZ)
                 VALUES(?,'bot_pop_strategy_native',?,?,0,35,500,250,0,0,0,0,83400,148600,-3400)`, [id, `Strategy${index}`, classId]);
             await q(`INSERT INTO bot_life_state(characterId,accountName,characterName,level,adena,activity,phase,inventorySummary,statsJson,updatedAt)
-                VALUES(?,'bot_pop_strategy_native',?,35,100000,'hunting','cold',?,?,1)`, [id, `Strategy${index}`,
+                VALUES(?,'bot_pop_strategy_native',?,35,100000,'hunting','hot',?,?,1)`, [id, `Strategy${index}`,
                 JSON.stringify({ 57: { selfId: 57, amount: 100000 } }), JSON.stringify({ generatedCold: true, classId })]);
         }
         await Life.init();

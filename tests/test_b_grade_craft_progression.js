@@ -479,7 +479,7 @@ if (isMainThread) {
     const workerCheck = new Promise((resolve, reject) => {
         const worker = new Worker(__filename, { workerData: {
             npcPriceRows: invoke('GameServer/Bot/Economy/BotMarketPricing').npcPriceRows(),
-            workerPath: path.resolve(__dirname, '../src/GameServer/Bot/Population/ColdSimulationWorker.js'),
+            workerPath: path.resolve(__dirname, '../src/GameServer/Bot/Population/EconomyWorker.js'),
             sharedGeodata: Geodata.sharedDescriptor(), workerEpoch: 'b-grade-craft-test' } });
         const timer = setTimeout(() => { worker.terminate(); reject(Error('B craft worker timed out')); }, 60000);
         worker.on('message', message => {

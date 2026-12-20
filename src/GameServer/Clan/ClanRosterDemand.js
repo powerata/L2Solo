@@ -138,7 +138,7 @@ function discoveryOptions(options) {
         craftProviders: options.craftProviders, spoilCapable: true, spoilProviders: undefined, ignoreExistingPlan: true };
 }
 function ownedSpoilCapability(clan, member, plan = null) {
-    if (!member || member.phase !== 'cold' || member.recruitmentReserved || member.stats?.tradeMeeting || member.stats?.playerPartyTakeover) return false;
+    if (!member || member.phase !== 'hot' || member.recruitmentReserved || member.stats?.tradeMeeting || member.stats?.playerPartyTakeover) return false;
     const demand = clan.state?.recruitmentDemand;
     const owner = demand?.ownerSection ? clan.state?.[demand.ownerSection] : null;
     const active = goal => goal?.type === 'equipment' && goal.status !== 'completed' && goal.controlledBy !== 'player';
@@ -210,7 +210,7 @@ function economicTeam(clan, plan, requirements, prospects, knowledge, raidTeam =
         neededKinds: [...new Set([...(raidTeam?.neededKinds || []), ...source.requirements.map(row => row.kind)])], reason: 'economic_capability_missing' };
 }
 function ownAvailable(clan) {
-    return clan.members.filter(value => value.phase === 'cold' && !value.recruitmentReserved
+    return clan.members.filter(value => value.phase === 'hot' && !value.recruitmentReserved
         && !value.stats?.tradeMeeting && !value.stats?.playerPartyTakeover && (!value.partyId || Number(value.stats?.clanPartyObjective?.clanId) === Number(clan.id)));
 }
 function retainedEconomicProspects(prospects, requirements = [], raidIds = []) {

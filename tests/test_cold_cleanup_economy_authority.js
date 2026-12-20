@@ -6,7 +6,7 @@ const Afk = invoke('GameServer/AfkTrade/AfkTradeService');
 const Market = invoke('GameServer/Bot/Economy/BotAfkMarketService');
 const Population = invoke('GameServer/Bot/Population/PopulationService');
 const Town = invoke('GameServer/Bot/Economy/MarketTownPolicy');
-const { ColdSimulationCoordinator } = require('../src/GameServer/Bot/Population/ColdSimulationCoordinator');
+const { EconomyCoordinator } = require('../src/GameServer/Bot/Population/EconomyCoordinator');
 const id = 730062, restores = [];
 function stub(object, key, value) { const original = object[key]; restores.push(() => object[key] = original); object[key] = value; }
 (async () => {
@@ -28,7 +28,7 @@ function stub(object, key, value) { const original = object[key]; restores.push(
         await Afk.openBotRecords(id, 'buy_ad', [{ storeType: Afk.BUY, town: 'Dion',
             lines: [{ selfId: 1458, name: 'Crystal: D-Grade', count: 2, price: 1500, enchant: 0, stackable: true, intent }] }]);
         const standing = Afk.ownerRecords(id).find(row => row.kind === 'buy_ad');
-        const coordinator = new ColdSimulationCoordinator();
+        const coordinator = new EconomyCoordinator();
         coordinator.population = { realPlayerSessions: () => [],
             prepareInventoryCleanupProposal: (...args) => Population.prepareInventoryCleanupProposal(...args) };
         const acks = [];

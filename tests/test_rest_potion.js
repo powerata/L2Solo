@@ -15,6 +15,7 @@ const Economy = invoke('GameServer/Bot/Economy/EconomyContext');
 const HuntCycle = invoke('GameServer/Bot/AI/HuntCycle');
 const Potions = invoke('GameServer/Bot/AI/HealingPotionStock');
 const Resolver = invoke('GameServer/Bot/Population/BackgroundResolver');
+const Recovery = invoke('GameServer/Bot/CombatAI/input/RecoveryFacts');
 const RestPotion = invoke('GameServer/Bot/AI/RestPotion');
 const Table = invoke('GameServer/Bot/AI/SpotValueTable');
 const T = 1_750_000_000_000;
@@ -114,7 +115,7 @@ try {
     const hotBottles = (() => {
         const walked = bot(GLADIATOR, { hp: 0.3, bottles: 20 });
         let bottles = 0;
-        while (RestPotion.betweenFights(hotBot(walked), { stats: walked.state.stats })) {
+        while (RestPotion.betweenFights(Recovery.live(hotBot(walked)), { stats: walked.state.stats, inventory: walked.state.inventory })) {
             bottles += 1;
             walked.state.vitals.hp += 336 + seatedPerSecond * Potions.HOT_MS / 1000;
         }

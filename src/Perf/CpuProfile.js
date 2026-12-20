@@ -17,7 +17,11 @@ const CHECKOUT_TAIL = /\/(?:src|scripts|tests)\/(?!.*\/(?:src|scripts|tests)\/)/
 function sourceOf(url) {
     let file = String(url || '');
     if (file.startsWith('file://')) {
-        try { file = fileURLToPath(file); } catch { /* keep the raw url */ }
+        try { file = fileURLToPath(file); }
+        catch {
+            // A Linux profile can be opened from Windows.
+            if (file.startsWith('file:///')) file = new URL(file).pathname;
+        }
     }
     if (!path.isAbsolute(file)) return file;
     file = file.split(path.sep).join('/');

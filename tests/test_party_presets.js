@@ -9,7 +9,7 @@ const DB = invoke('Database'), Life = invoke('GameServer/Bot/Population/BotLifeS
 const markHot = Life.markHot;
 const Manager = invoke('GameServer/Bot/BotManager'), World = invoke('GameServer/World/World');
 const Party = invoke('GameServer/Bot/AI/PartyCompanionService'), Commands = invoke('GameServer/Bot/AI/ClanCommandParty');
-const Coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
+const Coordinator = invoke('GameServer/Bot/Population/EconomyCoordinator');
 const AI = invoke('GameServer/Bot/BotAI'), Speak = invoke('GameServer/Network/Request/Speak');
 const { registerSessions } = require('./helpers/worldSessions');
 let Preset = invoke('GameServer/Bot/AI/PlayerPartyPreset');

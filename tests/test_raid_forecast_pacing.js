@@ -14,7 +14,7 @@ function harness(workMs = 20) {
     let clock = at, hostile = false;
     const pressure = { ready: true, lagMs: 0, utilization: .5, pendingGoals: 0 };
     const states = new Map(fixture.members.map(row => [row.characterId, { ...structuredClone(row),
-        accountName: `bot_${row.characterId}`, phase: 'cold', party: {}, updatedAt: at,
+        accountName: `bot_${row.characterId}`, phase: 'hot', party: {}, updatedAt: at,
         stats: { ...row.stats, coldCombat: { ...row.captured,
             skills: Combat.skillSnapshotsFromRecords(row.skills.map(([selfId,level]) => ({ selfId,level }))) } },
         inventory: Object.fromEntries(row.items.map(item => [item.selfId, { ...item }])) }]));
@@ -78,7 +78,7 @@ function harness(workMs = 20) {
     const stale = harness(); await stale.service.start();
     try {
         await stale.pulse(0);
-        for (const state of stale.states.values()) state.phase = 'hot';
+        for (const state of stale.states.values()) state.party = { partyId: 'already_grouped' };
         await stale.pulse(10000);
         assert.equal(stale.calls.length, 1, 'a paced queue cannot reuse actors that became unavailable');
         assert(stale.service.snapshot().search.rejections.assembly.raid_members_changed > 0);

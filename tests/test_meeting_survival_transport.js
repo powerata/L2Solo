@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 require('../src/Global');
 const Codec = require('../src/GameServer/AfkTrade/TradeMeetingCodec');
-const Coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
+const Coordinator = invoke('GameServer/Bot/Population/EconomyCoordinator');
 const request = { token: 'survival-transport', actorA: 701, actorB: 702, seqA: 1, seqB: 1,
     town: 'Giran', point: { locX: 83396, locY: 147904, locZ: -3400 },
     parties: [0, 1].map(() => ({ phase: 'cold', hotAt: 0, revision: 1, sequence: 1, needRevision: 1,

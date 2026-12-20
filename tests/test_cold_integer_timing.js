@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 require('./helpers/databaseIsolation');
 const { createWorld, Database } = require('./helpers/c4QuestHarness');
 const Life = invoke('GameServer/Bot/Population/BotLifeState');
-const Protocol = require('../src/GameServer/Bot/Population/ColdSimulationProtocol');
+const Protocol = require('../src/GameServer/Bot/Population/EconomyProtocol');
 const Pricing = invoke('GameServer/Bot/Economy/MarketPricing');
 const id = 745601;
 const fields = ['activityStartedAt', 'nextResolveAt', 'lastResolvedAt', 'lastHotAt'];

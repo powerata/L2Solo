@@ -8,7 +8,7 @@
 // purchase's town visit (GoalExecutor.beginMarketTravel). A claim lives while its trip
 // does in the bot's state, read at every write of it (main's life state publications):
 // it ends when the errand leaves the state (bought or refused on arrival, replaced), the
-// visit completes or is replaced, the bot dies, goes near (hot) or is removed; an
+// visit completes or is replaced, the bot dies or is removed; an
 // errand's claim also ends the moment the errand lapses (CombinedErrands.lapsed, read
 // where the claim is read). A claim is taken once a write of the bot holds its trip.
 // First come wins; a player buys as ever. Main owns the claims and publishes them as the
@@ -32,10 +32,10 @@ function lineKey(line) {
 const errandTrip = errand => `${CombinedErrands.key(errand)}@${Number(errand.at)}`;
 const visitTrip = visit => `visit:${visit.town}@${Number(visit.startedAt)}`;
 // The claiming trips a bot's state holds: its pending errands and its open gear visit;
-// none for a dead, near or removed bot.
+// none for a dead or removed bot.
 function heldTrips(state) {
     const trips = new Set();
-    if (state?.phase !== 'cold' || state.activity === 'dead') return trips;
+    if (state?.phase !== 'hot' || state.activity === 'dead') return trips;
     for (const errand of CombinedErrands.pending(state)) trips.add(errandTrip(errand));
     const visit = state.stats?.townVisit;
     if (visit?.reason === 'upgrade_gear' && visit.completed !== true) trips.add(visitTrip(visit));

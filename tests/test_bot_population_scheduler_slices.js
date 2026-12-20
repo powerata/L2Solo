@@ -45,10 +45,10 @@ async function run() {
     // queue) and its group is retried, reading no candidate; a pass its small budget stopped
     // is retried too, not dropped until the group's next move.
     {
-        const Coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
-        const originalSnapshot = Coordinator.snapshot, originalRecruit = PopulationService.recruitBackgroundMembers;
+        const Coordinator = invoke('GameServer/Bot/Population/EconomyCoordinator');
+        const { ready, snapshotsLoaded } = Coordinator, originalRecruit = PopulationService.recruitBackgroundMembers;
         const originalNow = Date.now;
-        Coordinator.snapshot = () => ({ ready: true, snapshotsLoaded: true, queue: { depth: 0 } });
+        Coordinator.ready = Coordinator.snapshotsLoaded = true;
         let read = 0, clock = originalNow();
         const page = [];
         page.some = () => { read++; return false; };
@@ -68,7 +68,7 @@ async function run() {
             assert(read > 0, 'a quiet main with a player online forms');
             assert.strictEqual(PopulationService.partyFormationPending, true, 'a pass its budget stopped is retried');
         } finally {
-            Coordinator.snapshot = originalSnapshot; PopulationService.recruitBackgroundMembers = originalRecruit;
+            Object.assign(Coordinator, { ready, snapshotsLoaded }); PopulationService.recruitBackgroundMembers = originalRecruit;
             Date.now = originalNow; Database.pending = originalDatabasePending;
             PopulationService.partyFormationPending = false;
         }

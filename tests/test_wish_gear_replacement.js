@@ -95,7 +95,7 @@ function verify() {
         // A member with a decision and a published danger price: the clan
         // reads its death hours from the packet, the same worth as the basics
         // that carry those hours, and builds no basics.
-        const Decisions = invoke('GameServer/Bot/Population/ColdSimulationCoordinator').economyDecisions;
+        const Decisions = invoke('GameServer/Bot/Population/EconomyCoordinator').economyDecisions;
         const clanNumbers = Decisions.clanNumbers;
         // Body armour (356): its defence gain is weighed by the death hours.
         const worth = (state) => {

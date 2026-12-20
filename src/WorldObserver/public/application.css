@@ -113,7 +113,6 @@ button { cursor: pointer; }
 .has-app-shell .search-field { margin-left: 0; width: 100%; }
 .has-app-shell .map-toolbar .filter-strip { flex-wrap: wrap; }
 .has-app-shell .filter { font-size: 11px; padding: 8px 10px; }
-.has-app-shell .filter[data-phase="warm"] { display: none; }
 .has-app-shell .map-legend span:nth-child(2) { display: none; }
 .has-app-shell .market-page { max-width: 1692px; margin-inline: auto; padding: 24px 28px 42px; min-height: calc(100vh - 76px); }
 .has-app-shell .market-ledger-head { grid-template-columns: 1fr; gap: 22px; padding-top: 0; }
@@ -629,6 +628,14 @@ body[data-view="clans"] .observer-shell, body[data-view="rankings"] .observer-sh
 .clan-war-history { margin-top: 18px; border-top: 1px solid var(--line-soft); font-size: 12px; }
 .clan-war-history summary { padding: 14px 0 0; cursor: pointer; }
 .clan-war-history summary > span { margin-left: 8px; color: var(--faint); font-size: 10px; }
+.clan-resources .clan-metric-grid { margin: 16px 0 0; grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr)); }
+.clan-resources .clan-metric-grid strong { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.resource-list { max-height: 340px; overflow-y: auto; margin-top: 10px; }
+.resource-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 5px 12px; line-height: 1.6; padding: 10px 6px; overflow-wrap: anywhere; }
+.resource-line + .resource-line { border-top: 1px solid var(--line-soft); }
+.resource-line > span { color: var(--gold); font-variant-numeric: tabular-nums; }
+.resource-line small { grid-column: 1 / -1; color: var(--muted); font-size: 11px; }
+.clan-resources summary:focus-visible { outline: 2px solid var(--gold); outline-offset: 3px; }
 .clan-war-event { padding-top: 14px; align-items: flex-start; font-size: 11px; line-height: 1.7; }
 .clan-war-event small { display: block; color: var(--muted); font-size: 10px; }
 @media (max-width: 680px) {

@@ -18,7 +18,7 @@ Supply.useMarket(require('./helpers/crafterShotBoard').crafterShotMarket());
 const members = fixture.expected.map(id => {
     const row = fixture.members.find(s => s.characterId === id);
     return { ...structuredClone(row), level: id === 2006587 ? 50 : row.level, accountName: `bot_${id}`,
-        phase: 'cold', party: {}, updatedAt: at,
+        phase: 'hot', party: {}, updatedAt: at,
         stats: { ...row.stats, coldCombat: { ...row.captured,
             skills: Combat.skillSnapshotsFromRecords(row.skills.map(([selfId,level]) => ({ selfId,level }))) } },
         inventory: Object.fromEntries(row.items.map(item => [item.selfId, { ...item }])) };
@@ -26,6 +26,17 @@ const members = fixture.expected.map(id => {
 const golem = Catalog.findById('raid:10431'), kraven = Catalog.findById('raid:10418'), tree = Catalog.findById('raid:10099');
 const options = { timestamp: at, fundSupplies: true };
 (async () => {
+    // Both tunics cover the current unstressed golem. Isolate the same
+    // healing boundary with a harder hit, then restore the native roster.
+    const npcs = Data.npcs;
+    Data.npcs = npcs.map(n => n.selfId === golem.raidBossTemplateId
+        ? { ...n, stats: { ...n.stats, pAtk: n.stats.pAtk * 1.75 } } : n);
+    const underfunded = Policy.assessment(members, golem, options);
+    assert(underfunded.reasons.includes('raid_healing_mana') && underfunded.healing < underfunded.healingRequired,
+        'the level-50 Prophet in a Mithril Tunic cannot both prepare the party and sustain the golem fight');
+    require('./helpers/raidProphet').equipKarmian(members.find(member => member.stats.classId === 17));
+    assert(Policy.assessment(members, golem, options).ready);
+    Data.npcs = npcs;
     const original = JSON.stringify(members), raw = Data.npcs;
     const native = Policy.assessment(members, golem, options);
     assert(native.ready, JSON.stringify(native.reasons));

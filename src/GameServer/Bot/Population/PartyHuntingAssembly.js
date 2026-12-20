@@ -14,14 +14,14 @@ function nearby(members) {
 // absent: the ids neither on the ground nor on their way }. Pure: worker, party step.
 const REASON = 'party_assembly_timeout';
 function wait(members, spot, timestamp) {
-    const placed = member => member.phase === 'cold' && ['grouped', 'hunting'].includes(member.activity)
+    const placed = member => member.phase === 'hot' && ['grouped', 'hunting'].includes(member.activity)
         && !member.stats?.travel && SpotService.containsLocation(spot, member.loc);
     const anchor = members.find(placed);
     let at = 0;
     const absent = [];
     for (const member of members) {
         const arrival = Number(member.stats?.travel?.arrivalAt) || 0;
-        if (member.phase === 'cold' && arrival > timestamp) at = Math.max(at, arrival);
+        if (member.phase === 'hot' && arrival > timestamp) at = Math.max(at, arrival);
         else if (!placed(member) || !nearby([anchor, member])) absent.push(Number(member.characterId));
     }
     return { at: at || null, absent };
@@ -49,7 +49,7 @@ function ready(party, members, spot) {
     // sectors use the shared grid and dungeon partition classification.
     if (!/^(-?\d+)_(-?\d+)(?::.+)?$/.test(String(spot?.id || '')) && spot?.raidBoss !== true) return true;
     return party?.spotId === spot.id && gathered(members, spot) && members.every(member =>
-        member.phase === 'cold' && ['grouped', 'hunting'].includes(member.activity) && !member.stats?.travel);
+        member.phase === 'hot' && ['grouped', 'hunting'].includes(member.activity) && !member.stats?.travel);
 }
 
 module.exports = { ready, nearby, gathered, meetingPending, wait, REASON };

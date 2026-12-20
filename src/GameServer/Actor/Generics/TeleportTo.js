@@ -28,7 +28,7 @@ function syncPartyCompanions(leaderSession, destination, Generics, companions = 
     let moved = 0;
 
     activeCompanions.forEach((companionSession) => {
-        if (!companionSession?.actor) {
+        if (!companionSession?.actor || companionSession.partyJourney) {
             return;
         }
 
@@ -80,7 +80,7 @@ function syncPartyCompanions(leaderSession, destination, Generics, companions = 
 function teleportTo(session, actor, coords, options = {}) {
     const Generics = invoke(path.actor);
 
-    if (actor.isDead() && !options.allowDead) {
+    if (session.populationStopping || actor.isDead() && !options.allowDead) {
         return false;
     }
     if (!isBotSession(session)) invoke('GameServer/Bot/AI/BotRaidSafety').endPlayerPartyRaid(session);
@@ -107,7 +107,10 @@ function teleportTo(session, actor, coords, options = {}) {
     session.dataSendToMeAndOthers(ServerResponse.teleportToLocation(actor.fetchId(), coords), actor);
 
     // Turns out to be a viable solution
+    let completed = false;
     const arrive = () => {
+        if (completed) return;
+        completed = true;
         if (actor.teleportSequence !== teleportId || session.actor !== actor) {
             if (session.pendingActorTeleport === pendingTeleport) {
                 delete session.pendingActorTeleport;
@@ -119,7 +122,6 @@ function teleportTo(session, actor, coords, options = {}) {
         PetTravel.finish(session, actor, movedPets, coords);
         // A player lands among bots the client is loading: they are shown now, not at
         // the next activation scan.
-        if (!isBotSession(session)) invoke('GameServer/Bot/Population/PopulationService').requestPhaseScan(actor.fetchId());
 
         // The leader must be at the destination before companions receive an
         // AI wakeup. Otherwise their follow tick still reads the old leader
@@ -142,6 +144,9 @@ function teleportTo(session, actor, coords, options = {}) {
             BotAI.wakeup(session, { urgent: options.urgentWakeup === true });
         }
     };
+    // A paid trip can be in flight when the world stops. Commit arrival
+    // before snapshotting, once, even if its animation timer fires later.
+    pendingTeleport.finish = arrive;
     if (options.immediate) arrive();
     else setTimeout(arrive, 1000);
     return true;

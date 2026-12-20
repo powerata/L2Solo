@@ -7,7 +7,7 @@ const Afk = invoke('GameServer/AfkTrade/AfkTradeService');
 const Market = invoke('GameServer/Bot/Economy/BotAfkMarketService');
 const Population = invoke('GameServer/Bot/Population/PopulationService');
 const Events = invoke('GameServer/Bot/AI/DecisionEvents');
-const { ColdSimulationCoordinator } = require('../src/GameServer/Bot/Population/ColdSimulationCoordinator');
+const { EconomyCoordinator } = require('../src/GameServer/Bot/Population/EconomyCoordinator');
 const { ColdSimulationKernel } = require('../src/GameServer/Bot/Population/ColdSimulationKernel');
 const StateWire = require('../src/GameServer/Bot/Population/ColdStateWire');
 const { fnv1a32 } = require('../src/GameServer/Bot/Fnv1a');
@@ -41,7 +41,7 @@ function stub(object, key, value) { const previous = object[key]; restores.push(
             return originalReprice.apply(Database, args);
         });
         stub(invoke('GameServer/Bot/Population/PopulationConfig'), 'developerDiagnostics', true);
-        const coordinator = new ColdSimulationCoordinator();
+        const coordinator = new EconomyCoordinator();
         coordinator.worker = { postMessage: message => messages.push(message) }; coordinator.workerEpoch = 'plan:test';
         coordinator.tableChannel.flush = () => {};
         coordinator.reviewCommittedEconomy = async value => value;

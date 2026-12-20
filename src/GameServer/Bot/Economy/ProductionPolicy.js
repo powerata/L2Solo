@@ -18,7 +18,8 @@ const SHOT_GRADE = Object.freeze({
 });
 const GRADED_SHOTS = new Set(Object.keys(SHOT_GRADE).map(Number));
 const SupplierRoles = require('./SupplierRoles');
-const config = () => require('../Population/PopulationConfig');
+let populationConfig;
+const config = () => populationConfig ||= require('../Population/PopulationConfig');
 function buyersDisabled() { return config().globalMarket || config().staticBuyersDisabled === true; }
 function shotsDisabled() { return config().globalMarket || config().staticShotsDisabled === true; }
 // Leave the old station accounts and their inventory intact for a world

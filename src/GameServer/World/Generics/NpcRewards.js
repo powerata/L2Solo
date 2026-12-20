@@ -33,16 +33,18 @@ function spawnGroundDrop(world, session, npc, selfId, amount) {
     // The scatter itself is ours: a 50 circle (C4: a box of 70 each way).
     const landing = GeodataEngine.straightMoveEnd(npc.fetchLocX(), npc.fetchLocY(), npc.fetchLocZ(),
         Math.round(scattered.locX), Math.round(scattered.locY), npc.fetchLocZ());
-    const lootOwner = PartyCompanionService.groundLootOwnerKey(session);
+    const picker = require('../../Clan/ClanResourceDiplomacy').picker(session, npc);
+    const lootOwner = PartyCompanionService.groundLootOwnerKey(picker);
     world.spawnItem(session, selfId, amount, {
         locX: landing.locX, locY: landing.locY, locZ: landing.locZ,
         // Ground items have no native owner metadata in this runtime. Keep a
         // lightweight provenance marker so an idle party never treats another
         // group's nearby drop as its own recovery work.
-        partyLootLeaderId: PartyCompanionService.groundLootOwnerId(session),
+        partyLootLeaderId: PartyCompanionService.groundLootOwnerId(picker),
         ...(typeof lootOwner === 'string' ? { partyLootGroupKey: lootOwner } : {})
     }, (item) => {
-        PartyCompanionService.queueRandomGroundPickup(session, item);
+        require('../../Clan/ClanResources').markDrop(item, npc);
+        PartyCompanionService.queueRandomGroundPickup(picker, item);
     });
 }
 

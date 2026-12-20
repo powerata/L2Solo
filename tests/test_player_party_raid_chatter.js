@@ -1,5 +1,6 @@
 const assert = require('assert');
 require('../src/Global');
+invoke('GameServer/Bot/Population/PopulationConfig').speechLanguage = 'en';
 invoke('GameServer/DataCache').init();
 const Chatter = invoke('GameServer/Bot/AI/PlayerPartyRaidChatter');
 const Safety = invoke('GameServer/Bot/AI/BotRaidSafety');

@@ -25,7 +25,7 @@ const frozen = require('./fixtures/raid_priority_world.json'), timestamp = Date.
 const members = frozen.expected.map(id => {
     const row = frozen.members.find(s => s.characterId === id);
     return { ...row, level:id===2006587?50:row.level, characterId: id, classId: row.stats.classId, clanId: 77, partyId: null, party: {},
-        phase: 'cold', activity: 'shopping', currentRegion: 'Giran', adena: 100000000,
+        phase: 'hot', activity: 'shopping', currentRegion: 'Giran', adena: 100000000,
         loc: { locX:83396,locY:147904,locZ:-3404 },
         stats: { ...row.stats, clanId:77, money:[100000000,0,0,0], coldCombat: { ...row.captured,
             skills: Combat.skillSnapshotsFromRecords(row.skills.map(([selfId,level])=>({selfId,level}))) } },
@@ -135,19 +135,34 @@ async function physicalSupply() {
     const Formation=require('../src/GameServer/Bot/Population/RequiredPartyFormation');
     assert(!Formation.eligible(state),'a pending supply order cannot join an unfinished roster');
     assert.equal(Supply.held({...state,stats:{...state.stats,clanPartyObjective:null}}),null,'goal rotation revokes purchasing authority');
-    const departed=await ClanSupply.advance(state,Life,nativeMarket);
-    const errand=require('../src/GameServer/Bot/Population/CombinedErrandPolicy').pending(departed)[0];
-    assert(errand && errand.raidPreparationId===order.marker.id);
-    assert.equal(errand.money,100*price);
-    book.remove(97302); // Any buyer can exhaust the public stack during travel.
-    const arrived=await Life.upsertState({...departed,activity:'shopping',currentRegion:'Giran',
-        stats:{...departed.stats,travel:null}},'clan_supply_arrived');
-    const bought=await Market.tryPurchase(arrived);
-    assert(bought.purchased,JSON.stringify(bought));
+    const Live=require('../src/GameServer/Bot/Economy/LiveSupply');
+    let request;
+    await ClanSupply.advance(state,Life,{acquire(...args){request=args;}});
+    assert.equal(request[1],shot);
+    assert.equal(request[2],100);
+    assert.equal(request[3].raidPreparationId,order.marker.id);
+    assert.equal(Live.acquire(...request),null,'no remote purchase without an active actor');
+    assert.equal(Native.amount(await DB.fetchItems(97901),57),1000000);
+    book.remove(97302); // The cheaper public stack sold during the trip.
+    const Basket=invoke('GameServer/Bot/Economy/NpcPurchaseBasket');
+    const seller=Basket.sellerFor(shot,'Giran',price);
+    const Actor=invoke('GameServer/Model/Actor'), Backpack=invoke('GameServer/Actor/Backpack');
+    const actor=new Actor({id:97901,name:'ClanRaidSupply',clanId:77,classId:state.classId,race:0,level:state.level,
+        hp:100,maxHp:100,mp:100,maxMp:100,locX:seller.locX,locY:seller.locY,locZ:seller.locZ});
+    actor.backpack=new Backpack({paperdoll:{},items:[]});
+    for(const row of await DB.fetchItems(97901)) actor.backpack.insertItem(row.id,row.selfId,{...row});
+    actor.session={actor,plan:'shopping',botSession:true,coldLifeState:state};
+    const funding={itemId:shot,raidPreparationId:order.marker.id};
+    const errand={itemId:shot,funding,price};
+    const buy=()=>Basket.purchaseForActor(actor,{seller,lines:[{selfId:shot,amount:100,unitPrice:price,funding}]});
+    await assert.rejects(Live.atCounter(actor.session,errand,100,()=>false,buy),/raid_order_changed/);
+    const bought=await Live.atCounter(actor.session,errand,100,()=>true,buy);
+    assert(bought.ok);
+    assert.equal(actor.backpack.fetchItemFromSelfId(shot).fetchAmount(),100);
     assert.equal(Native.amount(await DB.fetchItems(97901),shot),100);
     assert.equal(Native.amount(await DB.fetchItems(97901),57),1000000-100*price);
-    const complete=await ClanSupply.advance({...bought.state,activity:'party_wait',
-        stats:{...bought.state.stats,travel:null,marketReturn:null}},Life,nativeMarket);
+    const complete=await ClanSupply.advance(bought.state,Life,Live);
+    await assert.rejects(Live.atCounter(actor.session,errand,100,()=>true,buy),/raid_order_changed/);
     assert.equal(complete.stats.raidSupplyPreparation,null,'a physically supplied member returns to clan assembly');
     assert(Formation.eligible(complete),JSON.stringify({message:'formation after procurement',phase:complete.phase,
         activity:complete.activity,party:complete.party,partyId:complete.partyId,

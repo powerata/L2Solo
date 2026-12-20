@@ -14,7 +14,21 @@ function otherParticipants(world, boss, excludedIds = []) {
         bossId: boss.fetchId(), bossTemplateId: boss.fetchSelfId()
     });
     const ids = new Set(entities.map(npc => Number(npc.fetchId())));
-    return (world.user?.sessions || []).some(s => {
+    let sessions = world.user?.sessions || [];
+    if (world.actorSpatialIndex) {
+        const candidates = new Set();
+        const BotSession = invoke('GameServer/Bot/BotSession');
+        for (const npc of entities) {
+            const victim = world.registeredActorById(npc.fetchDestId?.())?.session;
+            if (victim) candidates.add(victim);
+            for (const s of world.actorPresenceSessions('online', Number(npc.fetchId()))) candidates.add(s);
+            for (const s of BotSession.targeting(npc)) {
+                if (world.registeredActorById(s.actor?.fetchId?.())?.session === s) candidates.add(s);
+            }
+        }
+        sessions = Array.from(candidates);
+    }
+    return sessions.some(s => {
         const actor = s.actor;
         if (!actor || excluded.has(Number(actor.fetchId())) || actor.isDead?.()
             || s.hotRaidFailureAt || s.raidFailurePendingAt) return false;

@@ -47,7 +47,7 @@ function clean() {
     const vitals = { hp: 100, maxHp: 100, mp: 100, maxMp: 100 };
     await LifeState.upsertState({
         characterId: ownerId, accountName: 'bot_hot_wtb_owner', name: 'WtbOwner',
-        phase: 'cold', activity: 'hunting', level: 40, exp: 0, adena: 100000,
+        phase: 'hot', activity: 'hunting', level: 40, exp: 0, adena: 100000,
         loc: { locX: 83000, locY: 148000, locZ: -3400 }, currentRegion: 'Giran',
         inventory: LifeState.inventorySummaryFromItems(await Database.fetchItems(ownerId)),
         vitals, stats: { generatedCold: true }, timing: {}
@@ -60,11 +60,11 @@ function clean() {
     });
 
     // The activation snapshot the hot session keeps (session.coldLifeState):
-    // phase cold, the background spot, the experience at activation.
+    // its previous spot, the experience at activation.
     const backgroundLoc = { locX: -84700, locY: 244200, locZ: -3730 };
     const activation = await LifeState.upsertState({
         characterId: sellerId, accountName: 'bot_hot_seller', name: 'HotSeller',
-        phase: 'cold', activity: 'hunting', level: 40, exp: 18604656, sp: 0, adena: 1000,
+        phase: 'hot', activity: 'hunting', level: 40, exp: 18604656, sp: 0, adena: 1000,
         loc: backgroundLoc, currentRegion: 'Giran',
         inventory: LifeState.inventorySummaryFromItems(await Database.fetchItems(sellerId)),
         vitals, stats: { generatedCold: true }, timing: {}
@@ -99,9 +99,11 @@ function clean() {
         'the live location must not roll back to the background spot');
 
     const owner = LifeState.snapshot(ownerId);
-    assert.strictEqual(owner.phase, 'cold');
+    assert.strictEqual(owner.phase, 'hot');
     const [owed] = await Database.execute(['SELECT SUM(amount) AS amount FROM board_settlements WHERE ownerId = ? AND selfId = 1865', [ownerId]]);
-    assert.strictEqual(Number(owed.amount), 1, 'a cold WTB owner\'s varnish waits on the board for its own commit');
+    const ownerStock = amount(await Database.fetchItems(ownerId), 1865);
+    assert.strictEqual(ownerStock, 1, 'the buyer receives the varnish immediately');
+    assert.strictEqual(Number(owed.amount), 0, 'there is no second delivery waiting on the board');
 
     await AfkTrade._resetForTests();
     await Database.close();

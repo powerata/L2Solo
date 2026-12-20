@@ -34,6 +34,12 @@ async function run() {
     const [snapshot, same] = await Promise.all(responses.map(r => r.json()));
     assert.equal(reads, 1, 'overlapping observers share one bounded history query');
     assert.deepEqual(snapshot, same);
+    patch(invoke('GameServer/Clan/ClanResources'), 'inspect', id => ({ owner: id, events: [] }));
+    const detail = await (await fetch(url + '?resources=10')).json();
+    assert.equal(detail.resourceClanId, 10);
+    assert.equal(detail.resources.owner, 10);
+    assert.equal((await (await fetch(url)).json()).resources, undefined);
+    assert.equal(reads, 1, 'live resource polling does not evict the shared history');
     assert.equal(snapshot.events.length, 80); assert.equal(snapshot.events[0].id, 90); assert.equal(snapshot.events.at(-1).id, 11);
     assert.equal(snapshot.campaigns.operations[0].targetName, 'Enemy farm');
     assert.equal((await fetch(url, { method: 'POST' })).status, 405, 'the observer cannot change diplomacy');

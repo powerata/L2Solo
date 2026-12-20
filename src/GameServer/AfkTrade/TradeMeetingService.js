@@ -2,7 +2,6 @@
 const { speech: botText } = require('../Bot/AI/BotSpeechLanguage');
 const { randomUUID } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
-const Karma = require('../Karma');
 const { MAX_COMMITMENTS } = require('./TradeMeeting');
 const MeetingAnchor = require('./MeetingAnchor');
 const { partyTradeAllowed } = require('../Bot/Population/PartyAdmission');
@@ -117,7 +116,7 @@ function unenroll(actor, id) {
 const queue = new Set();
 const resultListeners = new Map();
 let pages = 0, transportPages = 0, transportBytes = 0, draining = false, unsubscribeLife, unsubscribeMarketLife, unsubscribePlayer, unsubscribeBoard, unsubscribeParty;
-const coordinator = () => invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
+const coordinator = () => invoke('GameServer/Bot/Population/EconomyCoordinator');
 const db = () => invoke('Database');
 const life = () => invoke('GameServer/Bot/Population/BotLifeState');
 const events = () => invoke('GameServer/Bot/AI/DecisionEvents');
@@ -168,13 +167,7 @@ function acceptRows(result) {
     if (Trace.on() && Array.isArray(result?.closed) && result.meeting) traceMeeting(result.meeting.state === 'completed' ? 'delivered' : 'cancelled',
         result.meeting, result.meeting.token, { recordId: Number(result.meeting.id), reason: String(result.meeting.reason || '') });
     for (const row of Object.values(result?.coldLifeRows || {})) {
-        const state = life().acceptLifecycleRow(row);
-        // Native reserve/leg/arrival replies owe a worker publication even if
-        // another reflection already adopted the same row in the main cache.
-        // An older reply republishes only the monotonic accepted current state.
-        if (state?.phase === 'cold') {
-            coordinator()?.notifyState?.(state, { reason: 'trade_meeting_native', critical: true });
-        }
+        life().acceptLifecycleRow(row);
     }
 }
 // The two actors' board records as they stand (a line counts only the units no meeting holds).
@@ -567,7 +560,7 @@ async function prepareTrade(characterId, store, itemId, amount, options = {}) {
             .includes(error.message)) await buyAdRefused(record, line);
         else if (error.message === 'trade_meeting_need_changed') await purchaseNeedChanged(buyer, errand);
         else if (error.message === 'trade_meeting_purchase_price_changed'
-            && life().cachedState(buyer)?.phase === 'cold') {
+            && life().cachedState(buyer)?.phase === 'hot') {
             rememberPriceRefusal(buyer, request, error.priceEvidence);
             // The step's offer failed at the meeting: the buyer decides anew.
             events().raiseOn(buyer, 'goal_failed', { impossible: true });
@@ -609,7 +602,7 @@ function rememberPriceRefusal(buyer, request, evidence) {
 async function purchaseNeedChanged(ownerId, errand) {
     try {
         await db().withMutationAdmission(() => {
-            if (life().cachedState(ownerId)?.phase !== 'cold') throw Error('stale_market_review');
+            if (life().cachedState(ownerId)?.phase !== 'hot') throw Error('stale_market_review');
         }, async () => {
             const saved = errand && await life().retireMarketErrand(ownerId, errand);
             if (saved && errand.purpose === 'clan') await invoke('GameServer/Clan/ClanPurchaseCredit')
@@ -656,9 +649,7 @@ async function buyAdRefused(record, line) {
     // executors' refusals (a far row's raise, after any command of the owner's in flight;
     // not awaited: this refusal may run inside it). null: not on a far row, its body took
     // it when the owner is near now, else it was lost.
-    if (phase === 'cold') events().raiseOn(record.ownerId, 'goal_failed', { impossible: true })
-        .then(raised => { if (!raised && life().cachedState(record.ownerId)?.phase !== 'hot') forget(); });
-    else if (phase === 'hot') {
+    if (phase === 'hot') {
         if (coordinator()?.requestEconomyLook?.(record.ownerId) !== true) forget();
     }
 }
@@ -806,81 +797,12 @@ async function processMeeting(id, meetingId) {
     if (arrived.meeting.arrivalMask & 1 << side) return;
     const anchorId = state?.stats?.tradeMeeting?.[0] || await db().fetchTradeMeetingForOwner?.(id).then(anchor => anchor?.id);
     if (anchorId && anchorId !== row.id) return;
-    // Recover walks persisted by the old insufficient-fare fallback. The
-    // original departure, rather than an interpolated position en route,
-    // determines whether the agreed native journey is still funded.
-    const travel = state?.stats?.travel, suffix = side ? 'B' : 'A';
-    if (state?.phase === 'cold' && travel?.meetingId === row.id && travel.method === 'walk'
-        && Math.hypot(travel.to.locX - row.locX, travel.to.locY - row.locY, travel.to.locZ - row.locZ) <= 200
-        && JSON.parse(row[`route${suffix}`]).method !== 'walk') {
-        const native = require('../Bot/Travel/TravelRoutes').between(travel.from || state.loc, travel.to);
-        if (!native.route || native.route.fee > row[`routeReserve${suffix}`]) {
-            acceptRows(await db().cancelTradeMeeting(row.id, 'route_unfunded')); wake(id); return;
-        }
-    }
-    if (state?.phase === 'cold' && !state.stats?.travel && !['fighting', 'resting'].includes(state.activity)) {
-        await continueColdTravel(row, side, state);
-    } else if (session && state?.phase === 'hot') {
+    if (session && state?.phase === 'hot') {
         await require('../Bot/AI/BotTownTravel').requestMeeting(session, session.actor, row, side);
     }
 }
 // One physical leg uses the same native destinations as the visible adapter.
 // Only the existing participant event queue calls this; no travel polling.
-async function continueColdTravel(row, side, state) {
-    const suffix = side ? 'B' : 'A', point = { locX: row.locX, locY: row.locY, locZ: row.locZ };
-    const pay = async (sequence, legId, fee, scroll) => {
-        const result = await db().payTradeMeetingLeg(row.id, side, sequence, legId, fee, scroll);
-        acceptRows(result);
-        if (result?.pending === false) wake(state.characterId);
-    };
-    const saved = JSON.parse(row[`leg${suffix}`] || 'null');
-    if (saved) {
-        const [kind, ...values] = saved.legId.split(':'), coords = values.map(Number);
-        const destination = coords.length === 3 && coords.every(Number.isFinite)
-            ? { locX: coords[0], locY: coords[1], locZ: coords[2] } : point;
-        const reached = Math.hypot(state.loc.locX - destination.locX,
-            state.loc.locY - destination.locY, state.loc.locZ - destination.locZ) <= 200;
-        // Interrupted recall has consumed its scroll. Like hot travel, resume
-        // on foot, never restart the cast with a consumed physical item.
-        if (reached || kind === 'soe') {
-            await db().acknowledgeTradeMeetingLeg(row.id, side, saved.sequence);
-            row = await db().fetchTradeMeeting(row.id);
-        } else {
-            await pay(saved.sequence, saved.legId, saved.fee, saved.scroll);
-            return;
-        }
-    }
-    const Routes = require('../Bot/Travel/TravelRoutes');
-    const route = JSON.parse(row[`route${suffix}`]);
-    if (route.method === 'walk' || Karma.closesTowns(state.stats?.karma) && Karma.meetingRouteAllowed(state.stats.karma, row.town, route)) {
-        const legId = `walk:${point.locX}:${point.locY}:${point.locZ}`;
-        await pay(row[`nextLeg${suffix}`], legId, 0, false);
-        return;
-    }
-    const native = Routes.between(state.loc, point);
-    if (!native.route) { acceptRows(await db().cancelTradeMeeting(row.id, 'route_unavailable')); wake(state.characterId); return; }
-    // A changed departure cannot turn a consented teleport into a walk
-    // across the world. Native cancellation refunds the held goods/fare so
-    // both sides can make a fresh decision from their current positions.
-    if (native.route.fee > row[`routeReserve${suffix}`]) {
-        acceptRows(await db().cancelTradeMeeting(row.id, 'route_unfunded')); wake(state.characterId); return;
-    }
-    let kind = 'walk', destination = point, fee = 0, scroll = false;
-    if (route.scroll && row[`nextLeg${suffix}`] === 1) {
-        kind = 'soe'; destination = native.start; scroll = true;
-    } else if (native.route.steps?.length && native.route.fee <= row[`routeReserve${suffix}`]) {
-        const step = native.route.steps[0];
-        const keeper = require('../World/NpcObjectIndex').nearTemplate(world(), step.npcId,
-            native.start.locX, native.start.locY, 1200);
-        if (!keeper) { acceptRows(await db().cancelTradeMeeting(row.id, 'gatekeeper_unavailable')); wake(state.characterId); return; }
-        const gate = { locX: keeper.fetchLocX(), locY: keeper.fetchLocY(), locZ: keeper.fetchLocZ() };
-        if (Math.hypot(state.loc.locX - gate.locX, state.loc.locY - gate.locY) <= 200) {
-            kind = 'gk'; destination = step; fee = step.fee;
-        } else destination = gate;
-    }
-    const legId = `${kind}:${destination.locX}:${destination.locY}:${destination.locZ}`;
-    await pay(row[`nextLeg${suffix}`], legId, fee, scroll);
-}
 async function drain() {
     const started = performance.now(); let count = 0;
     try {

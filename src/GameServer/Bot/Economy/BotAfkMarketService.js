@@ -27,7 +27,6 @@ const EconomicTrip = require('./EconomicTrip');
 const ColdEconomyDecision = require('../Population/ColdEconomyDecision');
 const ReadyTradeChoice = require('./ReadyTradeChoice');
 const ShotCraftPolicy = require('./ShotCraftPolicy');
-const ColdShotEconomyService = require('./ColdShotEconomyService');
 const TradeMeetingService = require('../../AfkTrade/TradeMeetingService');
 const BuyAdPolicy = require('./BuyAdPolicy');
 const ArrowStock = require('../../Inventory/ArrowStock');
@@ -73,7 +72,7 @@ function linesOf(records) {
 
 function canTradeRemotely(state, goal) {
     const side = desiredSide(goal);
-    if (!state || state.phase !== 'cold'
+    if (!state || state.phase !== 'hot'
         || !(state.stats?.generatedCold === true || String(state.accountName || '').startsWith('bot_'))
         || !side) return false;
     if (side === AfkTrade.BUY) {
@@ -105,7 +104,7 @@ function canTradeRemotely(state, goal) {
 }
 
 function hasShop(characterId) {
-    return Number(AfkTrade.findOwnerProjection(characterId)?.shop?.storeType) === AfkTrade.SELL;
+    return Number(AfkTrade.findOwnerShop(characterId)?.storeType) === AfkTrade.SELL;
 }
 
 // The bag a sell-shop review read (MarketListingPolicy.evaluate): every stack but
@@ -187,7 +186,7 @@ async function publishPrunedSellShop(shop, kept, town = shop.town, loc = shop) {
 }
 
 async function pruneResourceLots(ownerId) {
-    const shop = AfkTrade.findOwnerProjection(ownerId)?.shop;
+    const shop = AfkTrade.findOwnerShop(ownerId);
     if (!shop || !String(shop.ownerAccount || '').startsWith('bot_')
         || Number(shop.storeType) !== AfkTrade.SELL) return { changed: false };
     const lines = (shop.lines || []).filter((line) => Number(line.count) > 0);
@@ -329,7 +328,7 @@ async function repriceSellLines(ownerId, stock, lines) {
             shop = await AfkTrade.repriceBot(ownerId, current[index].id, lines[index].price, shop.revision);
         } catch (error) {
             if (error.message !== 'afk_trade_shop_changed') throw error;
-            return AfkTrade.findOwnerProjection(ownerId)?.shop || null;
+            return AfkTrade.findOwnerShop(ownerId);
         }
         if (!shop) return null;
     }
@@ -369,7 +368,7 @@ async function withdrawSourceInvalidBuyAds(ownerId) {
 
 async function reduceStandingBids(state, ads, { beforeWrite } = {}) {
     const hour = Number(Packet.hourAdena(state.stats?.money));
-    if (state.phase !== 'cold' || !ads.length || !Number.isFinite(hour) || hour < 0
+    if (state.phase !== 'hot' || !ads.length || !Number.isFinite(hour) || hour < 0
         || state.stats?.tradeMeeting) return false;
     // A preparation is still a quote, checked by record revision at native
     // acceptance. It cannot lock an overpriced remaining ad indefinitely.
@@ -547,7 +546,7 @@ async function withdrawBuyAds(ownerId, selfId = null, state = null) {
 // period. A bot without a shop opens one in town (listOnBoard).
 async function reconcileSellShop(state, goal) {
     const ownerId = Number(state.characterId);
-    const current = AfkTrade.findOwnerProjection(ownerId)?.shop;
+    const current = AfkTrade.findOwnerShop(ownerId);
     const stock = Number(current?.storeType) === AfkTrade.SELL ? current : null;
     const persistentSellGoal = stock && !desiredSide(goal)
         ? { type: 'sell_inventory', status: 'active', plan: { expectedBenefit: 'market_sale_inventory' } }
@@ -605,11 +604,9 @@ function staleMove(error) {
     return error?.message === 'afk_trade_shop_changed';
 }
 
-// Publishes the bot's shop with `lines` in `town` (replacing the shop it
-// has): a place on the town's square, its look, its title. Returns { shop }
-// or { reason }.
+// The global board records the town of origin without reserving a stall.
 async function publishSellShop(ownerId, state, stock, lines, town, row, inventory) {
-    const loc = stock?.town === town
+    const loc = BoardRules.globalMarket() ? ListingService.townCenter(town) : stock?.town === town
         ? { locX: stock.locX, locY: stock.locY, locZ: stock.locZ }
         : ListingService.marketLocation({ name: town }, { state, owner: ShopPlaces.afkOwner(ownerId) });
     if (!loc) return { reason: ShopPlaces.fullReason(town) };
@@ -646,7 +643,7 @@ async function publishSellShop(ownerId, state, stock, lines, town, row, inventor
 // shopTown }.
 async function listOnBoard(state, options = {}) {
     const ownerId = Number(state.characterId);
-    const current = AfkTrade.findOwnerProjection(ownerId)?.shop;
+    const current = AfkTrade.findOwnerShop(ownerId);
     const stock = Number(current?.storeType) === AfkTrade.SELL ? current : null;
     const [characters, inventory] = await Promise.all([
         Database.execute(['SELECT * FROM characters WHERE id = ? LIMIT 1', [ownerId]], 'bot-afk:owner'),
@@ -700,7 +697,7 @@ async function listOnBoard(state, options = {}) {
 function sellAdRoom(ownerId, shop) {
     const ads = AfkTrade.ownerRecords(ownerId).filter((record) => record.kind === 'sell_ad');
     const recipes = new Map(ads.filter(ad => ad.custodyPolicy !== 1 && ad.lines.length === 1
-        && require('./ItemDisposition').isGlobalRecipe(ad.lines[0])).map(ad => [lineKey(ad.lines[0]), ad]));
+        && invoke('GameServer/Bot/Economy/ItemDisposition').isGlobalRecipe(ad.lines[0])).map(ad => [lineKey(ad.lines[0]), ad]));
     return { advertised: new Set(linesOf(ads).map(lineKey)), inShop: new Set(linesOf(shop ? [shop] : []).map(lineKey)),
         recipes, free: Math.max(0, BoardRules.BOT_RECORDS.sell_ad - ads.length) };
 }
@@ -786,7 +783,7 @@ async function executePlan(state, plan, options = {}) {
         result.restockPending ? 'stock_low:shots' : result.stale ? 'goal_failed' : 'goal_done:goal');
     return result;
 }
-async function executePlanSteps(state, plan, { step = work => work(), beforeWrite = () => {}, preparedState = state, reviewGoal = true } = {}) {
+async function executePlanSteps(state, plan, { step = work => work(), beforeWrite = () => {}, preparedState = state } = {}) {
     if (state.stats?.tradeMeeting || invoke('GameServer/AfkTrade/TradeMeetingService').hasPreparation(state.characterId)) return { state, pending: true };
     const ownerId = Number(state.characterId);
     let authority = EconomyCommit.authority(preparedState);
@@ -812,33 +809,25 @@ async function executePlanSteps(state, plan, { step = work => work(), beforeWrit
         if (own) authority = own;
         return result;
     };
-    // No native writer reads accepted incoming. Units that reached the bag or
-    // an obligation accepted since the decision may already fill a purchase:
-    // it waits for the worker's new card (buyPending) instead of buying twice.
-    const card = preparedState.phase === 'cold' ? invoke('GameServer/Bot/Population/ColdSimulationCoordinator')
-        .economyDecisions?.decided?.(preparedState)?.activity : null;
-    const supply = card && invoke('GameServer/Clan/ClanConsumableSupply');
-    if (supply?.isDecision(card) && stillPrepared()) {
-        const withdrawal = await supply.forDecision(state, card, beforeWrite);
-        // The worker's market plan was sized against the original bag.
-        if (withdrawal) return { state: withdrawal.state, buyPending: true,
-            restockPending: withdrawal.partial && card.rootKey === 'stock:shots', stale: withdrawal.partial };
-    }
-    const heldAtDecision = itemId => Number(card?.itemId) === Number(itemId) && Number.isFinite(Number(card.heldAtDecision))
-        ? Number(card.heldAtDecision) : ColdEconomyDecision.heldFor(preparedState, itemId);
+    const heldAtDecision = itemId => ColdEconomyDecision.heldFor(preparedState, itemId);
     const filledSince = itemId => ColdEconomyDecision.heldFor(LifeState.cachedState(ownerId) || state, itemId) > heldAtDecision(itemId);
     if (Object.hasOwn(plan, 'learnRecipe')) {
         if (!stillPrepared()) return { state, buyPending: true };
         const wanted = state.stats?.shotRecipeDemand;
         const recipe = invoke('GameServer/Items/C4RecipeItems').resolveByRecipeId(Number(plan.learnRecipe));
-        if (state.phase !== 'cold' || !Number.isSafeInteger(plan.learnRecipe)
+        if (state.phase !== 'hot' || !Number.isSafeInteger(plan.learnRecipe)
             || !recipe || !ShotCraftPolicy.SHOT_RECIPE_ITEM_IDS.has(Number(recipe.recipeItemId))
             || Number(wanted?.recipeId) !== Number(recipe.recipeId)
             || Number(wanted?.itemId) !== Number(recipe.recipeItemId)
             || !(Number(state.inventory?.[recipe.recipeItemId]?.amount || 0) > 0))
             throw Error('economy_plan_recipe_changed');
-        await run(async () => ({ state: await LifeState.learnCraftableRecipes(state,
-            { recipeIds: [Number(recipe.recipeId)] }) }));
+        await run(async () => {
+            const registered = invoke('GameServer/World/World').registeredActorById(ownerId);
+            if (!registered?.actor || !stillPrepared()) throw Error('economy_state_changed');
+            await invoke('GameServer/Bot/Economy/BotWarehouseService').learnActorRecipes(
+                registered.actor, state, registered.session, { recipeIds: [Number(recipe.recipeId)] });
+            return { state: LifeState.cachedState(ownerId) };
+        });
         // Consuming the scroll and publishing its book moves native authority.
         // The worker's next card chooses production with the learned recipe.
         return { state, ...(!stillPrepared() ? { buyPending: true } : {}) };
@@ -868,7 +857,7 @@ async function executePlanSteps(state, plan, { step = work => work(), beforeWrit
         }
         if (!reprices.length && !withdrawals.length) return { state };
         const result = await AfkTrade.repriceBotLines(ownerId, reprices, { withdrawals,
-            ...(authority.phase === 'cold' ? { coldAuthority: authority } : { hotAuthority: authority }) });
+            hotAuthority: authority });
         if (result.skipped) throw Error('afk_trade_shop_changed');
         return result;
     });
@@ -902,31 +891,6 @@ async function executePlanSteps(state, plan, { step = work => work(), beforeWrit
         });
         return { ...result, state: LifeState.cachedState(ownerId) || state };
     }
-    // A craft step runs under the prepared authority like a take: a stale
-    // step waits for the worker's new card.
-    const crafted = plan.shot ? await run(async () => {
-        if (!stillPrepared()) return { state, stale: true };
-        const shot = ShotCraftPolicy.unpackStep(plan.shot);
-        if (shot.wealth) {
-            const Wealth = invoke('GameServer/Bot/Economy/ColdWealthCraftService');
-            if (!Wealth.eligible(state)) return { state };
-            // A failed craft leaves the visit's other steps to run: a fault is counted
-            // (a refusal is an outcome), the row stays as it stands.
-            try {
-                const book = await invoke('GameServer/Bot/Economy/CraftWorkshopService').knownFor(ownerId);
-                const refusal = {};
-                const opportunity = Wealth.recheck(state, shot.wealth, book, refusal);
-                return opportunity ? await Wealth.execute(state, opportunity, { stillPrepared })
-                    : { state: await Wealth.rejectAccepted(state, state, refusal) };
-            } catch (error) {
-                if (!FailureLog.refusal(error)) FailureLog.note('economy.visit_craft', error);
-                return { state: LifeState.cachedState(ownerId) || state, crafted: false, reason: 'error' };
-            }
-        }
-        return { state: await ColdShotEconomyService.execute(state, shot) };
-    }) : null;
-    // A craft whose preparation went stale cannot run (stale: the coordinator raises its failure).
-    if (crafted?.stale) return { state, buyPending: true, stale: true };
     if (TradeMeetingService.hasPreparation(ownerId)) return { state, pending: true };
     if (plan.withdraw?.length) await run(async () => {
         const own = new Map(AfkTrade.boardIndex().ownerLines(ownerId).map(line => [line.lineId, line]));
@@ -990,12 +954,12 @@ async function executePlanSteps(state, plan, { step = work => work(), beforeWrit
         const planTowns = new Map(listings.map((line, at) => [lineKey(line), plan.sell[at][3]]));
         // The worker marks promotion at a real visit (or a standing shop's
         // refresh). Never manufacture a town visit from a field quote.
-        const current = AfkTrade.findOwnerProjection(ownerId)?.shop;
+        const current = AfkTrade.findOwnerShop(ownerId);
         const shop = Number(current?.storeType) === AfkTrade.SELL ? current : null;
         if (plan.shop) {
             // Its standing shop's town, or the town it stands in (a new shop, or a supplier's
             // shop moving to its store town: SupplierRoles.storeTown).
-            if (state.phase !== 'cold' || current?.town !== plan.shop && (state.activity !== 'shopping'
+            if (state.phase !== 'hot' || current?.town !== plan.shop && (state.activity !== 'shopping'
                 || state.currentRegion !== plan.shop || !invoke('GameServer/Bot/Economy/BotImprovementService').inTown(state)))
                 return { state, reason: 'shop_visit_changed' };
             return listOnBoard(state, { decided: { listings }, planTowns, priority: plan.buyShop });
@@ -1028,7 +992,7 @@ async function executePlanSteps(state, plan, { step = work => work(), beforeWrit
         // the tranche the worker decided the bid with (plan.buyKit).
         let wanted = (plan.buyAds || []).slice(0, BoardRules.buyWants(state)).map((row, at) => {
             const [selfId, count, price] = row;
-            const intent = row.length === 9 ? require('./TradeIntent').decode(row) : null;
+            const intent = row.length === 9 ? invoke('GameServer/Bot/Economy/TradeIntent').decode(row) : null;
             const survivalCost = Math.max(0, Math.round(Number(plan.buyKit?.[at]) || 0));
             if (!(selfId > 0 && count > 0 && price > 0) || !intent && count * price > money
                 || count * price > PurchaseFunding.spendable(state, escrow,
@@ -1074,20 +1038,12 @@ async function executePlanSteps(state, plan, { step = work => work(), beforeWrit
     }) : null;
     buyPending ||= !!published?.buyPending;
     if (buyPending) return { state, buyPending: true, ...(!stillPrepared() || published?.stale ? { stale: true } : {}) };
-    if (!reviewGoal || !plan.travel) return { state };
-    await run(async () => {
-        const goal = invoke('GameServer/Bot/Goals/NeedsEvaluator').goal(state, { saleTown: plan.sell?.[0]?.[3] || state.stats?.shopTown?.town });
-        if (goal?.plan?.wishKey !== plan.travel) { townTripRefused.goal_moved += 1; return { state }; }
-        const travel = invoke('GameServer/Bot/Goals/GoalExecutor').beginMarketTravel(state, goal);
-        if (!travel) townTripRefused.refused += 1;
-        return { state: travel ? await LifeState.upsertState(travel, 'worker_economy_market_travel') : state };
-    });
-    return { state, ...(buyPending ? { buyPending: true } : {}) };
+    return { state };
 }
 
 async function reconcileOne(state, goal) {
     const ownerId = Number(state.characterId);
-    const shop = AfkTrade.findOwnerProjection(ownerId)?.shop || null;
+    const shop = AfkTrade.findOwnerShop(ownerId);
     if (shop && await repairStoreTitle(shop)) state = LifeState.snapshot(ownerId) || state;
     const buy = await reconcileBuyAds(state);
     if (desiredSide(goal) === AfkTrade.BUY) return buy;
@@ -1134,7 +1090,7 @@ function reconcile(state, goal) {
 // The bot takes its shop and its buy ads back.
 async function withdraw(ownerId) {
     const id = Number(ownerId);
-    const shop = AfkTrade.findOwnerProjection(id)?.shop;
+    const shop = AfkTrade.findOwnerShop(id);
     const bot = String(shop?.ownerAccount || '').startsWith('bot_');
     const result = bot ? await AfkTrade.stop(id) : { stopped: false };
     const ads = await withdrawBuyAds(id);

@@ -30,7 +30,7 @@ function seedDatabase() {
         seed.prepare(`INSERT INTO characters(id, username, name, classId, race, level, maxHp, maxMp, sex, face, hair, hairColor,
             locX, locY, locZ) VALUES (?, 'bot_pop_dues', ?, 0, 0, 30, 500, 250, 0, 0, 0, 0, 0, 0, 0)`).run(id, `Dues${id}`);
         seed.prepare(`INSERT INTO bot_life_state(characterId, accountName, characterName, level, adena, activity, phase, partyId,
-            inventorySummary, statsJson, updatedAt) VALUES (?, 'bot_pop_dues', ?, 30, ?, 'hunting', 'cold', ?, ?, '{}', 1)`)
+            inventorySummary, statsJson, updatedAt) VALUES (?, 'bot_pop_dues', ?, 30, ?, 'hunting', 'hot', ?, ?, '{}', 1)`)
             .run(id, `Dues${id}`, adena, partyId, JSON.stringify({ 57: { selfId: 57, name: 'Adena', amount: adena } }));
         if (adena) seed.prepare(`INSERT INTO items(selfId, name, amount, enchant, equipped, slot, characterId)
             VALUES (57, 'Adena', ?, 0, 0, 0, ?)`).run(adena, id);
@@ -82,6 +82,10 @@ async function main() {
     Database.init();
     await Database.initClanHalls();
     await LifeState.init();
+    const World = invoke('GameServer/World/World');
+    const Backpack = invoke('GameServer/Actor/Backpack');
+    const registered = World.registeredActorById, actors = new Map();
+    World.registeredActorById = id => actors.get(id);
     try {
         const created = await Database.createAutonomousClan({ name: 'DuesClan', leaderId: LEADER,
             memberIds: [LEADER, PAYER, PARTIED, SAVER], founderQuorum: 4, maxBotClans: 40, maxBotMemberShare: 1,
@@ -91,7 +95,14 @@ async function main() {
         await Database.execute([`UPDATE clan_simulation_clans SET stateJson = json_set(stateJson, '$.level', 1) WHERE clanId = ?`, [created.clanId]]);
         const settle = (characterId, extra = {}) => Database.settleClanDues({ clanId: created.clanId, characterId, rate: 0.2, ...extra });
 
-        // A party member is held by the party simulation: it pays next time (K2).
+        async function refresh(id) {
+            const actor = { fetchId: () => id, fetchClanId: () => created.clanId,
+                backpack: new Backpack({ id, items: await Database.fetchItems(id), paperdoll: {} }) };
+            actors.set(id, { actor, session: { actor } });
+        }
+        assert.equal((await settle(PAYER)).code, 'member_busy', 'an offline account cannot pay');
+        for (const id of [PAYER, PARTIED, SAVER, LEADER]) await refresh(id);
+        // A party member pays after leaving the group.
         assert.strictEqual((await settle(PARTIED)).code, 'member_busy');
 
         // Investment once per target: the next level's fund.
@@ -99,6 +110,8 @@ async function main() {
         const first = await settle(SAVER, { investFraction: 0.25, timestamp: 10 });
         assert.strictEqual(first.dues, 0, 'the first settlement only marks the wallet');
         assert.strictEqual(first.investment, Math.min(required, Math.floor((4000000 - Policy.personalReserve({ level: 30, adena: 4000000, stats: { classId: 0 } })) * 0.25)), 'a quarter of the free savings');
+        assert.equal(actors.get(SAVER).actor.backpack.fetchItemFromSelfId(57).fetchAmount(),
+            4000000 - first.investment, 'a successful payment also debits the native inventory');
         const second = await settle(SAVER, { investFraction: 0.25, timestamp: 11 });
         assert.strictEqual(second.investment, 0, 'one investment per target');
 
@@ -106,16 +119,21 @@ async function main() {
         // purchase, so spending exempts its own hour, not the hours until the old peak returns (user, 2026-10-03).
         await settle(PAYER, { timestamp: 12 });
         await Database.execute(['UPDATE items SET amount = amount - 500000 WHERE characterId = ? AND selfId = 57', [PAYER]]);
+        assert.equal((await settle(PAYER)).code, 'member_busy', 'a stale bag cannot overwrite a pending purchase');
+        await refresh(PAYER);
         await Database.execute(['UPDATE bot_life_state SET adena = 500000 WHERE characterId = ?', [PAYER]]);
         await Database.execute(['UPDATE items SET amount = amount + 300000 WHERE characterId = ? AND selfId = 57', [PAYER]]);
+        await refresh(PAYER);
         assert.strictEqual((await settle(PAYER, { timestamp: 13 })).dues, 0, 'the hour of the purchase: nothing earned above the mark');
         await Database.execute(['UPDATE items SET amount = amount + 400000 WHERE characterId = ? AND selfId = 57', [PAYER]]);
+        await refresh(PAYER);
         assert.strictEqual((await settle(PAYER, { timestamp: 14 })).dues, 80000, '20% of the 400k earned since the last settlement, the old peak forgotten');
 
         // The hourly pass (ClanHall/Runtime) settles every member once and then
         // refreshes the stored level goal from the ledger (K11).
         await GoalService.resolveClan(await GoalService.clanProjectionById(created.clanId));
         await Database.execute(['UPDATE items SET amount = amount + 1000000 WHERE characterId = ? AND selfId = 57', [PAYER]]);
+        await refresh(PAYER);
         await Runtime.tick();
         const [ledger] = await Database.execute(['SELECT COALESCE(SUM(amount), 0) AS n FROM clan_contributions WHERE clanId = ? AND targetLevel = 1', [created.clanId]]);
         const goal = JSON.parse((await Database.execute(['SELECT stateJson FROM clan_simulation_clans WHERE clanId = ?', [created.clanId]]))[0].stateJson).goal;
@@ -123,20 +141,24 @@ async function main() {
         assert.strictEqual(goal.progress, Number(ledger.n), 'the stored goal shows the ledger after the pass');
         const before = Number(ledger.n);
         await Database.execute(['UPDATE items SET amount = amount + 1000000 WHERE characterId = ? AND selfId = 57', [PAYER]]);
+        await refresh(PAYER);
         await Runtime.tick();
         const [after] = await Database.execute(['SELECT COALESCE(SUM(amount), 0) AS n FROM clan_contributions WHERE clanId = ? AND targetLevel = 1', [created.clanId]]);
         assert.strictEqual(Number(after.n), before, 'one pass per clan and hour');
         await Database.execute([`UPDATE bot_life_state SET mindJson=json_set(mindJson,'$.money',json(?)) WHERE characterId=?`,
             [JSON.stringify([77000, 2e-5, 15000, 1200000, 4e-5, 20000, 1463]), PAYER]]);
         await Database.execute(['UPDATE items SET amount=amount+1000000 WHERE characterId=? AND selfId=57', [PAYER]]);
+        await refresh(PAYER);
         const protectedDues = await settle(PAYER, { timestamp: Date.now() + 1 });
         assert.strictEqual(protectedDues.amount, 0, 'dues cannot spend money reserved toward an unfunded own wish');
         await Database.execute([`UPDATE bot_life_state SET mindJson=json_set(mindJson,'$.money',json(?)) WHERE characterId=?`,
             [JSON.stringify([77000, 1.3e-5, 15000, 0, 4e-5, 20000, 1463]), PAYER]]);
         await Database.execute(['UPDATE items SET amount=amount+1000000 WHERE characterId=? AND selfId=57', [PAYER]]);
+        await refresh(PAYER);
         assert((await settle(PAYER, { timestamp: Date.now() + 2 })).amount > 0, 'after the gap is paid ordinary earned dues resume');
         console.log('Clan dues checks passed');
     } finally {
+        World.registeredActorById = registered;
         await Database.close();
     }
 }

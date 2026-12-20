@@ -62,6 +62,10 @@
     ],
     "extraResources": [
       {
+        "from": "../src/DeepSeek.js",
+        "to": "DeepSeek.js"
+      },
+      {
         "from": "runtime",
         "to": "runtime"
       }

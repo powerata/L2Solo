@@ -49,7 +49,7 @@ function assertFunding(state) {
 // Capture in the actual worker, then use the actual main acceptance/readers.
 // The native selected activity is an observation; no shopping/selling leaf is supplied.
 async function captureAndRead(state, { timestamp, context = {}, needsOptions = {}, nativeRoutes = false } = {}) {
-    const Coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
+    const Coordinator = invoke('GameServer/Bot/Population/EconomyCoordinator');
     const Economy = invoke('GameServer/Bot/Economy/EconomyContext');
     const Needs = invoke('GameServer/Bot/Goals/NeedsEvaluator');
     const Floor = invoke('GameServer/Bot/Population/SurvivalFloor');

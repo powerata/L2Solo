@@ -14,6 +14,7 @@ fs.writeFileSync(fixtureConfig, `[Database]\npath = ${databasePath}\nhistoryPath
 process.env.L2NODE_CONFIG_FILE = fixtureConfig; delete process.env.L2NODE_SHARED_CONFIG_FILE;
 require('./helpers/databaseIsolation');
 require('../src/Global');
+invoke('GameServer/Bot/Population/PopulationConfig').speechLanguage = 'en';
 assert.strictEqual(options.default.Database.path, databasePath);
 assert.strictEqual(options.default.Database.historyPath, historyPath);
 console.log('Isolated native paths:', databasePath, historyPath);

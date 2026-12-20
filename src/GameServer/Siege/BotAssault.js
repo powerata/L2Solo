@@ -4,6 +4,7 @@ const Siege = require('./Runtime');
 const Movement = require('./BotSiegeMovement');
 const Defense = require('./BotDefense');
 const Travel = require('./BotSiegeTravel');
+const Paths = require('./SiegePaths');
 const { overwhelmed, openedApproach, towerIntact, selectApproach, canAttackGateByHand } = require('./BotAttackPlan');
 const { profileFor, advanceBetween, onFieldSide } = require('./BotSiegeProfiles');
 const { distance, position, contains, rivalHeadquarters, SEAL, HEADQUARTERS, SIEGE_SUMMONS } = require('./Rules');
@@ -27,7 +28,6 @@ const Geo = invoke('GameServer/Geodata/GeodataEngine');
 const World = invoke('GameServer/World/World');
 const AttackRange = invoke('GameServer/Actor/AttackRange');
 const deathWaitMs = 12000;
-const pullPathChecks = new WeakMap();
 const close = (actor, to, radius) => distance(position(actor), to) <= radius;
 const alive = actor => actor && !actor.isDead();
 const siegeSummonCast = actor => SIEGE_SUMMONS.includes(actor.attack?.activeCast?.skill?.fetchSelfId());
@@ -372,8 +372,7 @@ function marchGolem(session, summon, entry, strike, heading) {
     const onDeck = advanceBetween(entry, position(summon), heading) >= -1
         && Geo.canWalkStraight(...from, strike.locX, strike.locY, strike.locZ);
     const destination = onDeck ? strike : entry;
-    const to = [destination.locX, destination.locY, destination.locZ];
-    const next = Geo.canWalkStraight(...from, ...to) ? destination : Geo.findPath(...from, ...to, 18000)?.[1];
+    const next = Paths.probe({ locX, locY, locZ }, destination, 18000)?.[1];
     if (!next || !Geo.canWalkStraight(...from, next.locX, next.locY, next.locZ)) return;
     invoke('GameServer/Npc/SummonControl').stop(session, summon);
     summon.automation.scheduleMoveToCoords(session, summon, next);
@@ -453,25 +452,7 @@ function threat({ siege, session, bot, attack, protectedActors, at }, waypoint,
     return { clearing: blocking.some(other => assignments.has(other.fetchId())) };
 }
 
-function canReachPullPoint(actor, defense, point, at, maxNodes) {
-    const from = position(actor);
-    if (distance(from, point) <= 32) return true;
-    // Party members share the same probes. Refresh after a move or a change
-    // to the defended post, and periodically for changes to castle barriers.
-    let check = pullPathChecks.get(actor);
-    if (check?.defense !== defense || at >= check.until || distance(from, check.from) > 32) {
-        check = { defense, from, until: at + 5000, points: new Map() };
-        pullPathChecks.set(actor, check);
-    }
-    if (!check.points.has(point)) {
-        const coords = [from.locX, from.locY, from.locZ, point.locX, point.locY, point.locZ];
-        const reachable = Geo.canWalkStraight(...coords) || Boolean(Geo.findPath(...coords, maxNodes)?.length);
-        check.points.set(point, reachable);
-    }
-    return check.points.get(point);
-}
-
-function gatePull(attack, holdCamp, escortParty, defense, guards, at, maxNodes) {
+function gatePull(attack, holdCamp, escortParty, defense, guards, maxNodes) {
     const assaultParty = attack.parties[attack.partyRoles?.indexOf('assault')] || [];
     const points = [defense.point, ...(defense.flanks || [])];
     const tanks = [...new Set([...assaultParty, ...attack.memberIds])]
@@ -483,8 +464,15 @@ function gatePull(attack, holdCamp, escortParty, defense, guards, at, maxNodes) 
         .sort((a, b) => Number(!a.aggro) - Number(!b.aggro) || a.escort - b.escort);
     const targets = guards.map(position);
     let fallback;
+    let pending = false;
     for (const { actor, aggro } of tanks) {
-        const reachable = point => canReachPullPoint(actor, defense, point, at, maxNodes);
+        const from = position(actor);
+        const reachable = point => {
+            if (distance(from, point) <= 32) return true;
+            const route = Paths.probe(from, point, maxNodes);
+            if (route === undefined) pending = true;
+            return !!route?.length;
+        };
         const range = (aggro?.fetchDistance() || 0) - 32;
         const point = points.find(to => targets.some(target =>
             Math.hypot(to.locX - target.locX, to.locY - target.locY) <= range
@@ -496,7 +484,7 @@ function gatePull(attack, holdCamp, escortParty, defense, guards, at, maxNodes) 
             if (reachablePoint) fallback = { actor, point: reachablePoint };
         }
     }
-    return fallback;
+    return pending ? { pending: true } : fallback;
 }
 
 function clearGateApproach({ siege, session, bot, attack, protectedActors, at }, members, defense, guards, pull) {
@@ -899,7 +887,8 @@ function playerOrder(siege, context, session, bot, ai, members, profile, at) {
     if (defended && order.kind !== 'hold') {
         const assigned = order.groups.map(key => context.groups.get(key)?.ids || []);
         const eligible = { ...attack, parties: assigned, memberIds: assigned.flat(), engineers: [order.engineer, order.backup] };
-        const pull = gatePull(eligible, false, null, defended.zone, defended.guards, at, profile.pathMaxNodes || 18000);
+        const pull = gatePull(eligible, false, null, defended.zone, defended.guards, profile.pathMaxNodes || 18000);
+        if (pull?.pending) return true;
         session.lastDecision = { action: 'siege_clearing_approach', at };
         clearGateApproach(combat, members, defended.zone, defended.guards, pull);
         return true;
@@ -1217,7 +1206,7 @@ function tick(session, bot, ai, at) {
     const approachGuards = defended?.guards || [];
     const escortParty = golemAtGate && attack.parties.length > 1 ? attack.parties[0] : null;
     const needsClearance = approachGuards.length && (op.phase === 'outer' || inside);
-    const pull = needsClearance && gatePull(attack, holdCamp, escortParty, defense, approachGuards, at,
+    const pull = needsClearance && gatePull(attack, holdCamp, escortParty, defense, approachGuards,
         profile.pathMaxNodes || 18000);
     const tank = pull?.actor;
     const escort = !reserve && escortParty?.includes(bot.fetchId()) && bot !== tank;
@@ -1231,6 +1220,7 @@ function tick(session, bot, ai, at) {
     }
     const combat = { siege, session, bot, attack, protectedActors: protectedUnits, at };
     if (!reserve && !engineer && engageOnApproach(combat, members)) return true;
+    if (pull?.pending) return true;
     const breachUnderway = gateUnderSiege && golems.some(summon => summon.siegeLastDoorHit === op.target.fetchId()
         && close(summon, op.anchor, 160));
     const melee = canAttackGateByHand(bot, role);
@@ -1394,6 +1384,7 @@ function followSortie(siege, session, bot, members, raid, route, at) {
         session.lastDecision = { action: returning ? 'siege_sortie_return' : 'siege_sortie_march', at };
         if (route.viaTeleporter) {
             const post = Defense.garrisonPost(siege, profileFor(siege.definition.id), bot, session.siegeDefensePost);
+            if (post.kind === 'routing') return true;
             if (post.kind === 'teleporter') {
                 visitTeleporter(siege, session, bot, post, at);
                 route.teleport = bot.teleportSequence;
@@ -1447,6 +1438,7 @@ function marchToFlagExit(siege, profile, session, bot, flag, at) {
         session.siegeDefensePost = { kind: exit.gate ? 'outer_gate' : 'rear_exit', point };
         session.lastDecision = { action: 'siege_sortie_march', at };
         const post = Defense.garrisonPost(siege, profile, bot, session.siegeDefensePost);
+        if (post.kind === 'routing') return true;
         if (post.kind === 'teleporter') return visitTeleporter(siege, session, bot, post, at);
         if (go(session, bot, point, 12, true, undefined, 100000)) return true;
         exit.index++;
@@ -1520,6 +1512,7 @@ function defendCastle(siege, profile, session, bot, ai, at, order, context) {
         return followFlagOrder(siege, session, bot, members, profile.camp, group, flagOrder, at, 100000);
     }
     const post = Defense.garrisonPost(siege, profile, bot, assigned);
+    if (post.kind === 'routing') return true;
     session.siegeDefensePost = post;
     const postBudget = context || siege.state.battle?.takeover ? 100000 : profile.pathMaxNodes || 18000;
     if (post.kind === 'teleporter') return visitTeleporter(siege, session, bot, post, at);

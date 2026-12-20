@@ -6,7 +6,7 @@ const Life = invoke('GameServer/Bot/Population/BotLifeState');
 const Afk = invoke('GameServer/AfkTrade/AfkTradeService');
 const Market = invoke('GameServer/Bot/Economy/ColdMarketService');
 const Opportunity = invoke('GameServer/Bot/Economy/MarketOpportunity');
-const Coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
+const Coordinator = invoke('GameServer/Bot/Population/EconomyCoordinator');
 // A refused or missed purchase raises its failure on the row (DecisionEvents.raiseOn).
 const Events = invoke('GameServer/Bot/AI/DecisionEvents');
 const Refusals = require('../src/GameServer/Bot/Economy/MeetingPriceRefusals');

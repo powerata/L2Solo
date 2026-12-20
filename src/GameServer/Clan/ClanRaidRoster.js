@@ -19,7 +19,7 @@ function identity(marker) {
 const same = (left, right) => JSON.stringify(identity(left)) === JSON.stringify(identity(right));
 function inputFingerprint(member) {
     return Demand.memberFingerprint({ characterId: id(member), classId: Number(member.classId ?? member.stats?.classId ?? 0),
-        level: Number(member.level), clanId: 0, phase: 'cold',
+        level: Number(member.level), clanId: 0, phase: 'hot',
         inventory: member.inventory || {}, stats: { coldCombat: member.stats?.coldCombat, hennas: member.stats?.hennas } });
 }
 const markerFor = party => party?.stats?.objective?.fullRoster || null;
@@ -75,7 +75,7 @@ function assessmentMembers(members) {
     // The native planner accepts cold states. Execution callers have already
     // proved their actual hot or party state separately.
     return members.map(member => ({ ...member, classId: Number(member.classId ?? member.stats?.classId ?? 0),
-        phase: 'cold', partyId: member.partyId || member.party?.partyId }));
+        phase: 'hot', partyId: member.partyId || member.party?.partyId }));
 }
 function selectMembers(members, objective, options = {}) {
     const marker = objective?.fullRoster;
@@ -110,7 +110,7 @@ function admission(party, members, spot, options = {}) {
         return current[1] !== Number(member.classId ?? member.stats?.classId ?? 0)
             || current[3] !== Number(member.level) || current[4]
             || String(member.partyId || member.party?.partyId || '') !== String(party.partyId)
-            || member.phase !== (options.phase || 'cold')
+            || member.phase !== (options.phase || 'hot')
             || !(Number(member.vitals?.hp ?? member.hp) > 0) || member.stats?.travel || member.stats?.tradeMeeting
             || member.stats?.playerPartyTakeover;
     })) return fail('raid_roster_member_changed');
@@ -130,12 +130,10 @@ function admission(party, members, spot, options = {}) {
 async function cancelUnopened(party, reason) {
     const Parties = invoke('GameServer/Bot/Population/BackgroundPartyState');
     const current = Parties.find(party?.partyId);
-    if (!current || current.status !== 'active' || held(current) || !same(markerFor(current), markerFor(party))
+    if (!current || current.status !== 'hot' || held(current) || !same(markerFor(current), markerFor(party))
         || Number(current.revision) !== Number(party.revision)) return false;
-    const saved = await Parties.createOrUpdate({ ...current, status: 'dissolved', nextResolveAt: null,
-        stats: { ...current.stats, partyBreakReason: reason } });
-    if (!saved) return false;
-    await invoke('GameServer/Bot/Population/BotLifeState').releaseDissolvedPartyMembers(party.partyId, reason);
+    const saved = await invoke('GameServer/Bot/Population/HotPartyLifecycle').finish(current.partyId, reason, current.revision);
+    if (!saved.ok) return false;
     wakeCancelled(current, reason);
     return true;
 }

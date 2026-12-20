@@ -3,7 +3,7 @@ require('../src/Global');
 
 const BotManager = invoke('GameServer/Bot/BotManager');
 const BotAgentTools = invoke('GameServer/Bot/AI/BotAgentTools');
-const BotCombatUtility = invoke('GameServer/Bot/AI/BotCombatUtility');
+const Offense = invoke('GameServer/Bot/CombatAI/tactics/Offense');
 const C4SkillRules = invoke('GameServer/Skills/C4SkillRules');
 const HotBotPolicyOverlay = invoke('GameServer/Bot/AI/HotBotPolicyOverlay');
 
@@ -62,7 +62,8 @@ try {
     assert.strictEqual(stance.applied, true);
     const policy = HotBotPolicyOverlay.combatPolicy(bot);
     assert.strictEqual(policy.stance, 'ranged');
-    assert(BotCombatUtility.policyAdjustment(learned, 'dps', 40, 4, 100, { stance: policy.stance }) < 0, 'ranged stance must not prefer melee range');
+    assert(Offense.policyAdjustment(learned.fetchPower?.(), 40, 4, 100, policy.stance) < 0,
+        'ranged stance must not prefer melee range');
 
     const clear = BotAgentTools.execute(bot, decision('clear_skill_priority', 'skill-3', { skillId: 123 }), [], ctx('skill-3'));
     assert.strictEqual(clear.applied, true);

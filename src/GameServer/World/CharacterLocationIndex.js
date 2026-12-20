@@ -146,7 +146,7 @@ class CharacterLocationIndex {
         this.cells = new Map();
         this.spots = new Map();
         this.groups = new Map();
-        this.actorPresence = { human: new Set(), onlineHuman: new Set(), online: new Set(), targets: new Map() };
+        this.actorPresence = { human: new Set(), onlineHuman: new Set(), online: new Set(), hostile: new Set(), store: new Set(), targets: new Map() };
     }
 
     put(record) {
@@ -267,19 +267,22 @@ class CharacterLocationIndex {
         return readIterator(read, sourceRecordEntries(this.sourceViews[view].entries()));
     }
 
-    updateActorPresence(id, expectedRecord, { online, realPlayer, targetId }) {
+    updateActorPresence(id, expectedRecord, { online, realPlayer, targetId, hostile = false, store = false }) {
         const entry = this.records.get(id)?.actor;
         if (!entry || entry.record !== expectedRecord) return false;
         if (typeof online !== 'boolean' || typeof realPlayer !== 'boolean'
             || !Number.isFinite(targetId) || targetId < 0) throw new TypeError('invalid_actor_presence');
         if (this.records.get(id)?.actor !== entry || entry.record !== expectedRecord) return false;
         const previous = entry.presence;
-        if (previous && previous.online === online && previous.realPlayer === realPlayer && previous.targetId === targetId) {
+        if (previous && previous.online === online && previous.realPlayer === realPlayer && previous.targetId === targetId
+            && previous.hostile === hostile && previous.store === store) {
             previous.record = expectedRecord;
             return true;
         }
         this.detachPresence(entry);
-        entry.presence = { record: expectedRecord, online, realPlayer, targetId };
+        entry.presence = { record: expectedRecord, online, realPlayer, targetId, hostile, store };
+        if (online && hostile) this.actorPresence.hostile.add(entry);
+        if (store) this.actorPresence.store.add(entry);
         if (online) this.actorPresence.online.add(entry);
         if (realPlayer) this.actorPresence.human.add(entry);
         if (online && realPlayer) {
@@ -294,7 +297,7 @@ class CharacterLocationIndex {
 
     presenceSources({ kind = 'onlineHuman', targetId = null } = {}) {
         const read = actorRead(this, 'actor');
-        if (!['human', 'onlineHuman', 'online'].includes(kind)
+        if (!['human', 'onlineHuman', 'online', 'hostile', 'store'].includes(kind)
             || (targetId !== null && (!Number.isFinite(targetId) || targetId < 0))) {
             throw new TypeError('invalid_actor_presence_query');
         }
@@ -310,7 +313,7 @@ class CharacterLocationIndex {
 
     presenceSize(kind = 'onlineHuman') {
         const read = actorRead(this, 'actor');
-        if (!['human', 'onlineHuman', 'online'].includes(kind)) throw new TypeError('invalid_actor_presence_query');
+        if (!['human', 'onlineHuman', 'online', 'hostile', 'store'].includes(kind)) throw new TypeError('invalid_actor_presence_query');
         return readResult(read, this.actorPresence[kind].size);
     }
 
@@ -534,7 +537,7 @@ class CharacterLocationIndex {
     detachPresence(entry) {
         const previous = entry.presence;
         if (!previous) return;
-        for (const kind of ['human', 'onlineHuman', 'online']) this.actorPresence[kind].delete(entry);
+        for (const kind of ['human', 'onlineHuman', 'online', 'hostile', 'store']) this.actorPresence[kind].delete(entry);
         const members = this.actorPresence.targets.get(previous.targetId);
         if (members) {
             members.delete(entry);

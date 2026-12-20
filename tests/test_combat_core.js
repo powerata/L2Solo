@@ -123,9 +123,16 @@ for (let step = 0; step < 6 && !(owner.summonReadyAt > petTime); step++) {
 }
 assert(owner.summonReadyAt > petTime, 'a landed stun holds the pet');
 // A pet the mob holds cannot take it: its owner does not wait for it (PetTankRule).
-const waitingOwner = { ...owner, profile: { ...fighter.profile, classId: 14 }, hate: 0, petHate: 1, summonReadyAt: petTime + 1000 };
-assert.strictEqual(BackgroundResolver.combat.ownerWaitsForPet(waitingOwner, stunner, null, petTime), false, 'a stunned pet ends the wait');
-assert.strictEqual(BackgroundResolver.combat.ownerWaitsForPet(waitingOwner, stunner, null, Number(owner.petTarget.readyAt)), true, 'its stun over, the owner waits again');
+const PetTankRule = invoke('GameServer/Bot/AI/PetTankRule');
+const matchup = invoke('GameServer/Bot/AI/BotTargetMatchup');
+const summoner = { ...fighter.profile, classId: 14 };
+const blaze = ColdCombatProfile.skillSnapshotsFromRecords([{ selfId: 1220, level: 1 }])[0];
+const nextHit = matchup.expectedHit(summoner, stunner, blaze);
+assert(nextHit >= owner.petHate, 'Blaze would take aggro from the pet');
+const wait = now => PetTankRule.ownerWaits({ petCanTake: owner.petTarget.readyAt <= now,
+    onOwner: false, ownerHate: 0, petHate: owner.petHate, nextHit });
+assert.strictEqual(wait(petTime), false, 'a stunned pet ends the wait');
+assert.strictEqual(wait(owner.petTarget.readyAt), true, 'its stun over, the owner waits again');
 
 // A blow that needs a critical lands by position and DEX; one that needs the rear never lands in front.
 const deadly = { requires: { condition: 0x10 } }, backstab = { requires: { condition: 0x08 } };

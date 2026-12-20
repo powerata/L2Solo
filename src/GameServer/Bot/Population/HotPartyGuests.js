@@ -29,7 +29,7 @@ function permitted(party, session, staying = false) {
     if (!acceptsGuests(party, guest?.clanId, staying && !!guest)) return false;
     if (!guest) return session.playerAutopilot && session.autopilotPermissions?.joinParty;
     return guest.actor === session.actor && guest.partyId === party.partyId &&
-        guest.leaderId === party.leaderId && guest.clanId === Number(session.actor?.fetchClanId());
+        guest.leaderId === party.leaderId && (!guest.clanId || guest.clanId === Number(session.actor?.fetchClanId()));
 }
 
 function members(party) {

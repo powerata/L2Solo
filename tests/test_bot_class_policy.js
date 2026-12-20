@@ -7,6 +7,7 @@ const Progression = invoke('GameServer/ClassProgression');
 const Routes = invoke('GameServer/Bot/AI/LevelingRoutes');
 const Support = invoke('GameServer/Bot/AI/BotSupportPlanner');
 const Utility = invoke('GameServer/Bot/AI/BotCombatUtility');
+const Choices = require('./helpers/attackDecision');
 const Rules = invoke('GameServer/Skills/C4SkillRules');
 
 const templates = structuredClone(require('../data/Templates/templates.json'));
@@ -52,9 +53,11 @@ const attackSkill = { selfId: 1000, fetchSelfId: () => 1000, fetchPassive: () =>
     fetchPower: () => 50, fetchConsumedMp: () => 20, fetchSpell: () => true, fetchSemantic: () => ({}) };
 const healer = { classId: 16, fetchMp: () => 50, fetchMaxMp: () => 100,
     skillset: { skills: [attackSkill] } };
-assert.ok(Utility.select(healer, {}, 'healer', { mode: 'solo_pve' }));
-assert.strictEqual(Utility.select(healer, {}, 'healer', { mode: 'party_pve' }), null);
-assert.strictEqual(Utility.select(healer, {}, 'healer', { mode: 'party_pvp' }).classMode, 'party_pvp');
+assert.ok(Choices.live(healer, {}, 'healer', { mode: 'solo_pve' }).ready);
+assert.strictEqual(Choices.live(healer, {}, 'healer', { mode: 'party_pve' }).ready, null);
+assert.strictEqual(Choices.live(healer, {}, 'healer', { mode: 'solo_pvp' }).ready.classMode, 'solo_pvp');
+assert.strictEqual(Choices.live(healer, {}, 'healer', { mode: 'party_pvp' }).ready, null,
+    'a party healer stays available for PvP support in the shared selector');
 assert.strictEqual(Policy.modeFor(healer, { pvp: true, session: { hotBackgroundPartyId: 'pvp-party' } }), 'party_pvp');
 // T126: a hot party of one fights solo; the developer diagnostics count it.
 {
@@ -76,7 +79,7 @@ assert.strictEqual(Policy.modeFor(healer, { pvp: true, session: { hotBackgroundP
     }
 }
 healer.canUseSkill = () => false;
-assert.strictEqual(Utility.select(healer, {}, 'healer', { pvp: true, skillPriorities: { 1000: 999 } }), null);
+assert.strictEqual(Choices.live(healer, {}, 'healer', { pvp: true, skillPriorities: { 1000: 999 } }).ready, null);
 const hpGated = { ...attackSkill, fetchSemantic: () => ({ condition: { actorHpPercentAtMost: 30 } }) };
 assert.strictEqual(Utility.evaluate({ ...healer, canUseSkill: () => true, fetchHp: () => 100, fetchMaxHp: () => 100 }, {}, hpGated,
     'healer', { pvp: true, skillPriorities: { 1000: 999 } }), null);
@@ -88,16 +91,16 @@ const charge = { ...attackSkill, selfId: 8, fetchSelfId: () => 8,
 const burst = { ...attackSkill, fetchSemantic: () => ({ requires: { charges: 3 } }) };
 const fighter = { classId: 2, fetchMp: () => 100, fetchMaxMp: () => 100,
     skillset: { skills: [charge, burst] }, canUseSkill: skill => skill === charge };
-assert.strictEqual(Utility.selectChargeSkill(fighter, 'dps'), null, 'do not charge for an unavailable burst');
+assert.strictEqual(Choices.live(fighter, null, 'dps').charge, null, 'do not charge for an unavailable burst');
 fighter.canUseSkill = () => true;
-assert.strictEqual(Utility.selectChargeSkill(fighter, 'dps'), charge);
+assert.strictEqual(Choices.live(fighter, null, 'dps').charge.skill, charge);
 
 const drain = { ...attackSkill, selfId: 1001, fetchSelfId: () => 1001, fetchSkillType: () => Rules.DRAIN };
 const mage = { classId: 12, fetchMp: () => 100, fetchMaxMp: () => 100, fetchHp: () => 50,
     fetchMaxHp: () => 100, skillset: { skills: [attackSkill, drain] } };
-assert.strictEqual(Utility.select(mage, {}, 'mage').skill, drain, 'prefer an equal-cost drain when HP is missing');
+assert.strictEqual(Choices.live(mage, {}, 'mage').ready.skill, drain, 'prefer an equal-cost drain when HP is missing');
 mage.fetchHp = () => 100;
-assert.strictEqual(Utility.select(mage, {}, 'mage').skill, attackSkill, 'drain healing has no value at full HP');
+assert.strictEqual(Choices.live(mage, {}, 'mage').ready.skill, attackSkill, 'drain healing has no value at full HP');
 
 const expanded = Rules.expandSourcedLevels([{ selfId: 263, levels: [{ level: 21, power: 3136, mp: 58 }] }])[0];
 assert.strictEqual(expanded.levels.at(-1).level, 37);

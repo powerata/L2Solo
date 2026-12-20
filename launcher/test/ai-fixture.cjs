@@ -11,7 +11,7 @@ function answer(body) {
     case 'bot_brain_decision': {
         const receipt = body.messages.at(-1).content;
         const result = receipt.includes('serverToolResult')
-            ? { action: 'say', reply: `I have ${JSON.parse(receipt).serverToolResult.rows[0].count.toLocaleString('en-US')} Adena.`, reason: 'tool_result', confidence: 1, topic: null }
+            ? { action: 'say', reply: `I have ${JSON.parse(receipt).serverToolResult.rows[0].count.toLocaleString('en-US')} Adena.`, reason: 'tool_result', confidence: 1 }
             : { action: 'inspect_self', reply: '', topic: 'inventory', query: 'Adena', reason: 'read_requested', confidence: 1 };
         // Strict schemas require all optional properties, with null defaults.
         const schema = body.response_format.json_schema.schema;

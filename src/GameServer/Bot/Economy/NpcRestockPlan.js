@@ -38,7 +38,7 @@ function collect(state, options = {}) {
     if (Diagnostics.active()) Diagnostics.count('npc_plan', 'request', 'collect');
     if (!town) return [];
     const started = Diagnostics.active() ? performance.now() : 0;
-    let current = { ...state, phase: 'cold', inventory: { ...state.inventory } };
+    let current = { ...state, phase: 'hot', inventory: { ...state.inventory } };
     const Shot = invoke('GameServer/Inventory/ShotStock');
     const Potions = invoke('GameServer/Bot/AI/HealingPotionStock');
     const survivalIds = new Set([736, Shot.planForState(current).selfId, Potions.purchasePotionFor(current).selfId]);
@@ -82,7 +82,7 @@ function collect(state, options = {}) {
         const funding = { ...terms, itemId: Number(selfId), ...(survival
             ? Funding.stockTerms(null, Number(selfId), survival) : { survivalCost: attribution.survivalCost ?? 0 }) };
         const cap = attribution.money == null ? Infinity : Math.max(0, Number(attribution.money));
-        const template = require('../../Item/ItemTemplateIndex').find(invoke('GameServer/DataCache').items, Number(selfId));
+        const template = invoke('GameServer/Item/ItemTemplateIndex').find(invoke('GameServer/DataCache').items, Number(selfId));
         const maximum = template?.etc?.stackable ? Number.MAX_SAFE_INTEGER : 10000;
         let desired = Math.floor(amount);
         if (attribution.errand?.purpose === 'shots') {
@@ -172,7 +172,7 @@ function collect(state, options = {}) {
 async function purchase(state, options = {}) {
     let current = state;
     const receipts = [];
-    const Basket = require('./NpcPurchaseBasket'); // lazy: optional, a purchase only
+    const Basket = invoke('GameServer/Bot/Economy/NpcPurchaseBasket'); // lazy: optional, a purchase only
     for (const basket of collect(state, options)) {
         let bought;
         try { bought = await Basket.purchase(current, basket); }
@@ -188,7 +188,7 @@ async function purchase(state, options = {}) {
     return { state: current, receipts };
 }
 async function purchaseForActor(actor, options = {}) {
-    if (options.shots !== false && require('./BotWarehouseService').hasActorShotWithdrawal(actor, actor.session?.coldLifeState)) {
+    if (options.shots !== false && invoke('GameServer/Bot/Economy/BotWarehouseService').hasActorShotWithdrawal(actor, actor.session?.coldLifeState)) {
         options = { ...options, shots: false };
     }
     if (options.shots !== false && options.clanShots !== false && Number(actor.fetchClanId?.()) > 0) {
@@ -205,7 +205,7 @@ async function purchaseForActor(actor, options = {}) {
     state.stats = { ...state.stats, ...statsPacket };
     const receipts = [];
     for (const basket of collect(state, options)) {
-        const bought = await require('./NpcPurchaseBasket').purchaseForActor(actor, {
+        const bought = await invoke('GameServer/Bot/Economy/NpcPurchaseBasket').purchaseForActor(actor, {
             ...basket, statsPacket });
         receipts.push(bought);
         if (bought.state?.stats?.money) statsPacket = { ...statsPacket, money: bought.state.stats.money };

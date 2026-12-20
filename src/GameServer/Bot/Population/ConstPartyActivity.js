@@ -5,7 +5,7 @@ const SavedStats = require('../SavedStats');
 const FIELDS = ['travel', 'pvpEncounter', 'coldCompetition', 'partyRequest',
     'backgroundPartyId', 'leaderId', 'marketStore', 'supplyErrand', 'mammonReturn', 'restUntil'];
 const CLOCKS = new Set(['at', 'startedAt', 'startAt', 'endAt', 'arrivalAt', 'until',
-    'expiresAt', 'nextResolveAt', 'formedAt', 'restUntil']);
+    'expiresAt', 'formedAt', 'restUntil']);
 function shift(value, elapsed) {
     if (Array.isArray(value)) return value.map(item => shift(item, elapsed));
     if (!value || typeof value !== 'object') return value;
@@ -18,7 +18,7 @@ function capture(row, timestamp, activity) {
     const stats = SavedStats.merge(row.statsJson, row.mindJson);
     return { activity: activity || row.activity, currentRegion: row.currentRegion, spotId: row.spotId,
         locX: row.locX, locY: row.locY, locZ: row.locZ, partyId: row.partyId,
-        activityStartedAt: row.activityStartedAt, nextResolveAt: row.nextResolveAt,
+        activityStartedAt: row.activityStartedAt,
         fields: Object.fromEntries(FIELDS.filter(key => Object.hasOwn(stats, key)).map(key => [key, stats[key]])),
         at: timestamp };
 }
@@ -34,7 +34,7 @@ function native({ one, all, write, row: getRow, now }) {
         stats.constPartySession = session;
         const columns = SavedStats.statsColumns(stats);
         write(`UPDATE bot_life_state SET phase='hot', activity=?, partyId=NULL,
-            nextResolveAt=NULL, lastResolvedAt=?, statsJson=?, mindJson=?, updatedAt=?,
+            lastResolvedAt=?, statsJson=?, mindJson=?, updatedAt=?,
             simulationRevision=simulationRevision+1 WHERE characterId=?`,
         [session.active ? 'following' : 'resting', timestamp, columns.statsJson, columns.mindJson, timestamp, row.characterId]);
     }
@@ -89,10 +89,10 @@ function native({ one, all, write, row: getRow, now }) {
             const stats = object(party.statsJson);
             const pausedAt = previousTakeover ? Number(stats.playerTakeover?.at || timestamp) : timestamp;
             delete stats.playerTakeover;
-            stats.constPartyPause = { at: pausedAt, nextResolveAt: party.nextResolveAt };
+            stats.constPartyPause = { at: pausedAt };
             // The bots leave play for the player's constant party: the party's end while it waits.
             stats.partyBreakReason = 'player_const_party';
-            write(`UPDATE bot_background_parties SET status='const_paused',nextResolveAt=NULL,
+            write(`UPDATE bot_background_parties SET status='const_paused',
                 statsJson=?,updatedAt=?,revision=revision+1 WHERE partyId=?`, [JSON.stringify(stats), timestamp, party.partyId]);
         }
         return { ok: true, rows: ids.map(getRow), party: party && one('SELECT * FROM bot_background_parties WHERE partyId=?', [party.partyId]) };
@@ -111,15 +111,14 @@ function native({ one, all, write, row: getRow, now }) {
         delete stats.playerPartyTakeover;
         // A cancelled deal cannot regain custody, a receipt or its old escrow.
         delete stats.tradeMeeting;
-        const due = saved.nextResolveAt ? Math.ceil(Math.max(timestamp + 1000, saved.nextResolveAt + elapsed)) : timestamp + 1000;
         const activity = saved.activity === 'following' || (!groupId && saved.activity === 'grouped') ? 'hunting' : saved.activity;
         if (!groupId) { delete stats.backgroundPartyId; delete stats.leaderId; }
         const columns = SavedStats.statsColumns(stats);
-        write(`UPDATE bot_life_state SET phase='cold',activity=?,partyId=?,currentRegion=?,spotId=?,
-            locX=?,locY=?,locZ=?,activityStartedAt=?,nextResolveAt=?,lastResolvedAt=?,
+        write(`UPDATE bot_life_state SET phase='hot',activity=?,partyId=?,
+            activityStartedAt=?,lastResolvedAt=?,
             statsJson=?,mindJson=?,updatedAt=?,simulationRevision=simulationRevision+1 WHERE characterId=?`,
-        [activity, groupId, saved.currentRegion ?? null, saved.spotId ?? null, saved.locX, saved.locY, saved.locZ,
-            saved.activityStartedAt ? Math.round(saved.activityStartedAt + elapsed) : timestamp, due, timestamp,
+        [activity, groupId,
+            saved.activityStartedAt ? Math.round(saved.activityStartedAt + elapsed) : timestamp, timestamp,
             columns.statsJson, columns.mindJson, timestamp, row.characterId]);
         // Activation reads the character table as well as the lifecycle row.
         write('UPDATE characters SET locX=?,locY=?,locZ=? WHERE id=?', [saved.locX, saved.locY, saved.locZ, row.characterId]);
@@ -143,10 +142,10 @@ function native({ one, all, write, row: getRow, now }) {
             const elapsed = Math.max(0, timestamp - pause.at);
             delete stats.constPartyPause;
             const resumed = shift(stats, elapsed);
-            resumed.hotLifecycle = null;
-            write(`UPDATE bot_background_parties SET status='active',nextResolveAt=?,statsJson=?,
+            resumed.hotLifecycle = { startedAt: timestamp, reason: 'const_party_resumed' };
+            write(`UPDATE bot_background_parties SET status='hot',statsJson=?,
                 updatedAt=?,revision=revision+1 WHERE partyId=?`,
-            [Math.ceil(Math.max(timestamp + 1000, Number(pause.nextResolveAt || pause.at) + elapsed)), JSON.stringify(resumed), timestamp, groupId]);
+            [JSON.stringify(resumed), timestamp, groupId]);
         } else if (party?.status === 'const_paused') {
             write("UPDATE bot_background_parties SET status='dissolved',updatedAt=?,revision=revision+1 WHERE partyId=?", [timestamp, party.partyId]);
         }

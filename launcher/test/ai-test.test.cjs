@@ -17,6 +17,35 @@ const config = changes => testConfig({ AI: { enabled: 'true', apiUrl: 'http://lo
     partyRouterModel: 'routing-model', strictSchema: 'true' }, ClanSimulation: { llmTitleManagementEnabled: 'true' }, ...changes }, {});
 const check = (result, id) => result.checks.find(entry => entry.id === id);
 
+test('DeepSeek Flash diagnostics share the monthly ledger and send JSON mode with the schema in the system prompt', async t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'deepseek-launcher-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const DeepSeek = require('../../src/DeepSeek');
+    const cfg = testConfig({ AI: { apiUrl: 'https://api.deepseek.com/chat/completions',
+        enabled: true, model: 'deepseek-flash' } }, { DEEPSEEK_API_KEY: 'test-secret' });
+    assert.match(configurationError({ ...cfg, apiKey: '' }), /DeepSeek/);
+    const wire = transport(body => {
+        if (body.response_format) {
+            assert.deepEqual(body.response_format, { type: 'json_object' });
+            const schema = JSON.parse(body.messages[0].content.split('listed keys and values. ')[1]);
+            const name = schema.properties.choice ? 'clan_strategy' : schema.properties.route ? 'party_chat_route' : 'bot_brain_decision';
+            body = { ...body, response_format: { json_schema: { name, schema } } };
+        }
+        return { ...answer(body), usage: { prompt_tokens: 120, completion_tokens: 30 } };
+    });
+    const result = await runAiTest(cfg, { root, fetcher: wire.fetcher });
+    assert.equal(result.phase, 'passed');
+    assert(wire.calls.every(call => call.body.thinking.type === 'disabled' && call.body.max_tokens > 0));
+    assert(wire.calls.some(call => call.body.messages[0].content.includes('announcement')));
+    const ledger = DeepSeek.status(cfg, root);
+    assert.equal(ledger.used.requests, wire.calls.length);
+    assert.equal(ledger.used.reserved, 0);
+    assert.equal(ledger.used.chat, ledger.used.total);
+    const before = wire.calls.length;
+    await runAiTest({ ...cfg, chatUsd: 0 }, { root, fetcher: wire.fetcher });
+    assert.equal(wire.calls.length, before);
+});
+
 test('real HTTP diagnostics exercise chat, both tool round trips, router model and enabled clan APIs', async t => {
     const bodies = [];
     const server = http.createServer(async (request, response) => {
@@ -245,7 +274,9 @@ test('clan AI controls move to AI while edits and previews preserve their origin
     assert.throws(() => previewConfig(root, [{ ...changes[0], value: 'maybe' }]), /Expected true or false/);
     await saveSettings(root, changes);
     assert.equal(readConfig(root).ClanSimulation.llmTitleManagementEnabled, 'true');
-    assert.equal(readConfig(root).AI, undefined, 'moving a control must not change provider precedence');
+    assert.equal(readConfig(root).AI.model, 'deepseek-flash');
+    assert.doesNotMatch(fs.readFileSync(path.join(root, 'config/local.ini'), 'utf8'), /^\[AI\]/m,
+        'moving a control must not create a local provider override');
     assert.match(fs.readFileSync(path.join(root, 'config/local.ini'), 'utf8'), /^; Keep this comment/);
 
     const local = transport();

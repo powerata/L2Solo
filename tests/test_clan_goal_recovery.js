@@ -21,7 +21,7 @@ const row = async id => (await query('SELECT * FROM bot_life_state WHERE charact
         await query(`INSERT INTO characters(id,username,name,clanId,classId,race,level,maxHp,maxMp,sex,face,hair,hairColor,locX,locY,locZ)
             VALUES (?,'recovery',?,7,4,0,52,500,250,0,0,0,0,100,100,0)`, [id, `Recovery${id}`]);
         await query(`INSERT INTO bot_life_state(characterId,accountName,characterName,level,activity,phase,hp,maxHp,mp,maxMp,inventorySummary,statsJson,updatedAt)
-            VALUES (?,'recovery',?,52,'hunting','cold',321,500,123,250,?,?,1)`, [id, `Recovery${id}`, JSON.stringify(inventory),
+            VALUES (?,'recovery',?,52,'hunting','hot',321,500,123,250,?,?,1)`, [id, `Recovery${id}`, JSON.stringify(inventory),
             JSON.stringify({ clanId: 7, classId: 4, equipmentPlan: { strategy: 'craft', status: 'active', recipeId: 213,
                 target: { selfId: 195, name: 'Cursed Staff', slot: 14 }, clanGoal: { clanId: 7, goalKey: key, beneficiaryId: id } } })]);
     }

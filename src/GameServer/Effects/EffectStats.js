@@ -7,15 +7,11 @@ const WeaponMask = invoke('GameServer/Skills/WeaponMask');
 // posture: { seated } as if the actor sat or stood (a rest's choice,
 // Automation's regen amounts); unset, its own state.
 function multiplier(actor, stat, fallback = 1, posture = undefined) {
-    return statValues(actor, stat, posture)
-        .filter((value) => Number.isFinite(value))
-        .reduce((total, value) => total * value, fallback);
+    return aggregate(actor, stat, posture, fallback, true);
 }
 
 function add(actor, stat, fallback = 0, posture = undefined) {
-    return statValues(actor, stat, posture)
-        .filter((value) => Number.isFinite(value))
-        .reduce((total, value) => total + value, fallback);
+    return aggregate(actor, stat, posture, fallback, false);
 }
 
 // Lisvus applies henna and additive skill modifiers before multipliers.
@@ -41,38 +37,49 @@ function situationalMultiplier(actor, stat, context = {}, fallback = 1) {
         .reduce((total, value) => total * value, fallback);
 }
 
-// Gear and situation are read once per lookup, and only when a rule asks.
-function statValues(actor, stat, posture = undefined) {
-    const effects = EffectStore.list(actor);
-    const gear = gearOf(actor);
-    const situation = situationOf(actor, posture);
-    const values = effects.map((effect) => Number(effect.stats?.[stat]));
-    for (const effect of effects) {
-        for (const entry of effect.conditionalStats || []) {
-            if (SkillRequirements.conditionMet(entry.condition, situation)
-                && SkillRequirements.requirementsMet(entry.requires, gear)) values.push(Number(entry.stats?.[stat]));
-        }
-    }
-    const skills = [
-        ...(actor?.skillset?.fetchSkills?.() || []),
-        ...(actor?.fetchPassiveSkills?.() || [])
-    ];
-    for (const skill of skills) {
-        if (skill?.fetchPassive?.() !== true) continue;
-        // The skill's own shared semantic: passiveStats reads only condition,
-        // requires and the stats rows, which come from the rule table alone
-        // (an uncached resolve per lookup was 14% of sampled allocations).
-        const semantic = skill.fetchSemantic?.() || C4SkillRules.resolveCached({
-            selfId: skill.fetchSelfId?.(),
-            name: skill.fetchName?.(),
-            level: skill.fetchLevel?.()
-        });
-        for (const stats of SkillRequirements.passiveStats(semantic, gear, situation)) values.push(Number(stats?.[stat]));
-    }
-    return values;
+function combine(total, value, multiply) {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return total;
+    return multiply ? total * n : total + n;
 }
 
-// What statValues reads apart from the gear, as one string: each stored effect
+// Keep the original accumulation order, including for floating point
+// multipliers. Gear and conditions live only for this one stat lookup.
+function aggregate(actor, stat, posture, total, multiply) {
+    const effects = EffectStore.list(actor);
+    for (const effect of effects) total = combine(total, effect.stats?.[stat], multiply);
+    let gear, situation;
+    for (const effect of effects) {
+        if (!effect.conditionalStats) continue;
+        for (const entry of effect.conditionalStats) {
+            const value = entry.stats?.[stat];
+            if (value === undefined) continue;
+            if (SkillRequirements.conditionMet(entry.condition, situation ??= situationOf(actor, posture))
+                && SkillRequirements.requirementsMet(entry.requires, gear ??= gearOf(actor))) {
+                total = combine(total, value, multiply);
+            }
+        }
+    }
+    for (const skills of [actor?.skillset?.fetchSkills?.(), actor?.fetchPassiveSkills?.()]) {
+        if (!skills) continue;
+        for (const skill of skills) {
+            if (skill?.fetchPassive?.() !== true) continue;
+            // Read the shared semantic without copying the resolved rule on each lookup.
+            const semantic = skill.fetchSemantic?.() || C4SkillRules.resolveCached({
+                selfId: skill.fetchSelfId?.(),
+                name: skill.fetchName?.(),
+                level: skill.fetchLevel?.()
+            });
+            if (semantic.stats?.[stat] === undefined && !semantic.conditionalStats?.length) continue;
+            const blocks = SkillRequirements.passiveStats(semantic, gear ??= gearOf(actor),
+                situation ??= situationOf(actor, posture));
+            for (const block of blocks) total = combine(total, block?.[stat], multiply);
+        }
+    }
+    return total;
+}
+
+// What aggregate reads apart from the gear, as one string: each stored effect
 // (its sequence, renewed when it is replaced; an item passive by its key, as
 // every stats rebuild recreates it from the gear), each passive skill and
 // whether each of their conditions holds now. Equal keys and equal gear give

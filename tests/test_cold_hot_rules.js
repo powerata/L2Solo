@@ -92,10 +92,10 @@ function soloFight({ classId, level, skills = [], effects = [], hp = null, mp = 
     const hotSkill = Attack.hitModifier(hotActor(terms), hotTarget(weak), { skill: true, trait: 'dagger' });
     assert.ok(Math.abs(hotNormal - 1.4 * 1.25 * 1.5) < 1e-9, 'a knife hit meets the dagger weakness and the race and undead bonuses');
     assert.ok(Math.abs(hotSkill - 1.4 * 1.25 * 1.5) < 1e-9, 'a dagger skill also meets the dagger weakness');
-    assert.ok(Math.abs(ratio(null) - hotNormal) < 0.01, `cold normal hit modifier ${ratio(null)} = hot ${hotNormal}`);
+    assert.ok(Math.abs(ratio({ action: 'basic_attack' }) - hotNormal) < 0.01, `cold normal hit modifier ${ratio({ action: 'basic_attack' })} = hot ${hotNormal}`);
     // Power Strike (3): a physical skill with the knife reads the dagger weakness (hot prepareSkillDamage).
     assert.ok(Math.abs(ratio({ skill: { selfId: 3, level: 1 }, magic: false, power: 500 }) - hotSkill) < 0.01, 'cold skill modifier = hot');
-    const profile = { ...fighter.profile, role: 'dps', skills: [] };
+    const profile = { ...fighter.profile, classId: 8, role: 'dagger', skills: [] };
     const normal = Matchup.channels(profile, { ...mob, basePDef: mob.pDef, baseMDef: mob.mDef }).find(attack => attack.normal);
     assert.ok(Math.abs(normal.modifier - hotNormal) < 1e-9, `the gate's normal hit reads the fight's modifier (${normal.modifier})`);
 }

@@ -35,4 +35,26 @@ function recordRun(state, members, timestamp = Date.now()) {
     return Object.fromEntries([...strong, ...recent]);
 }
 
-module.exports = { HISTORY_LIMIT, STRONG_HISTORY_LIMIT, affinity, recordRun };
+// Count one shared hunt per pair and party. A nominal roster, players who
+// never reached the spot, and subsequent kills in the same run earn no extra bond.
+function sharedHunt(rewards, timestamp = Date.now()) {
+    if (!Array.isArray(rewards) || rewards.length < 2) return;
+    for (const { session } of rewards) {
+        const partyId = session?.hotBackgroundPartyId;
+        if (!partyId || !session.actor) continue;
+        const id = session.actor.fetchId();
+        const history = session.partyHistory || historyFor(session.coldLifeState);
+        const peers = [];
+        for (const { session: other } of rewards) {
+            if (other?.hotBackgroundPartyId !== partyId || !other.actor || other === session) continue;
+            const characterId = other.actor.fetchId();
+            if (characterId !== id && history[characterId]?.partyId !== partyId) peers.push({ characterId });
+        }
+        if (!peers.length) continue;
+        const next = recordRun({ characterId: id, stats: { partyHistory: history } }, peers, timestamp);
+        for (const peer of peers) if (next[peer.characterId]) next[peer.characterId].partyId = partyId;
+        session.partyHistory = next;
+    }
+}
+
+module.exports = { HISTORY_LIMIT, STRONG_HISTORY_LIMIT, affinity, recordRun, sharedHunt };

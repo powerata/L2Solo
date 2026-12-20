@@ -83,7 +83,7 @@ function farmSource(itemId, clan, memberIds, options = {}) {
 function marketMembers(clan, memberIds = null) {
     const allowed = memberIds?.length ? new Set(memberIds.map(Number)) : null;
     return (clan?.members || [])
-        .filter((member) => member.phase === 'cold' && number(member.characterId) > 0
+        .filter((member) => member.phase === 'hot' && number(member.characterId) > 0
             && (!allowed || allowed.has(number(member.characterId))))
         .sort((left, right) => number(right.adena) - number(left.adena) || number(left.characterId) - number(right.characterId));
 }
@@ -203,7 +203,7 @@ async function deliveryContext(order, clan) {
             warehouseAmount, deliveredAmount: total, recipients, nextRecipient: null };
     }
     const remaining = Math.max(0, number(order.amount) - deliveredAmount);
-    const busy = !!next && (String(next.phase || '') !== 'cold'
+    const busy = !!next && (String(next.phase || '') !== 'hot'
         || !!String(next.party?.partyId || ''));
     return {
         kind: 'best_upgrade',
@@ -239,9 +239,9 @@ async function deliverAvailable(order, clan) {
         const copyIndex = delivery.deliveredAmount;
         const stock = (await Database.fetchClanWarehouseItems(clan.id))
             .find(row => row.selfId === order.itemId && row.amount > row.reservedAmount);
-        if (!stock || state.phase !== 'cold' || state.party?.partyId) return { delivered, code: 'waiting_member' };
-        const transfer = await require('./ClanWarehouseEquipmentService').exchangeCold({
-            clanId: clan.id, characterId: state.characterId, warehouseId: stock.id, expectedPhase: 'cold',
+        if (!stock || state.phase !== 'hot' || state.party?.partyId) return { delivered, code: 'waiting_member' };
+        const transfer = await require('./ClanWarehouseEquipmentService').exchangeLive({
+            clanId: clan.id, characterId: state.characterId, warehouseId: stock.id, expectedPhase: 'hot',
             setId: delivery.setId, warehouseIds: delivery.warehouseIds, productId: delivery.productId,
             orderKey: `player-order:${number(order.id)}:delivery:${copyIndex}:${number(state.characterId)}`
         });

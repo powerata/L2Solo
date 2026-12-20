@@ -134,7 +134,7 @@ async function courierPurchase() {
                    (4821103,'bot_pop_courier','Helper',1,0,40,500,250,0,0,0,0,75000,141000,-3400,92);
         INSERT INTO bot_life_state(characterId,accountName,characterName,level,adena,activity,phase,currentRegion,locX,locY,locZ,
             inventorySummary,statsJson,updatedAt)
-            VALUES (4821101,'bot_pop_courier','Courier',40,5000000,'hunting','cold','Ant fields',75000,141000,-3400,
+            VALUES (4821101,'bot_pop_courier','Courier',40,5000000,'hunting','hot','Ant fields',75000,141000,-3400,
             '{"57":{"selfId":57,"name":"Adena","amount":5000000},"6364":{"selfId":6364,"amount":1,"equipped":true,"slot":7}}',
             '{"classId":1,"money":[77000,0,15000,0]}',1);
         INSERT INTO bot_life_state(characterId,accountName,characterName,level,adena,activity,phase,currentRegion,locX,locY,locZ,

@@ -107,7 +107,7 @@ async function seed() {
         player.actor.backpack.insertItem(Number(row.lastInsertRowid), id, { amount });
     }
     db.prepare(`INSERT INTO bot_life_state(characterId, accountName, characterName, level, sp, phase)
-        VALUES (?, ?, ?, 69, ?, 'cold')`).run(bot.actor.fetchId(), bot.accountId, bot.accountId, bot.actor.fetchSp());
+        VALUES (?, ?, ?, 69, ?, 'hot')`).run(bot.actor.fetchId(), bot.accountId, bot.accountId, bot.actor.fetchSp());
     db.close();
     options.default.Database.path = filename;
     Database.init();
@@ -287,38 +287,26 @@ async function play() {
 }
 
 async function activateBot() {
-    const life = { phase: 'cold', activity: 'traveling', sp: bot.actor.fetchSp(), characterId: bot.actor.fetchId(),
-        accountName: bot.accountId, stats: {} };
     const goalService = invoke('GameServer/Clan/ClanGoalService');
     const actions = invoke('GameServer/Clan/ClanActionService');
-    const lifeState = invoke('GameServer/Bot/Population/BotLifeState');
-    const population = invoke('GameServer/Bot/Population/PopulationService');
-    const pvpRuntime = invoke('GameServer/Bot/Population/PvpEncounterRuntime');
+    const world = invoke('GameServer/World/World');
+    const ai = invoke('GameServer/Bot/BotAI');
     const strategy = require('../src/GameServer/Clan/ClanStrategyService');
     const projection = await goalService.clanProjectionById(2);
-    const { cachedState } = lifeState;
-    const { requestActivation } = population;
+    const registered = world.registeredActorById, wakeup = ai.wakeup;
     const { review } = strategy;
     const now = Date.now;
     let timestamp = now();
-    const encounterKey = 'ambition-activation-test';
     const pendingReviews = () => Database.execute(["SELECT id, availableAt FROM clan_actions WHERE clanId = 2 AND actionType = 'goal_plan' AND status = 'pending'"]);
-    const activations = [];
-    lifeState.cachedState = () => life;
+    const seen = [];
+    world.registeredActorById = id => Number(id) === bot.actor.fetchId() ? { session: bot, actor: bot.actor } : null;
     strategy.review = async () => ({ ok: true, pending: true });
     Date.now = () => timestamp;
-    population.requestActivation = async (state, reason) => {
-        assert.equal(state, life);
-        assert.equal(reason, 'clan_ambition');
-        const result = life.activity === 'traveling' || life.stats.pvpEncounter
-            ? await requestActivation.call(population, state, reason) : { ok: true };
-        activations.push(result.reason || 'ok');
-        if (result.ok) life.phase = 'hot';
-        return result;
-    };
+    bot.populationStaging = true;
+    ai.wakeup = session => seen.push(session);
     try {
         await Promise.all([goalService.resolveClan(projection), goalService.resolveClan(projection)]);
-        assert.deepEqual(activations, ['in_transit']);
+        assert.equal(seen.length, 0, 'a leader still being loaded is unavailable');
         const retries = await pendingReviews();
         assert.equal(retries.length, 1);
         const [retry] = retries;
@@ -327,37 +315,18 @@ async function activateBot() {
         timestamp = retry.availableAt;
         const [firstRetry] = await Database.claimClanActions({ at: timestamp });
         assert.equal(firstRetry.id, retry.id);
+        bot.populationStaging = false;
         await actions.resolveAction(firstRetry);
-        assert.deepEqual(activations, ['in_transit', 'in_transit']);
-        const [nextRetry] = await pendingReviews();
-        assert(nextRetry.availableAt > timestamp);
-        life.activity = 'hunting';
-        timestamp = nextRetry.availableAt;
-        life.stats.pvpEncounter = { key: encounterKey, expiresAt: timestamp + 60000 };
-        pvpRuntime.pending.add(encounterKey);
-        const [pvpRetry] = await Database.claimClanActions({ at: timestamp });
-        await actions.resolveAction(pvpRetry);
-        assert.deepEqual(activations, ['in_transit', 'in_transit', 'encounter_transition_pending']);
-        const afterPvp = await pendingReviews();
-        assert.equal(afterPvp.length, 1, 'a busy PvP encounter must leave a durable activation retry');
-        assert(afterPvp[0].availableAt > timestamp);
-
-        pvpRuntime.pending.delete(encounterKey);
-        delete life.stats.pvpEncounter;
-        timestamp = afterPvp[0].availableAt;
-        const [ready] = await Database.claimClanActions({ at: timestamp });
-        assert.equal(ready?.id, afterPvp[0].id, `expected the queued PvP retry, got ${ready?.actionType}`);
-        await actions.resolveAction(ready);
-        assert.deepEqual(activations, ['in_transit', 'in_transit', 'encounter_transition_pending', 'ok']);
+        assert.equal(seen.length, 1);
+        assert.equal(seen[0], bot, 'the existing leader resumes its quest');
         assert.deepEqual(await pendingReviews(), []);
     } finally {
-        pvpRuntime.pending.delete(encounterKey);
-        lifeState.cachedState = cachedState;
-        population.requestActivation = requestActivation;
+        delete bot.populationStaging;
+        world.registeredActorById = registered;
+        ai.wakeup = wakeup;
         strategy.review = review;
         Date.now = now;
     }
-    await Database.execute(['UPDATE bot_life_state SET phase = ? WHERE characterId = ?', ['hot', bot.actor.fetchId()]], 'test:ambition:hot');
 }
 
 async function botPlays() {

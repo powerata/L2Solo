@@ -5,7 +5,6 @@ require('../src/Global');
 const Companion = invoke('GameServer/Bot/AI/PartyCompanionService');
 const Manager = invoke('GameServer/Bot/BotManager');
 const BotAI = invoke('GameServer/Bot/BotAI');
-const Support = invoke('GameServer/Bot/AI/BotSupportPlanner');
 const PvpIndex = invoke('GameServer/Bot/AI/BotPvpIndex');
 const Generics = invoke(path.actor);
 const Response = invoke('GameServer/Network/Response');
@@ -15,7 +14,7 @@ const Takeover = invoke('GameServer/Bot/AI/PlayerPartyTakeover');
 const Life = invoke('GameServer/Bot/Population/BotLifeState');
 const Database = invoke('Database');
 const Parties = invoke('GameServer/Bot/Population/BackgroundPartyState');
-const Coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
+const Coordinator = invoke('GameServer/Bot/Population/EconomyCoordinator');
 const restoreAutonomousParty = Takeover.restoreAutonomousParty;
 const { partyTradeAllowed } = require('../src/GameServer/Bot/Population/PartyAdmission');
 
@@ -73,7 +72,6 @@ try {
     replace(Manager, 'sessions', roster);
     replace(BotAI, 'cancelScheduledTick', () => true);
     replace(BotAI, 'wakeup', () => true);
-    replace(Support, 'cancelSupportCast', () => true);
     replace(PvpIndex, 'invalidate', () => true);
     replace(Generics, 'teleportTo', (session, _actor, destination) => {
         teleports.push({ session, destination });
@@ -180,13 +178,6 @@ try {
     assert((await restoreAutonomousParty({ partyId, playerId: 9001, companionSessions: roster })).ok);
     assert.deepStrictEqual(wakes, [101, 102], 'hot restored members wake to return to their farming spot');
     assert.deepStrictEqual(dirty, [], 'hot restoration stays with the native AI');
-
-    restoredStates = restoredStates.map(state => ({ ...state, phase: 'cold' }));
-    wakes.length = 0;
-    assert((await restoreAutonomousParty({ partyId, playerId: 9001, companionSessions: roster })).ok);
-    assert.deepStrictEqual(wakes, [], 'cold restoration must not start hot travel');
-    assert.deepStrictEqual(dirty, [101, 102], 'cold restoration resumes through the simulation coordinator');
-    assert(roster.every(member => member.backgroundPartyReturn === undefined), 'cold restoration clears obsolete hot return intent');
 
 } finally {
     while (saved.length) saved.pop()();

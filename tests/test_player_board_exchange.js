@@ -138,6 +138,26 @@ async function communityExchange(s, b, fixture) {
     assert.match(communityPage(s), /Received 95 Adena/);
     assert.equal(await fixture.amount(seller, 57), 10285);
     assert.equal(await fixture.amount(buyer, coal), 3);
+
+    // A bot's multi-line shop is usable directly through the C4 board with no world actor.
+    const bot = 735005;
+    await require('./helpers/nativeMarketFixture').character(Database, bot, 'VillageMiner', 'bot_village', giran);
+    const stock = await Database.setItem(bot, { selfId: coal, name: 'Coal', amount: 2, stackable: true });
+    await Afk.publishBot(bot, { storeType: Afk.SELL, title: 'Coal', town: 'Giran', ...giran,
+        lines: [{ selfId: coal, objectId: stock.insertId, count: 2, price: 100, stackable: true }] });
+    assert.equal(Afk.findOwnerProjection(bot), null);
+    assert.equal(Afk.refreshVisibility(s), 0);
+    Community.open(b);
+    await click(b, 'Market');
+    await click(b, 'Back to items');
+    await click(b, 'Coal');
+    await click(b, 'Buy');
+    await click(b, 'Buy now');
+    assert.match(communityPage(b), /Bought 1 unit.*100 Adena/);
+    assert.equal(await fixture.amount(buyer, coal), 4);
+    assert.equal(await fixture.amount(bot, 57), 95);
+    assert.equal(Afk.findOwnerShop(bot).lines[0].count, 1);
+    assert.equal(Afk.refreshVisibility(s), 0);
 }
 
 (async () => {
@@ -255,6 +275,7 @@ async function communityExchange(s, b, fixture) {
         const inventoryId = s.actor.backpack.fetchItemFromSelfId(coal).fetchId();
         assert(await Afk.begin(s, Afk.SELL));
         assert(await invoke('GameServer/PrivateStore').publishSell(s, false, [{ objectId: inventoryId, count: 2, price: 40 }]));
+        assert(Afk.findOwnerProjection(seller)?.actor, 'a player AFK shop remains visible in global mode');
         Board.open(b);
         await click(b, 'board answer shop');
         await click(b, 'board fill');

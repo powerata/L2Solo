@@ -36,7 +36,7 @@ module.exports = function nativeGearEconomy({ characterId, timestamp = Date.now(
     loc = { locX: 81100, locY: 148000, locZ: -3466 }, currentRegion = 'Giran',
     spotId = '-11_29', spots = [stock.spotFor(spotId)] } = {}) {
     const lookup = invoke('GameServer/Bot/Population/ColdNpcPlanningCatalog').createLookup(
-        invoke('GameServer/Bot/Population/ColdSimulationCoordinator').npcPlanningCatalogRows());
+        invoke('GameServer/Bot/Population/EconomyCoordinator').npcPlanningCatalogRows());
     const kit = stock.kitFor(0, 30);
     const member = { characterId, level: 30, phase: 'cold', activity: 'hunting',
         exp: invoke('GameServer/DataCache').experience[29], adena: 1000000,

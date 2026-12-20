@@ -93,7 +93,7 @@ function checkedPlan(session, state, town, options = {}) {
         const leaf = economy.network.activity;
         const selfId = Number(leaf?.itemId || 0);
         if (leaf?.activity !== 'shopping' || !selfId || leaf.town && leaf.town !== town.name) return { plan: null, offers: [] };
-        const item = require('../../Item/ItemTemplateIndex').find(invoke('GameServer/DataCache').items, selfId);
+        const item = invoke('GameServer/Item/ItemTemplateIndex').find(invoke('GameServer/DataCache').items, selfId);
         const amount = Math.max(1, Math.ceil(leaf.amount || 1));
         const fundedState = { ...state, stats: { ...state.stats, ...economy.statsPacket } };
         // The leaf's funded root funds it (the card leaf's r), as for a cold goal (PurchaseFunding.goalTerms).
@@ -162,7 +162,7 @@ function merchantTarget(offer, town) {
 // offer it is planned at (MarketOpportunity.bestHotOffer admits the body's own marks).
 function planErrand(session, bot, town, purchaseCount = 0, excludedSlots = [], economy = null) {
     const errand = errandFor(session, bot, town, purchaseCount, excludedSlots, economy);
-    const Marks = require('./GearMarks'), stats = session.coldLifeState?.stats || session.decisionStats;
+    const Marks = invoke('GameServer/Bot/AI/GearMarks'), stats = session.coldLifeState?.stats || session.decisionStats;
     return errand && !errand.pending && Marks.marked(stats, Marks.errandKey(errand)) ? null : errand;
 }
 function errandFor(session, bot, town, purchaseCount = 0, excludedSlots = [], economy = null) {

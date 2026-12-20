@@ -39,7 +39,7 @@ module.exports = async function smoke({ window, controller, directory }) {
     await put('config/local.ini', '[OpenRouter]\nreasoningEffort = legacy-test-value\n[GameServer]\nadvertisedHostname = 100.92.15.42\n');
     await put('scripts/geodata-release.json', '{}');
     await put('scripts/geodata-bootstrap.js', 'module.exports = { async inspectDirectory() { return {valid:true,fileCount:141}; }, async ensureGeodata() { return {valid:true,fileCount:141}; } };');
-    await put('scripts/run-server.js', "console.log('GameServer :: successful init'); process.send({type:'launcher:population',bots:1700,players:3,capacity:1700}); process.on('message',m=>{if(m.type==='shutdown'){require('fs').writeFileSync('tmp/drained','yes');process.exit(0);}});process.on('disconnect',()=>process.exit(0));");
+    await put('scripts/run-server.js', "console.log('GameServer :: successful init'); process.send({type:'launcher:population',bots:1000,players:3,capacity:1000}); process.on('message',m=>{if(m.type==='shutdown'){require('fs').writeFileSync('tmp/drained','yes');process.exit(0);}});process.on('disconnect',()=>process.exit(0));");
     prepareWorld(root, controller.nodePath);
     const preference = async (id, value) => {
         await js(`document.getElementById('${id}').value = '${value}'; document.getElementById('${id}').dispatchEvent(new Event('change'))`);
@@ -131,7 +131,7 @@ module.exports = async function smoke({ window, controller, directory }) {
     await wait("document.getElementById('setting-BotPopulation.maxPlayingPopulation') !== null");
     const speechField = "document.getElementById('setting-BotPopulation.speechLanguage')";
     assert.deepEqual(await js(`Array.from(${speechField}.options, option => option.textContent)`),
-        ['English', 'Português', 'Français', 'Español']);
+        ['Русский (18+)', 'English', 'Português', 'Français', 'Español']);
     await js(`${speechField}.value = 'pt'; ${speechField}.dispatchEvent(new Event('input', { bubbles: true }))`);
     await js("document.getElementById('setting-General.expRate').value = '7'; document.getElementById('setting-General.expRate').dispatchEvent(new Event('input'))");
     await preference('language', 'fr');
@@ -174,8 +174,8 @@ module.exports = async function smoke({ window, controller, directory }) {
     assert.deepEqual(await js("Array.from(document.querySelectorAll('#settings-fields input')).map(input => input.id)"), ['setting-Database.path']);
     await capture('settings-database');
     await js("Array.from(document.querySelectorAll('#settings-nav button')).find(button => button.textContent === 'Bot population').click()");
-    await wait("document.getElementById('setting-BotPopulation.generatedColdSeedDelayMs') !== null");
-    assert.equal(await js("document.getElementById('setting-BotPopulation.generatedColdSeedDelayMs').parentElement.querySelector('.field-value-hint').textContent"), '45 s · milliseconds');
+    await wait("document.getElementById('setting-BotPopulation.maxPlayingPopulation')");
+    assert.equal(await js("!!document.getElementById('setting-BotPopulation.generatedColdSeedDelayMs')"), false);
     assert.equal(await js("document.getElementById('setting-BotPopulation.enabled') === null && document.getElementById('setting-BotPopulation.developerDiagnostics') === null"), true);
     assert.deepEqual(await js("Array.from(document.querySelectorAll('#settings-fields .settings-subheading')).map(node => node.textContent)"), ['Population & seeding','Behavior & travel','Social scenes','Logging']);
     await capture('settings-bots');
@@ -295,8 +295,8 @@ module.exports = async function smoke({ window, controller, directory }) {
     assert.equal(await js("document.getElementById('quick-backup').disabled && document.getElementById('wipe-button').disabled"), true);
     await wait("document.getElementById('population-capacity').textContent === '1,700 / 1,700'");
     assert.equal(await js("document.getElementById('server-hint').textContent"), 'Login server: 100.92.15.42:2106');
-    assert.equal(await js("document.getElementById('population-progress').value"), 1700);
-    assert.equal(await js("document.getElementById('population-progress').max"), 1700);
+    assert.equal(await js("document.getElementById('population-progress').value"), 1000);
+    assert.equal(await js("document.getElementById('population-progress').max"), 1000);
     assert.equal(await js("document.getElementById('population-players').textContent"), 'Players online: 3');
     await capture('home-online');
     const bounds = await js("(() => {const r=document.getElementById('primary-action').getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)}})()");

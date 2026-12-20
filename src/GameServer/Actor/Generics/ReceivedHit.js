@@ -108,7 +108,7 @@ function creditKill(session, source, victim) {
     const attacker = Threats.character(source), owner = Threats.character(victim);
     if (!attacker || !owner || attacker === owner
         || invoke('GameServer/World/ArenaCombatRules').suppressConsequences(attacker, owner)) return null;
-    const siege = require('../../Siege/Runtime');
+    const siege = invoke('GameServer/Siege/Runtime');
     if (victim === owner ? siege.recordFieldDefeat(attacker, owner) : siege.enemies(attacker, owner)) return null;
     const attackerSession = attacker.session || session;
     const Database = invoke('Database');
@@ -121,6 +121,13 @@ function creditKill(session, source, victim) {
         const isPlayer = (character) => !!character.session && !isBotSession(character.session);
         const fact = invoke('GameServer/Social/PvpResponsibility').assess(attacker, victim);
         const at = Date.now();
+        const clanId = victim.fetchClanId?.(), enemyClanId = attacker.fetchClanId?.();
+        if (clanId > 0 && enemyClanId > 0 && clanId !== enemyClanId) killEffect('death.clan_loss', () => {
+            const loc = { locX: victim.fetchLocX(), locY: victim.fetchLocY(), locZ: victim.fetchLocZ() };
+            const spotId = invoke('GameServer/Bot/AI/SpotService').findCurrentSpot(loc)?.id;
+            require('../../Clan/ClanResources').event({ type: 'killed', at, clanId, enemyClanId, loc, spotId,
+                episode: [at, attacker.fetchId(), victim.fetchId()].join(':') });
+        });
         const encounter = attackerSession?.pvpEncounter;
         invoke('PvpJournal').hotKill({ attacker, victim, outcome, attackerKarma: attacker.fetchKarma(),
             playerInvolved: isPlayer(attacker) || isPlayer(victim), reason: `${fact.responsibility}:${fact.why || 'unknown'}`, at });
@@ -184,7 +191,7 @@ function receivedHit(session, actor, hit, options = {}) {
     const siegeGuard = source?.siegeType === 'guard';
     const cpBefore = siegeGuard ? Number(actor.fetchCp?.() || 0) : 0;
     const hpDamage = source ? applyCombatPointShield(session, actor, applyTransferPain(session, actor, hit), source) : hit;
-    if (source && hit > 0 && actor.attack?.activeCast?.skill?.fetchSelfId?.() === require('../../Siege/Rules').SEAL) {
+    if (source && hit > 0 && actor.attack?.activeCast?.skill?.fetchSelfId?.() === invoke('GameServer/Siege/Rules').SEAL) {
         actor.attack.abortCast(actor.session || session, actor, { interruptedBy: source, damage: hit });
     }
 

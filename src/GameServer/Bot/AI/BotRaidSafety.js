@@ -57,7 +57,7 @@ function botClanRaidObjective(session) {
     const party = invoke('GameServer/Bot/Population/BackgroundPartyState')
         .find(session.hotBackgroundPartyId);
     const objective = party?.stats?.objective;
-    return party?.status === 'hot' && party?.stats?.raidEncounter?.status !== 'failed'
+    return party?.status === 'hot' && !['failed', 'defeated'].includes(party?.stats?.raidEncounter?.status)
         && objective?.sourceKind === 'raid'
         && Number(objective.raidBossTemplateId || objective.npcId) > 0
         ? objective : null;
@@ -67,7 +67,9 @@ function canEngageBotClanRaid(session, target) {
     const objective = botClanRaidObjective(session);
     if (!objective || !isProtectedRaidEntity(target)) return false;
     const boss = raidBossFor(target);
-    return Number(templateId(boss)) === Number(objective.raidBossTemplateId || objective.npcId);
+    const expected = objective.fullRoster?.raidInstanceId || objective.raidInstanceId;
+    return Number(templateId(boss)) === Number(objective.raidBossTemplateId || objective.npcId)
+        && (!expected || expected === invoke('GameServer/RaidBoss/RaidEncounterScope').instanceId(boss));
 }
 
 function raidBossFor(target) {

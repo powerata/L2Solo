@@ -5,7 +5,7 @@ const Service = require('../src/GameServer/AfkTrade/TradeMeetingService');
 const Life = invoke('GameServer/Bot/Population/BotLifeState');
 const Population = invoke('GameServer/Bot/Population/PopulationService');
 const Shopping = invoke('GameServer/Bot/AI/States/ShoppingState');
-const { ColdSimulationCoordinator } = require('../src/GameServer/Bot/Population/ColdSimulationCoordinator');
+const { EconomyCoordinator } = require('../src/GameServer/Bot/Population/EconomyCoordinator');
 const state = { characterId: 1, phase: 'cold', activity: 'shopping', simulation: { revision: 0 }, stats: {} };
 const party = { phase: 'cold', revision: 0, hotAt: 0,
     sequence: 1, needRevision: 0, route: { fee: 0, scroll: false, method: 'walk', durationMs: 0 } };
@@ -16,13 +16,13 @@ const originalCached = Life.cachedState;
         Service.stage({ token: 'pending-lifecycle', actorA: 1, actorB: 2, seqA: 1, seqB: 1,
             town: 'Giran', point: { locX: 0, locY: 0, locZ: 0 }, parties: [party, { ...party }],
             lines: [{ payer: 0, itemId: 3, selfId: 1867, count: 1, price: 10 }] });
-        const coordinator = new ColdSimulationCoordinator();
+        const coordinator = new EconomyCoordinator();
         assert.equal(await coordinator.reviewCommittedEconomy(state, () => { throw Error('unwanted writer'); }), state);
         const result = await Population.resolveColdState(state);
         assert.equal(result.pending, true); assert.equal(result.state, state);
         // The waiting bot's command answer says it waits: the worker holds the bot until the
         // preparation's end (not a step at once on the unchanged row, a loop until it ended).
-        const Protocol = require('../src/GameServer/Bot/Population/ColdSimulationProtocol');
+        const Protocol = require('../src/GameServer/Bot/Population/EconomyProtocol');
         const sent = [];
         Object.assign(coordinator, { worker: { postMessage() {} }, workerEpoch: 'pending-lifecycle',
             population: Population, postCollections: (type, payload) => { sent.push({ type, results: payload.results }); return 1; } });
@@ -83,11 +83,11 @@ const originalCached = Life.cachedState;
         assert(Service.hasPreparation(1));
         // A raise on the payer (a recipe learned) waits for the preparation's end: landed now it
         // would move the revision its consent was read at. The seller's lands at once.
-        const Events = invoke('GameServer/Bot/AI/DecisionEvents'), raised = [], keptRaise = Events.raiseFar;
-        Events.raiseFar = async id => { raised.push(id); return null; };
+        const Events = invoke('GameServer/Bot/AI/DecisionEvents'), raised = [], keptRaise = Events.raiseForActor;
+        Events.raiseForActor = async id => { raised.push(id); return null; };
         // The preparation's end wakes its far actors: their rows go back to the worker, which
         // schedules a bot its waiting answer held (no poll).
-        const Coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator'), woken = [];
+        const Coordinator = invoke('GameServer/Bot/Population/EconomyCoordinator'), woken = [];
         const keptEnded = Coordinator.preparationEnded;
         Coordinator.preparationEnded = ids => woken.push(...ids);
         try {
@@ -97,17 +97,17 @@ const originalCached = Life.cachedState;
             Service.discard('pending-lifecycle');
             await new Promise(resolve => setImmediate(resolve));
             assert.deepEqual(raised, [2, 1], 'the payer\'s raise lands at the preparation\'s end');
-        } finally { Coordinator.preparationEnded = keptEnded; Events.raiseFar = keptRaise; }
+        } finally { Coordinator.preparationEnded = keptEnded; Events.raiseForActor = keptRaise; }
         assert(!Service.hasPreparation(1));
         assert.deepEqual(woken, [1, 2], 'the end wakes both far actors');
         // A raise held behind a preparation lands at its end once: a preparation staged right
         // after does not hold it again, a command started meanwhile does until it ends.
         {
-            const Events = invoke('GameServer/Bot/AI/DecisionEvents'), raised = [], keptRaise = Events.raiseFar;
-            const Coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator'), keptEnded = Coordinator.preparationEnded;
+            const Events = invoke('GameServer/Bot/AI/DecisionEvents'), raised = [], keptRaise = Events.raiseForActor;
+            const Coordinator = invoke('GameServer/Bot/Population/EconomyCoordinator'), keptEnded = Coordinator.preparationEnded;
             const request = token => ({ token, actorA: 1, actorB: 2, seqA: 1, seqB: 1, town: 'Giran', point: { locX: 0, locY: 0, locZ: 0 },
                 parties: [party, { ...party }], lines: [{ payer: 0, itemId: 3, selfId: 1867, count: 1, price: 10 }] });
-            Events.raiseFar = async id => { raised.push(id); return null; };
+            Events.raiseForActor = async id => { raised.push(id); return null; };
             Coordinator.preparationEnded = () => {};
             const tick = () => new Promise(resolve => setImmediate(resolve));
             try {
@@ -125,18 +125,18 @@ const originalCached = Life.cachedState;
                 Coordinator.commandInflight.delete(1); finish();
                 await tick();
                 assert.deepEqual(raised, [1, 1], 'it lands at the command\'s end');
-            } finally { Coordinator.commandInflight.delete(1); Coordinator.preparationEnded = keptEnded; Events.raiseFar = keptRaise; }
+            } finally { Coordinator.commandInflight.delete(1); Coordinator.preparationEnded = keptEnded; Events.raiseForActor = keptRaise; }
         }
         // An accept's rows land before its preparation ends: the end's republication and the
         // raises it held read the accepted rows, the board records refreshed before them.
         {
-            const Events = invoke('GameServer/Bot/AI/DecisionEvents'), keptRaise = Events.raiseFar;
-            const Coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator'), keptEnded = Coordinator.preparationEnded;
+            const Events = invoke('GameServer/Bot/AI/DecisionEvents'), keptRaise = Events.raiseForActor;
+            const Coordinator = invoke('GameServer/Bot/Population/EconomyCoordinator'), keptEnded = Coordinator.preparationEnded;
             const Database = invoke('Database'), Afk = invoke('GameServer/AfkTrade/AfkTradeService');
             const kept = { accept: Database.acceptTradeMeeting, shops: Database.fetchAfkTradeShops, admission: Database.withoutMutationAdmission,
                 refresh: Afk.refreshRecord, row: Life.acceptLifecycleRow };
             const order = [];
-            Events.raiseFar = async id => { order.push(`raise:${id}`); return null; };
+            Events.raiseForActor = async id => { order.push(`raise:${id}`); return null; };
             Coordinator.preparationEnded = ids => order.push(`ended:${ids.join(',')}`);
             Database.fetchAfkTradeShops = async id => { await new Promise(resolve => setImmediate(resolve)); return [{ id: 90 + id }]; };
             Database.withoutMutationAdmission = () => {};
@@ -156,7 +156,7 @@ const originalCached = Life.cachedState;
             } finally {
                 Object.assign(Database, { acceptTradeMeeting: kept.accept, fetchAfkTradeShops: kept.shops, withoutMutationAdmission: kept.admission });
                 Afk.refreshRecord = kept.refresh; Life.acceptLifecycleRow = kept.row;
-                Coordinator.preparationEnded = keptEnded; Events.raiseFar = keptRaise;
+                Coordinator.preparationEnded = keptEnded; Events.raiseForActor = keptRaise;
             }
         }
         const marked = [];

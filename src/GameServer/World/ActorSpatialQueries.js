@@ -16,8 +16,15 @@ function near(World, actorOrPoint, radius, accept = null, legacy = null) {
     return (legacy ?? World?.user?.sessions ?? []).filter(session => session?.actor
         && (!accept || accept(session)) && distance(loc, session.actor) <= radius);
 }
+// Filtering the small, ordered sets of attackable actors or vendors avoids
+// enumerating everyone at a crowded spawn point for every bot's turn.
+function presence(World, kind) {
+    return native(World) && World.actorIndexReady?.()
+        ? World.actorPresenceSessions(kind) : World?.user?.sessions ?? [];
+}
 function humans(World, accept = null, online = false) {
-    const sessions = native(World) ? World.actorPresenceSessions(online ? 'onlineHuman' : 'human')
+    const sessions = native(World) && World.actorIndexReady?.() !== false
+        ? World.actorPresenceSessions(online ? 'onlineHuman' : 'human')
         : World?.user?.sessions ?? [];
     return accept ? sessions.filter(accept) : sessions;
 }
@@ -30,4 +37,4 @@ function nearestPlayer(World, actor) {
     if (!validPoint(loc)) return { session: null, distance: Infinity, count: World.actorPresenceCount() };
     return World.nearestRealPlayer(loc);
 }
-module.exports = { native, near, humans, byId, point, nearestPlayer };
+module.exports = { native, near, presence, humans, byId, point, nearestPlayer };

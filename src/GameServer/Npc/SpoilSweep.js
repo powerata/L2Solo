@@ -290,7 +290,8 @@ const SpoilSweep = {
             if (!rolled.length) session.dataSendToMe(ServerResponse.actionFailed());
             const World = invoke('GameServer/World/World');
             for (const { item, recipient, release } of awards) {
-                const award = World.purchaseItem(recipient, item.selfId, item.amount, {}, recipient.onFarmLoot);
+                const award = World.purchaseItem(recipient, item.selfId, item.amount, {},
+                    require('../Clan/ClanResources').award(recipient, npc, true));
                 if (release) Promise.resolve(award).then(release, release);
             }
             for (const { item, recipient } of awards) {

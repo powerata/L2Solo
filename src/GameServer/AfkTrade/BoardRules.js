@@ -20,12 +20,15 @@ const BOT_RECORDS = { sell_ad: 5, buy_ad: 5, order: 1 };
 
 // Read the same settings on the game thread and planning workers. A trade
 // meeting never passes through the exchange settlement code.
+let populationConfig;
+const config = () => (populationConfig ||= require('../Bot/Population/PopulationConfig'));
+
 function globalMarket() {
-    return require('../Bot/Population/PopulationConfig').globalMarket === true;
+    return config().globalMarket === true;
 }
 
 function feePercent() {
-    return globalMarket() ? require('../Bot/Population/PopulationConfig').marketFeePercent : 0;
+    return globalMarket() ? config().marketFeePercent : 0;
 }
 
 // Round down once per fill, without multiplying a potentially large total by 100.

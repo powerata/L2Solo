@@ -4,7 +4,7 @@ const path = require('node:path');
 const { Worker } = require('node:worker_threads');
 require('../src/Global');
 const Geodata = require('../src/GameServer/Geodata/GeodataEngine');
-const Protocol = require('../src/GameServer/Bot/Population/ColdSimulationProtocol');
+const Protocol = require('../src/GameServer/Bot/Population/EconomyProtocol');
 const Codec = require('../src/GameServer/AfkTrade/TradeMeetingCodec');
 
 // Fix only wish usefulness and NPC stock. The bilateral worker, route
@@ -75,7 +75,7 @@ listing.evaluate = (state, options) => state.characterId === 43 && options?.sele
 (async () => {
     const epoch = 'cold-worker:41311:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', received = [];
     const worker = new Worker(source, { eval: true, workerData: { sharedGeodata: Geodata.sharedDescriptor(), workerEpoch: epoch,
-        workerPath: path.resolve(__dirname, '../src/GameServer/Bot/Population/ColdSimulationWorker.js') } });
+        workerPath: path.resolve(__dirname, '../src/GameServer/Bot/Population/EconomyWorker.js') } });
     let failure;
     worker.on('error', error => { failure = error; });
     worker.on('message', message => received.push(message));

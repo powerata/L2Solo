@@ -52,7 +52,7 @@ const CLEANUP_BUSY_FLAGS = ['marketReturn'];
 const CLEANUP_BUSY_ACTIVITIES = ['traveling', 'shopping', 'merchant', 'crafting', 'dead', 'pk_hunting'];
 // A solo cold bot with no trip or errand under way: free to start a cleanup trip.
 function cleanupFree(state) {
-    return !!state && state.phase === 'cold' && !(state.party?.partyId || state.partyId)
+    return !!state && state.phase === 'hot' && !(state.party?.partyId || state.partyId)
         && state.stats?.partyMarketReturn?.cleanupReason !== 'trade_meeting'
         && !state.stats?.travel && !BotErrands.busyWith(state, CLEANUP_BUSY_FLAGS)
         && !CLEANUP_BUSY_ACTIVITIES.includes(state.activity);
@@ -95,7 +95,7 @@ function pending(party, now = Date.now(), stateFor = () => null) {
 // listing, reserving and departing. The reserved member is allowed to recheck.
 function canMeet(party, member, members, now, meetingId = null, stateFor = () => null) {
     const objective = party?.stats?.objective;
-    if (party?.status !== 'active' || Number(party.leaderId) === Number(member?.characterId)
+    if (party?.status !== 'hot' || Number(party.leaderId) === Number(member?.characterId)
         || objective?.priority === 'required' || objective?.clanGoalKey || objective?.raidBoss || objective?.opportunisticRaid
         || ['raid', 'war'].includes(objective?.sourceKind) || require('./CraftMaterialParty').isObjective(objective)
         || party.stats?.forming || party.stats?.travel || party.stats?.warOperation || party.stats?.raidEncounter || party.stats?.pendingRecruits
@@ -104,7 +104,7 @@ function canMeet(party, member, members, now, meetingId = null, stateFor = () =>
     const roster = party.memberIds || [];
     if (!roster.includes(id) || members.length !== roster.length
         || members.some(state => !state || (state.party?.partyId || state.partyId) !== party.partyId
-            || state.phase !== 'cold' || !(Number(state.vitals?.hp ?? state.hp) > 0)
+            || state.phase !== 'hot' || !(Number(state.vitals?.hp ?? state.hp) > 0)
             || !['grouped', 'hunting', 'resting', 'fighting'].includes(state.activity) || state.stats?.travel || state.stats?.pvpEncounter
             || state.stats?.playerPartyTakeover || state.stats?.partyMarketReturn
             || state.stats?.tradeMeeting && !(Number(state.characterId) === id && state.stats?.partyMeeting === meetingId))) return false;

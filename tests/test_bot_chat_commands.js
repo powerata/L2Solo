@@ -75,6 +75,7 @@ const originalBotSay = BotManager.botSay;
 const originalBuffQuote = BuffService.quote;
 
 try {
+    invoke('GameServer/Bot/Population/PopulationConfig').speechLanguage = 'ru';
     global.setTimeout = (fn) => {
         fn();
         return 0;
@@ -98,6 +99,9 @@ try {
 
     assert.strictEqual(followBot.moveCalls.length, 1, 'selected bot should obey direct follow command');
     assert.strictEqual(bystanderBot.moveCalls.length, 0, 'direct follow command should not spill to other nearby bots');
+    BotManager.handlePlayerSpeak(playerSession, { text: 'FollowBot, ко мне!' });
+    assert.strictEqual(followBot.moveCalls.length, 2);
+    assert.strictEqual(bystanderBot.moveCalls.length, 0);
 
     const healer = fakeActor(2000004, 'HealerBot', { classId: 15, mp: 30, locX: 100 });
     healer.skillset.skills.push(new SkillModel({
@@ -127,6 +131,11 @@ try {
         ctrl: false
     }, 'direct healer support should cast the learned heal through normal skill execution');
     assert.strictEqual(player.fetchHp(), 20, 'support command should not bypass skill execution with a full-HP write');
+    supportCast = null;
+    BotManager.handlePlayerSpeak(playerSession, { text: 'HealerBot, не хиль!' });
+    assert.strictEqual(supportCast, null);
+    BotManager.handlePlayerSpeak(playerSession, { text: 'HealerBot, хиль плиз!' });
+    assert.strictEqual(supportCast?.selfId, 1011);
 
     const unskilledHealer = fakeActor(2000007, 'UnskilledHealer', { classId: 15, mp: 30, locX: 100 });
     const unskilledHealerSession = fakeSession('bot_unskilled_healer', unskilledHealer);
@@ -215,6 +224,15 @@ try {
         eventName: 'insulted',
         detail: 'chat'
     }], 'direct insult should be recorded only for the targeted bot');
+    const retorts = [];
+    BotManager.botTell = (_bot, _player, text) => retorts.push(text);
+    BotManager.handlePlayerSpeak(playerSession, { text: 'Бля, неплохо качнулись!' });
+    assert.strictEqual(socialEvents.length, 1, 'swearing about the run is not an insult');
+    for (const text of ['Ты рукожоп!', 'Ну ты и долбоёб']) BotManager.handlePlayerSpeak(playerSession, { text });
+    assert.strictEqual(socialEvents.length, 3);
+    assert.strictEqual(new Set(retorts).size, 2);
+    assert(retorts.every(line => /[а-яё]/i.test(line)));
+    BotManager.botTell = originalBotTell;
 
     // The disabled-LLM greeting fallback must match whole words only:
     // "this" contains "hi" and "купи" contains "ку", but neither greets.

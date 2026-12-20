@@ -4,8 +4,8 @@ require('../src/Global');
 
 const LifeState = invoke('GameServer/Bot/Population/BotLifeState');
 const BackgroundPartyState = invoke('GameServer/Bot/Population/BackgroundPartyState');
-const ColdSimulationCoordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
-const { ColdSimulationCoordinator: ColdSimulationCoordinatorClass } = require('../src/GameServer/Bot/Population/ColdSimulationCoordinator');
+const EconomyCoordinator = invoke('GameServer/Bot/Population/EconomyCoordinator');
+const { EconomyCoordinator: EconomyCoordinatorClass } = require('../src/GameServer/Bot/Population/EconomyCoordinator');
 
 const originalActive = BackgroundPartyState.active;
 const originalSetStatus = BackgroundPartyState.setStatus;
@@ -38,7 +38,7 @@ const originalPurgeHistory = BackgroundPartyState.purgeHistory;
         return 2;
     };
 
-    const orphaned = await ColdSimulationCoordinator.reconcileOrphanedBackgroundParties();
+    const orphaned = await EconomyCoordinator.reconcileOrphanedBackgroundParties();
     assert.deepStrictEqual(orphaned.map((party) => party.partyId), ['bgp_orphan', 'bgp_detached_leader']);
     assert.deepStrictEqual(statuses, [
         { partyId: 'bgp_orphan', status: 'dissolved' },
@@ -57,7 +57,7 @@ const originalPurgeHistory = BackgroundPartyState.purgeHistory;
         purges += 1;
         return Promise.resolve(1);
     };
-    const startup = new ColdSimulationCoordinatorClass();
+    const startup = new EconomyCoordinatorClass();
     startup.startWorker = () => {
         workersStarted += 1;
     };

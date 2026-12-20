@@ -82,6 +82,7 @@ function onlineObjectId(member) {
 
 function onlineSessionByActorId(id) {
     const World = invoke('GameServer/World/World');
+    if (World.actorIndexReady?.()) return World.registeredActorById(id)?.session;
     return (World.user?.sessions || []).find((ob) => Number(ob.actor?.fetchId?.()) === Number(id));
 }
 
@@ -173,6 +174,39 @@ function setActorClan(actor, clanId, privileges) {
     }
 }
 
+// A founder or recruit can already be online while the membership transaction
+// commits. Publish the authoritative roster to the same body, including a leave.
+function publishBotMemberships(previousIds) {
+    const World = invoke('GameServer/World/World');
+    if (!World.actorIndexReady?.()) return;
+    const changed = [];
+    function apply(id, clanId, privileges) {
+        const session = World.registeredActorById(id)?.session;
+        if (!session?.botSession || !session.actor?.fetchIsOnline?.()) return;
+        const actor = session.actor;
+        if (number(actor.fetchClanId()) === clanId && number(actor.fetchClanPrivileges()) === privileges) return;
+        if (clanId) setActorClan(actor, clanId, privileges);
+        else clearActorClan(actor);
+        if (session.coldLifeState) {
+            session.coldLifeState = { ...session.coldLifeState, stats: { ...session.coldLifeState.stats, clanId } };
+            invoke('GameServer/Bot/Population/BotLifeState').notifyNearFacts(session, 'clan_membership');
+        }
+        changed.push(session);
+    }
+    for (const clan of state.clans.values()) {
+        for (const member of clan.members) {
+            previousIds.delete(member.id);
+            apply(member.id, clan.id, member.clanPrivileges);
+        }
+    }
+    for (const id of previousIds) apply(id, 0, 0);
+    for (const session of changed) {
+        const response = invoke('GameServer/Network/Response');
+        session.dataSendToOthers(response.charInfo(session.actor), session.actor);
+        session.dataSendToOthers(response.relationChanged(session.actor), session.actor);
+    }
+}
+
 function clearActorClan(actor) {
     setActorClan(actor, 0, 0);
     actor.setClanJoinExpiryTime?.(0);
@@ -242,11 +276,13 @@ const ClanService = {
                 if (current && current.leaderId !== clan.leaderId) previousLeaders.push(current.leaderId);
                 return current ? Object.assign(current, clan) : clan;
             });
+            const previousIds = new Set(state.memberClans.keys());
             state.clans.clear();
             state.memberClans.clear();
             state.membershipRevision++;
             snapshot.forEach(setClan);
             publishedReloadRevision = revision;
+            publishBotMemberships(previousIds);
             for (const id of previousLeaders) {
                 require('../Siege/CastleServices').revalidateRegalia(onlineSessionByActorId(id));
             }
@@ -394,7 +430,7 @@ const ClanService = {
         const member = clan?.members.find(m => m.id === result.characterId);
         const session = onlineSessionByActorId(result.characterId);
         if (session?.actor) {
-            if (session.playerClanParty) require('./PlayerClanParty').leave(session);
+            if (session.playerClanParty?.clanId) require('./PlayerClanParty').leave(session);
             clearActorClan(session.actor);
             session.actor.setClanJoinExpiryTime?.(result.banUntil);
         }
@@ -428,7 +464,7 @@ const ClanService = {
             return Database.removeCharacterFromClan(member.id, joinExpiryTime, clan.id).then((result) => {
                 if (result?.ok === false) return result;
                 if (options.actor) {
-                    if (options.actor.session?.playerClanParty?.actor === options.actor)
+                    if (options.actor.session?.playerClanParty?.clanId && options.actor.session.playerClanParty.actor === options.actor)
                         require('./PlayerClanParty').leave(options.actor.session);
                     clearActorClan(options.actor);
                     options.actor.setClanJoinExpiryTime?.(joinExpiryTime);

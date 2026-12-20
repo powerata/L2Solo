@@ -18,7 +18,8 @@ const at = Date.now(), memory = new Memory();
 const fighter = (id, attack, hp, skills = [{ selfId: 1, level: 1, passive: true }]) => ({ characterId: id, level: 20, phase: 'cold', activity: 'grouped',
     name: `ColdHelp${id}`, inventory: {}, party: { partyId: 'help-party', role: id === 1 ? 'tank' : 'dps' },
     vitals: { hp, maxHp: 1000, mp: 1000, maxMp: 1000 },
-    stats: { classId: 0, coldCombat: { version: 1, classId: 0,
+    stats: { classId: skills.some(s => s.selfId === 1011) ? 15 : 0,
+        coldCombat: { version: 1, classId: skills.some(s => s.selfId === 1011) ? 15 : 0,
         base: { str: 40, dex: 30, con: 43, int: 21, wit: 11, men: 25 },
         equipment: { weaponKind: 'Weapon.Sword', pAtk: attack, pAtkRnd: 0, mAtk: 40, atkSpd: 379,
             critical: 0, accur: 0, pDef: 120, mDef: 100, evasion: 0 }, effects: [], skills } } });
@@ -31,7 +32,7 @@ const injured = fighter(1, 1, 30), healer = fighter(2, 1, 1000, [healerSkill]);
 const resolve = (members, more = {}) => Party.resolve({ party, members, spot, elapsedMs: 1, rng: () => 0.5,
     timestamp: at, episodeId: 'help-episode', assessRelationship: memory.assess.bind(memory), ...more });
 const input = JSON.stringify([injured, healer]);
-const selfCaster = { state: healer, vitals: { hp: 100, maxHp: 100 }, profile: { skills: [{ selfId: 45, level: 1, power: 100, mp: 1 }] } };
+const selfCaster = { state: healer, vitals: { hp: 100, maxHp: 100 }, profile: { classId: 4, skills: [{ selfId: 45, level: 1, power: 100, mp: 1 }] } };
 const selfTarget = { state: injured, vitals: { hp: 20, maxHp: 100 }, profile: { effects: [] } };
 assert.strictEqual(Resolver.combat.chooseHeal(selfCaster.profile, [selfTarget, selfCaster], 100, {}, at, selfCaster), null,
     'healthy casters cannot treat an injured ally as the recipient of a self-only heal');
@@ -55,7 +56,9 @@ for (const key of ['combatActions', 'skillUses', 'heals']) {
     assert.strictEqual(Metrics.counters[key] - beforeMetrics[key], healed.debug[key],
         `worker member deliveries must count party ${key} exactly once`);
 }
-const soloHealer = fighter(3, 1, 30, [healerSkill]);
+// A Cleric opens with Wind Strike and can judge incoming damage on its next turn.
+const soloHealer = fighter(3, 1, 30, [healerSkill, { selfId: 1177, level: 1, passive: false,
+    spell: true, power: 10, mp: 5, hitTime: 500, reuse: 1000 }]);
 soloHealer.activity = 'hunting';
 delete soloHealer.party;
 const soloProfile = Profile.profileFor(soloHealer, at);
@@ -84,7 +87,7 @@ assert(soloHealed.debug.heals > 0, 'an injured cold solo bot must cast its learn
 assert(soloHealed.patch.vitals.hp > soloHealer.vitals.hp, 'solo healing must actually restore HP');
 assert(soloHealed.patch.vitals.mp < soloHealer.vitals.mp, 'solo healing must pay MP');
 assert(soloHealed.patch.stats.coldCombat.cooldowns[1011] > at, 'solo healing must persist reuse');
-assert.strictEqual(soloHealed.debug.skillUses, soloHealed.debug.heals, 'heals use the shared bounded cast budget');
+assert(soloHealed.debug.skillUses > soloHealed.debug.heals, 'the opening spell and heals use the same cast budget');
 assert.strictEqual(soloHealed.memoryEvents?.length || 0, 0, 'self healing cannot earn gratitude');
 assert.strictEqual(JSON.stringify(soloHealer), soloInput, 'solo healing must not mutate its input');
 // T107: a healthy bot is not on this list: the endless mob wounds it, and a
@@ -97,9 +100,10 @@ const unavailable = [
 for (const state of unavailable) assert.strictEqual(soloResolve(state).debug.heals, 0,
     'out-of-mana and cooldown-bound solo bots must not cast a heal');
 for (const skill of [{ ...healerSkill, selfId: 45 }, { ...healerSkill, selfId: 109, power: 20 }]) {
-    const state = { ...soloHealer, stats: { ...soloHealer.stats,
+    const classId = skill.selfId === 45 ? 4 : 48;
+    const state = { ...soloHealer, stats: { ...soloHealer.stats, classId,
         pveEncounter: { ...soloHealer.stats.pveEncounter, hp: 1 },
-        coldCombat: { ...soloHealer.stats.coldCombat, skills: [skill] } } };
+        coldCombat: { ...soloHealer.stats.coldCombat, classId, skills: [skill] } } };
     const won = soloResolve(state);
     assert(won.debug.wins > 0 && won.debug.heals > 0, 'self and percentage heals must survive a winning solo result');
     assert(won.patch.vitals.hp > state.vitals.hp);

@@ -25,6 +25,8 @@ CREATE TABLE IF NOT EXISTS world_meta (
     value TEXT NOT NULL
 );
 
+INSERT OR IGNORE INTO world_meta (key, value) VALUES ('botWorldFormat', 'live-1');
+
 CREATE TABLE IF NOT EXISTS maintenance_tasks (
     name TEXT PRIMARY KEY,
     completedAt INTEGER NOT NULL
@@ -458,9 +460,8 @@ CREATE TABLE IF NOT EXISTS bot_life_state (
     currentRegion TEXT,
     spotId TEXT,
     activity TEXT NOT NULL DEFAULT 'hunting',
-    phase TEXT NOT NULL DEFAULT 'cold',
+    phase TEXT NOT NULL DEFAULT 'hot' CHECK (phase = 'hot'),
     activityStartedAt INTEGER,
-    nextResolveAt INTEGER,
     lastResolvedAt INTEGER,
     lastHotAt INTEGER,
     locX INTEGER NOT NULL DEFAULT 0,
@@ -495,7 +496,6 @@ CREATE TABLE IF NOT EXISTS bot_life_state (
         )
     ) VIRTUAL
 );
-CREATE INDEX IF NOT EXISTS bot_life_state_phase_nextResolveAt ON bot_life_state(phase, nextResolveAt);
 CREATE INDEX IF NOT EXISTS bot_life_state_phase_partyId ON bot_life_state(phase, partyId);
 CREATE TABLE IF NOT EXISTS bot_market_counts (
     characterId INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
@@ -664,7 +664,6 @@ CREATE TABLE IF NOT EXISTS bot_background_parties (
     memberIdsJson TEXT,
     spotId TEXT,
     startedAt INTEGER NOT NULL DEFAULT 0,
-    nextResolveAt INTEGER,
     cohesion REAL NOT NULL DEFAULT 0.65,
     risk REAL NOT NULL DEFAULT 0.25,
     status TEXT NOT NULL DEFAULT 'active',
@@ -673,7 +672,6 @@ CREATE TABLE IF NOT EXISTS bot_background_parties (
     updatedAt INTEGER NOT NULL DEFAULT 0,
     revision INTEGER NOT NULL DEFAULT 0
 );
-CREATE INDEX IF NOT EXISTS bot_background_parties_status_nextResolveAt ON bot_background_parties(status, nextResolveAt);
 CREATE INDEX IF NOT EXISTS bot_background_parties_status_updatedAt ON bot_background_parties(status, updatedAt);
 CREATE INDEX IF NOT EXISTS bot_background_parties_spotId ON bot_background_parties(spotId);
 

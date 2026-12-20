@@ -445,17 +445,6 @@ function soloGoalHours(state, aim, spots, timestamp) {
     return kept.hours ?? null;
 }
 
-// A forming party hunts from its first step, which comes the party resolve's wait after
-// its formation (BackgroundPartyResolver: the minimum plus up to the spread); the ask
-// counts the mean of that wait (our choice, not C4).
-let firstStep = null;
-function firstStepHours() {
-    if (firstStep === null) {
-        const { PARTY_RESOLVE_MIN_MS, PARTY_RESOLVE_SPREAD_MS } = require('./BackgroundPartyResolver'); // lazy: the resolver's chain loads this module
-        firstStep = (PARTY_RESOLVE_MIN_MS + PARTY_RESOLVE_SPREAD_MS / 2) / HOUR_MS;
-    }
-    return firstStep;
-}
 
 function compare(state, peers, options = {}) {
     if (!adventurer(state) || options.objective?.clanGoalKey || options.objective?.sourceKind === 'raid') return null;
@@ -499,7 +488,7 @@ function compare(state, peers, options = {}) {
         ? positive(helpers ? help.remaining ?? help.fee : help?.fee) / Math.max(1, helpers?.length ?? peers.length) : 0;
     const answer = evaluate({ solo, party, remaining: remainingExp(state), cash, spendable, fee, soloItemHours, partyItemHours,
         deliveryHours, rewardFee, lean: partyLean(state),
-        assemblyHours: options.party ? 0 : positive(party?.travelHours) + firstStepHours() });
+        assemblyHours: options.party ? 0 : positive(party?.travelHours) + invoke('GameServer/Bot/AI/HotActorLodPolicy').FULL_AMBIENT_TICK_MS / HOUR_MS });
     return { ...answer, at: prepared.timestamp, soloSource: solo?.source || null, partySource: party?.source || null };
 }
 

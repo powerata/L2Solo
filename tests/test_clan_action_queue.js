@@ -32,7 +32,7 @@ function seedDatabase() {
     const insertState = seed.prepare(`INSERT INTO bot_life_state(
         characterId, accountName, characterName, level, adena, activity, phase,
         inventorySummary, statsJson, updatedAt
-    ) VALUES (?, 'bot_pop_action_queue', ?, 20, 4000000, 'hunting', 'cold', ?, ?, ?)`);
+    ) VALUES (?, 'bot_pop_action_queue', ?, 20, 4000000, 'hunting', 'hot', ?, ?, ?)`);
     const insertAdena = seed.prepare(`INSERT INTO items(selfId, name, amount, equipped, slot, characterId)
         VALUES (57, 'Adena', 4000000, 0, 0, ?)`);
     for (let index = 1; index <= 10; index += 1) {
@@ -588,7 +588,7 @@ async function main() {
             'changing an equipment assignment must leave time to execute it before replanning'
         );
 
-        const readyRoster = [4, 15, 21, 11, 56].map((classId) => ({ classId, phase: 'cold' }));
+        const readyRoster = [4, 15, 21, 11, 56].map((classId) => ({ classId, phase: 'hot' }));
         assert.strictEqual(ClanGoalPolicy.hasReadyRoles(readyRoster), true);
         assert.strictEqual(ClanGoalPolicy.hasReadyRoles(readyRoster.map((member) => (
             member.classId === 21 ? { ...member, partyId: 'background-party' } : member
@@ -597,7 +597,7 @@ async function main() {
             characterId: 8000 + index,
             classId,
             level: 60 - index,
-            phase: 'cold'
+            phase: 'hot'
         }));
         const expandedIds = ClanGoalPolicy.operationMembers(expandedRoster, 9);
         assert.strictEqual(expandedIds.length, 7, 'a clan operation may use more than five available members');

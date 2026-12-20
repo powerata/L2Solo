@@ -47,7 +47,7 @@ function seedDatabase() {
     const insertLife = seed.prepare(`INSERT INTO bot_life_state(
         characterId, accountName, characterName, level, activity, phase,
         inventorySummary, statsJson, updatedAt
-    ) VALUES (?, 'bot_pop_order', ?, ?, 'hunting', 'cold', '{}', ?, 1000)`);
+    ) VALUES (?, 'bot_pop_order', ?, ?, 'hunting', 'hot', '{}', ?, 1000)`);
     insertLife.run(5300002, 'OrderTank', 52, JSON.stringify({ generatedCold: true, classId: 4, role: 'tank' }));
     insertLife.run(5300003, 'OrderHealer', 50, JSON.stringify({ generatedCold: true, classId: 15, role: 'healer' }));
     insertLife.run(5300004, 'OrderBuffer', 51, JSON.stringify({ generatedCold: true, classId: 17, role: 'buffer' }));

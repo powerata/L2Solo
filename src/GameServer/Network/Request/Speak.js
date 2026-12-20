@@ -192,6 +192,10 @@ function dispatchLocalCommand(session, data) {
         CompanionControl.render(session, 0, { open: true });
         return true;
     }
+    if (/^\.lfp(?:\s+(?:on|off))?$/i.test(data.text.trim())) {
+        require('../../Bot/AI/PartyFinder').command(session, /\boff$/i.test(data.text.trim()));
+        return true;
+    }
     if (botCommandText === '.botparty') {
         const BotParty = invoke('GameServer/World/Generics/NpcBypasses/BotParty');
         BotParty.open(session);

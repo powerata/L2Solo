@@ -1,3 +1,4 @@
+const ActorQueries = require('./ActorSpatialQueries');
 const ServerResponse = invoke('GameServer/Network/Response');
 const NpcObjectIndex = require('./NpcObjectIndex');
 
@@ -53,7 +54,7 @@ function npcRemovalRecipients(world, sourceSession, npcId) {
         recipients.add(sourceSession);
     }
 
-    (world.user?.sessions || []).forEach((session) => {
+    ActorQueries.humans(world, null, true).forEach((session) => {
         if (
             session?.actor?.fetchIsOnline?.() === true &&
             typeof session.dataSendToMe === 'function' &&

@@ -4,7 +4,7 @@
 // or closed, formed, joined, dissolved), a trade meeting (prepared, accepted, refused, cancelled, delivered), a clan
 // errand (taken, done, failed) and a raid (search, forming, outcome), for every bot, while `[BotPopulation] decisionTrace`
 // is on (off by default; its own switch: developerDiagnostics keeps the counters and timings). Both threads record:
-// the cold worker's records travel to main (`decision_trace` messages, ColdSimulationCoordinator), main's to the
+// the cold worker's records travel to main (`decision_trace` messages, EconomyCoordinator), main's to the
 // history thread (HistoryDatabase), whose writer (DecisionTraceWriter) appends them to logs/decision-trace.jsonl and
 // drops files past 48 h at the history retention tick. Readers: scripts/trace.js.
 // Bounded: a rate and a queue per thread, a record size; a record past them is dropped

@@ -101,7 +101,7 @@ function load(file, dependencies, extra = '', globals = {}) {
 
     const events = [];
     const character = { id: 42, classId: 8, level: 78, exp: Data.experience[77], sp: 500, adena: 100 };
-    const ensure = load('GameServer/Bot/Population/GeneratedColdSeeder.js', {
+    const ensure = load('GameServer/Bot/Population/PopulationSeeder.js', {
         Database: {
             fetchCharacters: async () => [{ ...character }],
             deleteSkills: async () => { events.push('skills-cleared'); },

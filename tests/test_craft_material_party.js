@@ -252,7 +252,7 @@ try {
     const materialNpc = Data.npcs.find(npc => npc.selfId === request.npcId);
     assert(materialNpc, 'the material NPC exists in the native datapack');
     const materialSpot = { id: request.spotId, npcEntries: [{ selfId: request.npcId, pull: 5 }] };
-    const weak = [{ level: 65, pAtk: 1, mAtk: 1, pDef: 1, maxHp: 1, atkSpd: 300, skills: [] }];
+    const weak = [{ classId: 8, level: 65, pAtk: 1, mAtk: 1, pDef: 1, maxHp: 1, atkSpd: 300, skills: [] }];
     const strong = [{ ...weak[0], pAtk: 100000, pDef: 100000, maxHp: 1000000 }];
     assert.equal(Material.canHunt(members, materialSpot, weak), false, 'support damage cannot admit a lethal material pull');
     assert.equal(Material.canHunt(members, materialSpot, strong), true, 'a capable material roster remains eligible');

@@ -689,7 +689,7 @@ function applyPartyPolicy(session, decision, requestContext, text) {
             ...decision,
             action: 'request_player_join_party',
             reply: '',
-            reason: 'party_policy:player_requests_takeover',
+            reason: 'party_policy:player_requests_join',
             confidence: Math.max(0.95, Number(decision.confidence || 0))
         };
     }

@@ -78,7 +78,7 @@ function pickupItem(session, actor, item) {
             const award = this.purchaseItem(entry.session, selfId, entry.amount, selfId === 57 ? {} : {
                 enchant: claimedItem.fetchEnchantLevel?.() ?? 0,
                 ...(claimedItem.fetchPetData?.() ? { petData: claimedItem.fetchPetData() } : {})
-            }, entry.session.onFarmLoot);
+            }, require('../../Clan/ClanResources').award(entry.session, claimedItem));
             scheduled++;
             if (award && typeof award.then === 'function') award.then(releases[index], releases[index]);
             else releases[index]();

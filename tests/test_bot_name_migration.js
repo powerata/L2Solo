@@ -9,7 +9,7 @@ const Clan = invoke('GameServer/Clan/ClanService');
 const World = invoke('GameServer/World/World');
 const Response = invoke('GameServer/Network/Response');
 const AfkTrade = invoke('GameServer/AfkTrade/AfkTradeService');
-const Seeder = invoke('GameServer/Bot/Population/GeneratedColdSeeder');
+const Seeder = invoke('GameServer/Bot/Population/PopulationSeeder');
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-name-migration-'));
 options.default.Database.path = path.join(directory, 'world.sqlite');
 const query = (sql, args = []) => Database.execute([sql, args]);

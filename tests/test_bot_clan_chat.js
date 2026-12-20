@@ -1,8 +1,8 @@
 const assert = require('assert');
 require('./helpers/databaseIsolation');
 require('../src/Global');
+invoke('GameServer/Bot/Population/PopulationConfig').speechLanguage = 'en';
 const Chat = invoke('GameServer/Bot/AI/BotClanChat');
-const GlobalChat = invoke('GameServer/Bot/Population/BotGlobalChat');
 const Voice = invoke('GameServer/Bot/AI/BotChatVoice');
 const ClanService = invoke('GameServer/Clan/ClanService');
 const Needs = invoke('GameServer/Bot/Goals/NeedsEvaluator');
@@ -59,7 +59,7 @@ const saved = { user: World.user, find: ClanService.findById, speak: Response.sp
 let now = 1000000;
 let members = [101,102,103];
 const delivered = [], leaked = [];
-const source = { characterId: 101, name: 'Aria', level: 20, phase: 'cold', stats: { clanId: 999 } };
+const source = { characterId: 101, name: 'Aria', level: 20, phase: 'hot', stats: { clanId: 999 } };
 const goal = (type = 'upgrade_gear', itemId = 1) => ({ type, target: { itemId, itemName: `Item ${itemId}`, level: 21 }, plan: {} });
 // The goal each card's leaf reads (a gear purchase, else the next level), and the
 // goal each bot reads now (the flush check), over a held card store (the
@@ -70,7 +70,7 @@ let decisions;
 function hold(characterId, itemId, decisionSeq) {
     const card = { updatedAt: 0, echo: [decisionSeq, 1, null], inputHash: 1, activity: { activity: 'shopping', itemId, amount: 1 } };
     current.set(characterId, goalOf(card));
-    decisions.hold(characterId, card, { ...source, characterId });
+    decisions.acceptNear(characterId, card, { ...source, characterId });
 }
 // Separate account identities are required: insertUser retires reconnects of
 // the same account. The original three 'player' labels meant different humans.
@@ -122,11 +122,11 @@ async function main() {
 
         reset();
         hold(101, 0, 1);
-        decisions.acceptNear(101, { updatedAt: 0, echo: [2, 1, null], inputHash: 1, activity: { activity: 'shopping', itemId: 2, amount: 1 } });
+        decisions.forget(101);
         hold(101, 1, 3);
-        assert.strictEqual(delivered.length, 0, 'the first far card after a near body\'s card replaces no far goal: no news');
+        assert.strictEqual(delivered.length, 0, 'a new session has no previous goal');
         hold(101, 2, 4);
-        assert.strictEqual(delivered.length, 1, 'the next far decision is compared with the far card before it');
+        assert.strictEqual(delivered.length, 1, 'subsequent changes refer to this session');
 
         reset();
         hold(101, 0, 1); hold(101, 1, 2);
@@ -142,7 +142,7 @@ async function main() {
         const Parties = invoke('GameServer/Bot/Population/BackgroundPartyState');
         const originalFindParty = Parties.find;
         const objective = { clanId: 11, clanGoalKey: 'craft-order', itemId: 2, sourceKind: 'spoil' };
-        const taskParty = { partyId: 'clan-hunt', status: 'active', leaderId: 101, memberIds: [101, 102, 103], stats: { objective } };
+        const taskParty = { partyId: 'clan-hunt', status: 'hot', leaderId: 101, memberIds: [101, 102, 103], stats: { objective } };
         const taskMembers = [source, { characterId: 102, name: 'Belen' }, { characterId: 103, name: 'Cora' }];
         try {
             Parties.find = () => null;
@@ -189,16 +189,10 @@ async function main() {
         assert(!/room in|take me along/.test(delivered[0].text), 'an existing group asks for help, not another invitation');
 
         reset();
-        for (let n = 1; n <= 3; n++) {
-            const state = { ...source, stats: { deaths: n } };
-            GlobalChat.maybeAnnounce(state, [{ type: 'death' }], now + n * 1000);
-        }
+        const victim = { actor: { fetchId: () => 102, fetchName: () => 'Belen', fetchClanId: () => 11 } };
+        for (let count = 1; count <= 3; count++) Chat.onDeath(victim, 'hot:' + count, now + count * 1000);
         assert.strictEqual(delivered.length, 1, 'clan death warnings work with global chat disabled');
-        reset();
-        let count = 0;
-        LifeState.cachedState = id => id === 102 ? { ...source, characterId: 102, name: 'Belen', stats: { deaths: count } } : null;
-        for (count = 1; count <= 3; count++) GlobalChat.maybeAnnounce(source, [{ type: 'death', characterId: 102 }], now + count * 1000);
-        assert.strictEqual(delivered[0].id, 102, 'party deaths belong to the actual dead member, not the leader');
+        assert.strictEqual(delivered[0].id, 102, 'the victim speaks for their own deaths');
         LifeState.cachedState = () => null;
 
         reset();

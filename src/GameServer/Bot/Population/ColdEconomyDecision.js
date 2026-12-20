@@ -486,14 +486,10 @@ function nearView(state, decision, deps = {}) {
     economy.worth = id => economy.moneyPrice > 0 ? economy.itemUsefulness(id) / economy.moneyPrice : null;
     return economy;
 }
-// A bot's economy as main reads it: a far bot's from its card, a near bot's
-// the decision its body holds (DecisionEvents.held), a state without a body
-// a view without a card. The background thread builds it.
+// Only the worker builds the graph. The live actor owns its last accepted decision.
 function economyFor(state, deps = {}) {
     // lazy: cycle EconomyContext requires this module at its top.
     if (!isMainThread) return invoke('GameServer/Bot/Economy/EconomyContext').forState(state, deps);
-    if (state?.phase === 'cold') return view(state,
-        (deps.decisions || invoke('GameServer/Bot/Population/ColdSimulationCoordinator').economyDecisions).decided(state), deps);
     // lazy: worker World is main-thread only and this module loads in the worker.
     const World = invoke('GameServer/World/World');
     const session = World.registeredActorById(state?.characterId)?.session;
@@ -641,7 +637,7 @@ function refusal(state, accepted, deps = {}, options = {}) {
     // serve: it builds.
     if (Situations.reactive(state) && !Economy.heldBuild(state, deps)) return 'no_held';
     if (!options.afterResult && state.activity === 'traveling'
-        && !invoke('GameServer/Bot/Population/BackgroundResolver').travelRecord(state.stats.travel)) return 'travel_record'; // lazy: load order unchecked
+        && !(state.stats.travel?.to && state.stats.travel.arrivalAt)) return 'travel_record';
     return '';
 }
 function canReuse(state, accepted, deps = {}, options = {}) {
@@ -712,15 +708,6 @@ function stepLeaf(plan) {
     if (plan?.economy) return plan.economy.network?.activity ?? null;
     return plan?.economyDecision ? compact(plan.economyDecision).activity : null;
 }
-// A far bot's card that replaced one of another decision (its decisionSeq moved, the
-// echo's first field): the new answer is news for its clan (BotClanChat.onDecision). The
-// first card after a restart replaces none and tells nothing; so does the first after a
-// near body's card (the bot left a player's sight): that card was decided on another row,
-// its goal is no earlier goal of the far bot's. Main only.
-function told(state, card, previous) {
-    if (state?.phase !== 'cold' || !previous || previous.near || card.echo?.[0] === previous.echo?.[0]) return;
-    invoke('GameServer/Bot/AI/BotClanChat').onDecision(state, card, previous);
-}
 class ColdEconomyDecisions {
     constructor() {
         this.byId = new Map();
@@ -762,9 +749,7 @@ class ColdEconomyDecisions {
             // level) is not served: decided() misses and main reads the
             // basics view until the next decision point.
             card.stale = bagChanged || buildWoken(state);
-            const previous = this.byId.get(id);
             this.byId.set(id, card);
-            told(state, card, previous);
         }
         else if (this.byId.has(id)) this.byId.get(id).stale = true;
         return incoming;
@@ -793,9 +778,12 @@ class ColdEconomyDecisions {
         return !!decision && (decision.held || current(state, decision));
     }
     // A near body's decision, taken on its post: held as a far one, marked as of the hot row.
-    acceptNear(characterId, decision) {
+    acceptNear(characterId, decision, member = null) {
+        const previous = this.byId.get(Number(characterId));
         const card = this.accept(characterId, decision);
         if (card) card.near = true;
+        if (member && card && previous && card.echo?.[0] !== previous.echo?.[0])
+            invoke('GameServer/Bot/AI/BotClanChat').onDecision(member, card, previous);
         return card;
     }
     // An observer's read (a status window, the clan's chat, the world observer): the card the
@@ -805,14 +793,11 @@ class ColdEconomyDecisions {
         return this.byId.get(Number(state?.characterId)) || null;
     }
     activity(state) { return this.decided(state)?.activity || null; }
-    // state: the far bot's row the command holds the card on (as accept's).
-    hold(id, decision, state = null) {
+    hold(id, decision) {
         if (!decision) return;
         const card = compact(decision);
         card.held = true;
-        const previous = this.byId.get(Number(id));
         this.byId.set(Number(id), card);
-        told(state, card, previous);
     }
     // A held card ends with its command: stale (served no more) unless the command left
     // the row it was decided on as it was (moved false: a plan that changed nothing).

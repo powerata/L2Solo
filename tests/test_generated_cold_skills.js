@@ -4,7 +4,7 @@ require('../src/Global');
 
 const DataCache = invoke('GameServer/DataCache');
 const Database = invoke('Database');
-const GeneratedColdSeeder = invoke('GameServer/Bot/Population/GeneratedColdSeeder');
+const PopulationSeeder = invoke('GameServer/Bot/Population/PopulationSeeder');
 
 DataCache.init();
 
@@ -38,7 +38,7 @@ try {
         return Promise.resolve();
     };
 
-    GeneratedColdSeeder.awardProfileSkills(1, 38, 16).then(() => {
+    PopulationSeeder.awardProfileSkills(1, 38, 16).then(() => {
         assert.ok(stored.some((skill) => skill.selfId === 1040), 'a level 16 Dark Wizard should receive Shield from its class tree');
         assert.ok(stored.some((skill) => skill.selfId === 1011), 'a level 16 Dark Wizard should receive its available heal skill');
         assert.ok(stored.some((skill) => skill.selfId === 1206), 'a level 16 Dark Wizard should receive Wind Shackle from its class tree');

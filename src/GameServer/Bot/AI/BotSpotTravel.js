@@ -32,7 +32,7 @@ function partyReturnInCombat(session) {
     if (!destination || destination.partyId !== session.hotBackgroundPartyId
         || destination.spotId !== session.spotRelocation?.spotId) return false;
     const party = invoke('GameServer/Bot/Population/BackgroundPartyState').find(session.hotBackgroundPartyId);
-    if (require('../../Clan/ClanRaidExpedition').helper(party, session)) {
+    if (invoke('GameServer/Clan/ClanRaidExpedition').helper(party, session)) {
         // A helper's return is independent of siblings still fighting. Native
         // travel also checks this actor's PvP, swings and recent incoming hits.
         return !!invoke('GameServer/Bot/AI/PartyAwareness').npcThreateningActor(session);
@@ -91,7 +91,8 @@ function completeTeleport(session, bot, spot, relocation, method) {
     // Quest/NPC destinations are transport waypoints, not hunting profiles.
     // Assigning one as a spot throws after teleport dispatch and leaves the
     // gatekeeper trip active, sending the courier back toward the old town.
-    if (relocation.preserveSpot !== true) {
+    // A moving raid target is also a waypoint. Keep the hunting profile for after the raid.
+    if (relocation.preserveSpot !== true && Array.isArray(arrivedSpot.npcNames)) {
         SpotService.assignSpot(session, arrivedSpot);
         session.initialSpawnCoord = { ...arrivedSpot.center };
     }
@@ -308,7 +309,7 @@ function startViaTownGatekeeper(session, bot, spot, targetLoc = null, options = 
         startedAt: Date.now(),
         lastCommandAt: 0,
         method: 'town_gatekeeper',
-        preserveSpot: options.preserveSpot === true
+        preserveSpot: options.preserveSpot === true || spot.raidBoss === true
     };
     tick(session, bot);
     return true;

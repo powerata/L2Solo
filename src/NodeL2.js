@@ -61,6 +61,7 @@ let finalWrites = null;
 // character state, then close the database (close does not flush it).
 function writeFinalState() {
     finalWrites = finalWrites || (async () => {
+        await Database.drain();
         let round = 0;
         do {
             try { await CharacterWriteQueue.flushAll(); }
@@ -70,7 +71,7 @@ function writeFinalState() {
         if (unsaved > 0) utils.infoWarn('DB', 'exit leaves buffered state of %d characters unsaved', unsaved);
         try { await invoke('GameServer/Clan/ClanMemberPerformance').stop(); }
         catch (error) { utils.infoWarn('DB', 'final clan performance flush failed: %s', error.message); }
-        try { await Database.close(); }
+        try { await Database.drain(); await Database.close(); }
         catch (error) { utils.infoWarn('DB', 'graceful SQLite close failed: %s', error.message); }
     })();
     return finalWrites;
@@ -90,8 +91,9 @@ function exitAfterFinalWrites() {
 // left when the budget runs out are named and skipped.
 async function drainServices(progress) {
     const steps = [
+        ['startup', () => startup],
+        ['live population', () => invoke('GameServer/Bot/Population/PopulationService').stop()],
         ['player autopilots', () => invoke('GameServer/PlayerAutopilot/Runtime').shutdown()],
-        ['cold simulation drain', () => invoke('GameServer/Bot/Population/PopulationService').stop()],
         ['Garden of Eva doors', () => invoke('GameServer/World/GardenOfEvaDoors').stop()],
         ['castle sieges', () => invoke('GameServer/Siege/Runtime').stop()],
         ['pathfinding workers', () => PathfindingWorkerPool.shutdown()],
@@ -113,19 +115,21 @@ async function drainServices(progress) {
 }
 
 let shuttingDown = false;
+let startup;
 let updateVerified = process.env.L2NODE_UPDATE_TRIAL !== '1';
 let acceptUpdate;
 function sessionFactory(Session) {
     return socket => {
         // Ports must bind successfully before an update is accepted, but no
         // player may enter the world until its rollback journal is committed.
-        if (!updateVerified) { socket.destroy(); return { dataReceive() {}, error() {} }; }
+        if (shuttingDown || !updateVerified) { socket.destroy(); return { dataReceive() {}, error() {} }; }
         return new Session(socket);
     };
 }
 function shutdown(signal) {
     if (shuttingDown) return;
     shuttingDown = true;
+    acceptUpdate?.(); // release the launcher's trial gate without admitting clients
     WorldObserver.stopCrestGeneration();
     utils.infoWarn('DB', 'flushing buffered character state before %s', signal);
     const started = Date.now();
@@ -210,6 +214,7 @@ async function startServer() {
         .filter(item => item.etc?.stackable !== true)
         .map(item => Number(item.selfId));
     const split = await Database.splitNonStackableItems(nonStackableItemIds);
+    if (shuttingDown) return;
     if (split.rowsSplit > 0) {
         utils.infoSuccess('DB', 'split non-stackable items rows=%d extra objects=%d', split.rowsSplit, split.copiesCreated);
     }
@@ -230,14 +235,21 @@ async function startServer() {
         if (result.reclaimed) {
             utils.infoSuccess('DB', 'reclaimed unused SQLite space pages=%d bytes=%d', result.freePages, result.reclaimedBytes);
         }
-    }).then(() => ClanService.init()).then(async () => {
+    }).then(() => shuttingDown ? undefined : ClanService.init()).then(async () => {
+        if (shuttingDown) return;
         await invoke('GameServer/Clan/ClanMemberPerformance').start();
+        if (shuttingDown) return;
         GeodataEngine.init();
         invoke('GameServer/Geodata/NpcInteractionGeometry').init();
         await World.init();
+        if (shuttingDown) return;
+        // Siege route checks must use the pool even before the first NPC chase.
+        if (invoke('GameServer/Siege/Rules').settings(options.default.Sieges).enabled) PathfindingWorkerPool.init();
         invoke('GameServer/Siege/Runtime').start(World);
         await invoke('GameServer/Recommendations/Runtime').start();
+        if (shuttingDown) return;
         await invoke('GameServer/ClanHall/Runtime').start();
+        if (shuttingDown) return;
         const christmasSale = await invoke('GameServer/Events/ChristmasBots').settleEndedEvent();
         if (christmasSale?.amount) utils.infoSuccess('Christmas', 'bots sold %d unused items for %d adena',
             christmasSale.amount, christmasSale.adena);
@@ -248,17 +260,22 @@ async function startServer() {
         // recovery in AfkTrade.init write rows into this cache. A failed
         // init logs and leaves no population, as before; it does not stop the
         // server. PopulationService.init (BotManager.init) reuses this init.
+        if (shuttingDown) return;
         await invoke('GameServer/Bot/Population/BotLifeState').init();
+        if (shuttingDown) return;
         await invoke('GameServer/Siege/Runtime').reconcileBotSupplies().catch(error => {
             utils.infoWarn('BotSiege', 'initial supply release: %s', error.message);
         });
+        if (shuttingDown) return;
         const AfkTrade = invoke('GameServer/AfkTrade/AfkTradeService');
         await AfkTrade.init();
         // Every bot's persona before any bot decides (BotPersona.of).
+        if (shuttingDown) return;
         await invoke('GameServer/Bot/AI/BotPersona').loadAll().then((count) => {
             utils.infoSuccess('BotPersona', 'loaded %d personas', count);
         }).catch((error) => utils.infoWarn('BotPersona', 'persona load failed: %s', error.message));
 
+        if (shuttingDown) return;
         invoke('GameServer/Knowledge/RecipeCatalog').warmup();
         invoke('GameServer/World/Generics/NativeKnowledgeBase').warmup();
         // The bot price anchors over the spot table, on the world's spot catalogue.
@@ -274,16 +291,16 @@ async function startServer() {
             process.send({ type: 'launcher:initialized' }, () => {});
             await new Promise(resolve => { if (updateVerified) resolve(); else acceptUpdate = resolve; });
         }
+        if (shuttingDown) return;
         if (process.env.L2NODE_LAUNCHER_STATUS === '1' && process.send) {
             const { population } = require('../scripts/launcher-population');
-            const LifeState = invoke('GameServer/Bot/Population/BotLifeState');
             const Identity = invoke('GameServer/Bot/AI/BotServiceIdentity');
             const PlayerActivity = invoke('GameServer/Bot/Population/PlayerActivitySignal');
             const PopulationConfig = invoke('GameServer/Bot/Population/PopulationConfig');
             const report = () => {
                 if (shuttingDown || !process.connected) return;
                 process.send({ type: 'launcher:population', ...population({
-                    states: LifeState.populationSeedStates(), botSessions: BotManager.sessions || [],
+                    botSessions: BotManager.sessions || [],
                     playerSessions: World.user?.sessions || [], isStaticService: Identity.isStaticService,
                     isRealPlayerSession: PlayerActivity.isRealPlayerSession,
                     botCapacity: PopulationConfig.enabled ? PopulationConfig.maxPlayingPopulation : 0
@@ -303,7 +320,10 @@ async function startServer() {
 }
 
 // A startup step that throws or rejects stops the server (see `started`).
-Database.init(() => startServer().catch((error) => {
-    noteFailure('startup failure', error);
-    exitAfterFailure();
-}));
+Database.init(() => {
+    if (shuttingDown) return;
+    startup = startServer().catch((error) => {
+        noteFailure('startup failure', error);
+        if (!shuttingDown) exitAfterFailure();
+    });
+});

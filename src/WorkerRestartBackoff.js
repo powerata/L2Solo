@@ -3,7 +3,7 @@
 // When a crashed worker thread is started again: 1, 2, 5, 10 s, then every
 // 30 s, forever (a worker is never given up). A worker that stayed up 30 s was
 // healthy, so its next crash starts from the first delay again.
-// Callers (main thread): ColdSimulationCoordinator (the cold worker, up from
+// Callers (main thread): EconomyCoordinator (the cold worker, up from
 // its world load, DELAYS_MS), PathfindingWorkerPool (each slot, up from its
 // spawn, AT_ONCE_FIRST_MS: chases wait on it, and a path worker starts fast).
 const DELAYS_MS = Object.freeze([1000, 2000, 5000, 10000, 30000]);

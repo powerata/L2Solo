@@ -4,7 +4,66 @@ const NpcVisibility = invoke('GameServer/World/NpcVisibility');
 const GroundItemVisibility = invoke('GameServer/World/GroundItemVisibility');
 const Frame = invoke('Packet/Frame');
 
+// The leader key never owns a disconnected follower. A reassignment, leave
+// or world removal drops the previous membership synchronously.
+const followers = new WeakMap();
+const partyTargets = new WeakMap();
+const hunters = new Map();
+
 class BotSession {
+    // Index the target, then check role and death at read time. Switching
+    // plans while holding a target cannot leave a stale exclusive claim.
+    static claimedByOther(id, session, eligible) {
+        const owners = hunters.get(Number(id));
+        if (owners) for (const other of owners) {
+            if (other !== session && other.actor && eligible(other) && !other.actor.state.fetchDead()) return true;
+        }
+        return false;
+    }
+
+    static targeting(entity) {
+        return [...(hunters.get(Number(entity.fetchId())) || []), ...(partyTargets.get(entity) || [])];
+    }
+
+    get backgroundHuntTarget() { return this._partyTarget; }
+
+    set backgroundHuntTarget(target) {
+        if (target === this._partyTarget) return;
+        partyTargets.get(this._partyTarget)?.delete(this);
+        this._partyTarget = target;
+        if (!target || typeof target !== 'object') return;
+        if (!partyTargets.has(target)) partyTargets.set(target, new Set());
+        partyTargets.get(target).add(this);
+    }
+
+    get currentTargetId() { return this._targetId; }
+
+    set currentTargetId(value) {
+        if (this._targetId === value) return;
+        const old = Number(this._targetId), id = Number(value);
+        const previous = hunters.get(old);
+        if (previous?.delete(this) && !previous.size) hunters.delete(old);
+        this._targetId = value;
+        if (!(id > 0)) return;
+        if (!hunters.has(id)) hunters.set(id, new Set());
+        hunters.get(id).add(this);
+    }
+
+    static followersOf(leader) {
+        return Array.from(followers.get(leader) || []);
+    }
+
+    get followPlayerSession() { return this._leader || null; }
+
+    set followPlayerSession(leader) {
+        if (this._leader === leader) return;
+        followers.get(this._leader)?.delete(this);
+        this._leader = leader;
+        if (!leader) return;
+        if (!followers.has(leader)) followers.set(leader, new Set());
+        followers.get(leader).add(this);
+    }
+
     constructor(username) {
         this.accountId = username;
         this.botSession = true;

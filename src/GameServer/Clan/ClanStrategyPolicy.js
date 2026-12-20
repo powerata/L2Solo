@@ -57,7 +57,7 @@ const hallRows = inputs => {
 function summary(clan, inputs = {}) {
     const members = inputs.equipmentMembers || clan.members || [];
     const bots = members.filter(member => !member.isPlayer);
-    const available = bots.filter(member => member.phase === 'cold' && !member.partyId
+    const available = bots.filter(member => member.phase === 'hot' && !member.partyId
         && !member.stats?.playerPartyTakeover && !member.stats?.tradeMeeting);
     const capable = (kind, pool = available) => pool.filter(member => Capabilities.contextualCapability(member, kind,
         { beneficiaries: members })).length;
@@ -140,7 +140,8 @@ function snapshot(clan, inputs = {}) {
         funds: Math.min(4, Math.floor(wallet / Math.max(1, moneyTarget) * 4)), hall: state.hallId,
         lots: lots.map(row => row.hallId), failures: state.failures });
     return { state, candidates, key, leaderKey: hash(state.leader), context: { ...compact, wallet: Math.round(wallet),
-        current: current ? { objective: current.objective, progress: current.progress, required: current.required } : null,
+        current: current ? { objective: current.objective, status: current.status, reason: current.reason,
+            progress: current.progress, required: current.required, executionBlocked: !!current.executionBlockedAt } : null,
         recent: (current?.history || []).slice(-3), options: candidates.map(({ id, target, benefit, cost }) => ({ id, target, benefit, cost })) } };
 }
 
@@ -185,7 +186,7 @@ function shouldReview(strategy, snap, status, timestamp) {
     const age = timestamp - n(strategy.selectedAt), stalled = timestamp - n(strategy.progressAt || strategy.selectedAt) >= Config.strategyStallMs;
     if (age < Config.strategyMinHoldMs) return false;
     // Ordinary quote, route and roster changes do not abandon accepted work.
-    return stalled && n(strategy.lastStallReviewAt) < n(strategy.progressAt || strategy.selectedAt) + Config.strategyStallMs;
+    return stalled && timestamp - n(strategy.lastStallReviewAt) >= Config.strategyStallMs;
 }
 
 function fallback(snap) {

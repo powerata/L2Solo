@@ -11,7 +11,7 @@ const Data = invoke('GameServer/DataCache'); Data.init();
 const Database = invoke('Database');
 const Life = invoke('GameServer/Bot/Population/BotLifeState');
 const InventorySummary = invoke('GameServer/Bot/Population/InventorySummary');
-const Seeder = invoke('GameServer/Bot/Population/GeneratedColdSeeder');
+const Seeder = invoke('GameServer/Bot/Population/PopulationSeeder');
 const Shops = invoke('GameServer/Bot/Economy/CraftShopService');
 
 async function run() {

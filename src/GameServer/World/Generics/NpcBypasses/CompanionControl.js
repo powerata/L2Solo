@@ -1,7 +1,6 @@
 const { speech: botText } = require('../../../Bot/AI/BotSpeechLanguage');
 const BotManager = invoke('GameServer/Bot/BotManager');
 const ServerResponse = invoke('GameServer/Network/Response');
-const TeleportTo = invoke('GameServer/Actor/Generics/TeleportTo');
 const BotRoles = invoke('GameServer/Bot/AI/BotRoles');
 const BotStatus = invoke('GameServer/Bot/AI/BotStatus');
 const Html = invoke('GameServer/World/Generics/HtmlKit');
@@ -39,7 +38,7 @@ function findCompanion(session, botName) {
 
 // Returns false when the companion is not held: one on a hidden supply errand
 // keeps its errand (a Hold would store the hidden town position as the anchor
-// and the errand's return would never clear it), as at summonNear.
+// and the errand's return would never clear it).
 function stayHere(targetSession) {
     const SupplyErrand = invoke('GameServer/Bot/AI/BotSupplyErrand');
     if (SupplyErrand.ownsCompanion(targetSession)) return false;
@@ -91,26 +90,6 @@ function clearAssignedPuller(session, { nextPullMode = 'auto' } = {}) {
         memberSession.partyPuller = false;
         memberSession.autoTaunt = nextPullMode !== 'off';
     });
-    return true;
-}
-
-// Returns false when the companion is not moved: one on a hidden supply
-// errand stays on it (the errand's return places it beside the leader), as at
-// the leader's teleport (TeleportTo.syncPartyCompanions).
-function summonNear(session, targetSession, offset = 60) {
-    const SupplyErrand = invoke('GameServer/Bot/AI/BotSupplyErrand');
-    if (SupplyErrand.ownsCompanion(targetSession)) return false;
-    const actor = session.actor;
-    const bot = targetSession.actor;
-    const loc = {
-        locX: actor.fetchLocX() + offset,
-        locY: actor.fetchLocY() + offset,
-        locZ: actor.fetchLocZ()
-    };
-    TeleportTo(targetSession, bot, loc);
-    if (targetSession.botStay) {
-        targetSession.stayLocation = loc;
-    }
     return true;
 }
 
@@ -171,18 +150,9 @@ function setMemberPuller(session, targetSession) {
     return true;
 }
 
-// The panel Regroup is the leader's Regroup order (errands end, the formation
-// directive is set) and moves the answering companions to the leader's side.
+// All panels use the same formation order. Companions walk or take the gatekeeper.
 function regroup(session) {
-    const result = PartyCompanionService.beginRegroup(session, { requestedBy: session.actor?.fetchId?.() });
-    if (!result.ok) return;
-    const answered = new Set(session.partyRegroupDirective?.memberIds || []);
-    let slot = 0;
-    companionSessions(session)
-        .filter((memberSession) => answered.has(Number(memberSession.actor.fetchId())))
-        .forEach((memberSession) => {
-            if (summonNear(session, memberSession, 60 + (slot * 20))) slot += 1;
-        });
+    PartyCompanionService.beginRegroup(session, { requestedBy: session.actor?.fetchId?.() });
 }
 
 function handleMemberCommand(session, subCommand, botName) {
@@ -198,10 +168,12 @@ function handleMemberCommand(session, subCommand, botName) {
         if (isAssignedPuller(targetSession)) clearAssignedPuller(session);
         if (stayHere(targetSession)) BotManager.botSay(targetSession, botText("Holding this position."));
     } else if (subCommand === 'summon') {
-        if (summonNear(session, targetSession)) {
-            PartyCompanionService.endTownErrand(targetSession);
-            BotManager.botSay(targetSession, botText("Summoned to your side!"));
-        }
+        if (invoke('GameServer/Bot/AI/BotSupplyErrand').ownsCompanion(targetSession)) return;
+        if (isAssignedPuller(targetSession)) clearAssignedPuller(session);
+        PartyCompanionService.endTownErrand(targetSession);
+        followLeader(targetSession);
+        targetSession.lastFollowMoveTarget = null;
+        BotManager.botSay(targetSession, botText("On my way."));
     } else if (subCommand === 'dismiss') {
         PartyCompanionService.detach(session, targetSession, {
             event: 'party_kicked',

@@ -9,7 +9,7 @@ DataCache.init();
 const { BoardIndex, rowOf, SELL } = require('../src/GameServer/AfkTrade/BoardIndex');
 const TableMirror = require('../src/GameServer/Bot/Population/TableMirror');
 const ColdNpcPlanningCatalog = require('../src/GameServer/Bot/Population/ColdNpcPlanningCatalog');
-const { npcPlanningCatalogRows } = require('../src/GameServer/Bot/Population/ColdSimulationCoordinator');
+const { npcPlanningCatalogRows } = require('../src/GameServer/Bot/Population/EconomyCoordinator');
 const Planner = invoke('GameServer/Bot/AI/GearAcquisitionPlanner');
 
 const SHORT_GLOVES = 48;

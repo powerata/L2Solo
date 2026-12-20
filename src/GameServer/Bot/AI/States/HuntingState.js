@@ -54,7 +54,6 @@ const { EMERGENCY_RETREAT_DISTANCE } = invoke('GameServer/Bot/AI/DangerRule');
 const MAX_WALK_SPOT_DISTANCE = SpotService.MAX_WALK_SPOT_DISTANCE;
 const MAX_SPOT_RELOCATION_MS = 120000;
 const FULL_TARGET_CANDIDATE_LIMIT = 96;
-const VISIBLE_TARGET_CANDIDATE_LIMIT = 32;
 const LOCAL_TARGET_SEARCH_RADIUS = 2500;
 const SHOP_DEPARTURE_RADIUS = 900;
 
@@ -233,9 +232,8 @@ function startWorkshopOrder(session, bot, BotAI, economy) {
     return true;
 }
 
-// The targets other live solo hunters hold. No index owns session.currentTargetId
-// (it has writers in many modules, hot and cold), so this is one pass over the
-// sessions; a caller that asks twice in one decision passes the set along.
+// Explicit rosters are used in isolated encounters. Normal hunts query the
+// live target index once per considered NPC.
 function claimedTargetIds(session, sessions = invoke('GameServer/Bot/BotManager').sessions || []) {
     const startedAt = performance.now();
     const claimed = new Set();
@@ -248,12 +246,17 @@ function claimedTargetIds(session, sessions = invoke('GameServer/Bot/BotManager'
     return claimed;
 }
 
+function targetClaims(session) {
+    const BotSession = invoke('GameServer/Bot/BotSession');
+    return session instanceof BotSession
+        ? { has: id => BotSession.claimedByOther(id, session, isSoloHunter) }
+        : claimedTargetIds(session);
+}
+
 function limitTargetCandidates(session, bot, candidates) {
-    const limit = session.hotActorLod?.tier === 'visible'
-        ? VISIBLE_TARGET_CANDIDATE_LIMIT
-        : FULL_TARGET_CANDIDATE_LIMIT;
+    const limit = FULL_TARGET_CANDIDATE_LIMIT;
     if (candidates.length <= limit) return candidates;
-    Diagnostics.count('target_scan', 'capped', session.hotActorLod?.tier === 'visible' ? 'visible' : 'full');
+    Diagnostics.count('target_scan', 'capped', 'full');
     return candidates
         .map((npc) => ({ npc, distance: targetDistance(bot, npc) }))
         .sort((first, second) => first.distance - second.distance)
@@ -270,39 +273,53 @@ function commonReason(candidates) {
     return top;
 }
 
+const REJECTION_GATES = ['no_mob', 'protected', 'off_ground', 'excluded', 'contested'];
+
+// The furthest gate reached by any NPC is the first gate that would
+// leave an empty list. Preserve the world order for equal scores.
+function huntableNpcs(session, bot, npcs, options) {
+    const eligible = [];
+    let gate = 0;
+    for (const npc of npcs) {
+        if (!npc.fetchAttackable() || npc.isDead()) continue;
+        gate = Math.max(gate, 1);
+        if (!BotHuntingTargetPolicy.canHunt(npc) || (session.playerAutopilot &&
+            (npc.fetchKind() !== 'Monster' || npc.fetchIsSummon() || npc.siegeType || npc.questSpawn?.ownerId || npc.questSpawn?.questId))) continue;
+        gate = Math.max(gate, 2);
+        if (options.spotOnly) {
+            const location = botLocation(npc);
+            if (!SpotService.containsLocation(options.spotOnly, location) && !(options.nearbyRadius > 0 &&
+                SpotService.distance2d(botLocation(bot), location) <= options.nearbyRadius)) continue;
+        }
+        gate = Math.max(gate, 3);
+        if (options.excludeTargetId && npc.fetchId() === options.excludeTargetId) continue;
+        gate = 4;
+        if (!invoke('GameServer/Bot/AI/HotResourceCompetition').blockedTarget(session, npc)) eligible.push(npc);
+    }
+    return { eligible, empty: eligible.length ? null : REJECTION_GATES[gate] };
+}
+
 function findPreferredMonster(session, bot, radius, options = {}) {
     if (needsHuntingParty(session, bot)) return null;
     const scanStartedAt = Date.now();
     const allNearbyNpcs = World.fetchNpcsInRadius(bot.fetchLocX(), bot.fetchLocY(), radius);
+    const { eligible: eligibleNearbyNpcs, empty: rejected } = huntableNpcs(session, bot, allNearbyNpcs, options);
+    if (!eligibleNearbyNpcs.length) {
+        // Clear any pending visibility batch without building a pack or combat profiles.
+        session.huntTargetScanPending = HuntingVisibility.select(session, 'solo', bot, eligibleNearbyNpcs).pending;
+        return finishScan(session, bot, radius, options, scanStartedAt, { empty: rejected });
+    }
+    let empty = null;
+    const nearbyNpcs = limitTargetCandidates(session, bot, eligibleNearbyNpcs);
     // Target scans read the already held advice; they never prepare an
     // economy context of their own (standalone scans may precede admission).
     // The mob a solo hunt prefers: its gear plan's next hunt, else its hunting leaf's.
     const plannedNpc = isSoloHunter(session) ? invoke('GameServer/Bot/Population/PartyHuntingTarget').soloNpcId(
         DecisionEvents.statsFor(session).equipmentPlan,
         session.heldEconomy?.network.activity || session.activationEconomyDecision?.activity) : 0;
-    // Far-visible actors still choose a plausible nearby target, but do not
-    // multiply the expensive claim scan by every NPC in a dense spawn cell.
-    // Each gate in turn; the one that empties the list is why the scan found nothing.
-    const gates = [
-        ['no_mob', npc => npc.fetchAttackable() && !npc.isDead()],
-        ['protected', npc => BotHuntingTargetPolicy.canHunt(npc) && (!session.playerAutopilot ||
-            npc.fetchKind() === 'Monster' && !npc.fetchIsSummon() && !npc.siegeType && !npc.questSpawn?.ownerId && !npc.questSpawn?.questId)],
-        ['off_ground', npc => !options.spotOnly || SpotService.containsLocation(options.spotOnly, botLocation(npc))
-            || (options.nearbyRadius > 0
-                && SpotService.distance2d(botLocation(bot), botLocation(npc)) <= options.nearbyRadius)],
-        ['excluded', npc => !options.excludeTargetId || npc.fetchId() !== options.excludeTargetId],
-        ['contested', npc => !invoke('GameServer/Bot/AI/HotResourceCompetition').blockedTarget(session, npc)]
-    ];
-    let eligibleNearbyNpcs = allNearbyNpcs, empty = allNearbyNpcs.length ? null : 'no_mob';
-    for (const [gate, keep] of gates) {
-        if (empty) break;
-        eligibleNearbyNpcs = eligibleNearbyNpcs.filter(keep);
-        if (!eligibleNearbyNpcs.length) empty = gate;
-    }
-    const nearbyNpcs = limitTargetCandidates(session, bot, eligibleNearbyNpcs);
     // The bot stands before each mob and its pack: this scan's idle mobs are all a pull can bring.
     const pack = SpotService.idlePack(allNearbyNpcs);
-    const claimedIds = options.claimedIds || claimedTargetIds(session);
+    const claimedIds = options.claimedIds || targetClaims(session);
     // The spot a point is part of (its cell piece and floor), else its cell.
     const spotIdAt = (actor, spot = SpotService.findCurrentSpot(botLocation(actor))) => spot?.id
         || `${Math.floor(actor.fetchLocX() / SPOT_CELL_SIZE)}_${Math.floor(actor.fetchLocY() / SPOT_CELL_SIZE)}`;
@@ -319,6 +336,11 @@ function findPreferredMonster(session, bot, radius, options = {}) {
         maxHp: bot.fetchMaxHp?.()
     };
 
+    const solo = isSoloHunter(session) && partyActors.length <= 1;
+    const botRole = BotRoles.combatRoleFor(bot);
+    const botLevel = bot.fetchLevel();
+    const botZ = bot.fetchLocZ();
+    const minLevelGap = invoke('GameServer/Bot/Economy/EquipmentIncomeRoute').economicHunt(session.coldLifeState || {}) ? -15 : undefined;
     const candidates = nearbyNpcs
         .map((npc) => {
             const claimed = claimedIds.has(Number(npc.fetchId()));
@@ -327,7 +349,7 @@ function findPreferredMonster(session, bot, radius, options = {}) {
             const pull = SpotService.livePull(npc, pack);
             const matchupTarget = TargetMatchup.targetView(npc, matchupStats);
             const targetMatchup = TargetMatchup.evaluate(matchupProfiles, matchupTarget);
-            if (isSoloHunter(session) && partyActors.length <= 1) {
+            if (solo) {
                 const canHunt = TargetMatchup.pullVerdict(matchupProfiles, matchupTarget, pull);
                 Object.assign(targetMatchup, canHunt);
                 // hot_pull:refused: the pulls a hot hunter turns down, by what stood before it (the cold pick's no_safe_solo_target).
@@ -338,17 +360,17 @@ function findPreferredMonster(session, bot, radius, options = {}) {
                 raidEntity: BotRaidSafety.isProtectedRaidEntity(npc),
                 dead: npc.isDead(),
                 retryCooldown: targetOnCooldown(session, npc.fetchId()),
-                botLevel: bot.fetchLevel(),
-                minLevelGap: invoke('GameServer/Bot/Economy/EquipmentIncomeRoute').economicHunt(session.coldLifeState || {}) ? -15 : undefined,
-                npcLevel: npc.fetchLevel?.() || bot.fetchLevel(),
+                botLevel,
+                minLevelGap,
+                npcLevel: npc.fetchLevel?.() || botLevel,
                 distance: targetDistance(bot, npc),
-                verticalGap: Math.abs(bot.fetchLocZ() - npc.fetchLocZ()),
+                verticalGap: Math.abs(botZ - npc.fetchLocZ()),
                 currentSpotId,
                 npcSpotId,
                 claimed,
                 socialAllies: pull - 1,
-                solo: isSoloHunter(session) && partyActors.length <= 1,
-                botRole: BotRoles.combatRoleFor(bot),
+                solo,
+                botRole,
                 botOffenseRatio: matchupProfiles.length > 1 ? matchupProfiles.reduce((sum, profile) => sum
                     + (profile.role === 'mage' ? Number(profile.mAtk || 0) / Math.max(1, matchupTarget.mDef || 1)
                         : Number(profile.pAtk || 0) / Math.max(1, matchupTarget.pDef || 1)), 0) : undefined,
@@ -415,6 +437,15 @@ function findPreferredMonster(session, bot, radius, options = {}) {
         empty = !candidates.length ? 'claimed' : !ranked.length ? `ineligible:${commonReason(candidates)}`
             : scan.pending ? undefined : scan.candidate ? 'not_ready' : 'out_of_sight';
     }
+    return finishScan(session, bot, radius, options, scanStartedAt, {
+        empty, eligibleCount: eligibleNearbyNpcs.length, checkedCount: nearbyNpcs.length,
+        rankedCount: ranked.length, readinessCandidate, selected
+    });
+}
+
+function finishScan(session, bot, radius, options, scanStartedAt, result) {
+    const { eligibleCount = 0, checkedCount = 0, rankedCount = 0, readinessCandidate, selected } = result;
+    let { empty } = result;
     // target_scan:empty:<gate>: a body's scans turning up nothing, once per gate it
     // enters (a stuck body rescans every tick; the count is its streaks, not its ticks).
     // A scan whose sight checks wait for the next batch, and a fight's look for a free
@@ -423,7 +454,7 @@ function findPreferredMonster(session, bot, radius, options = {}) {
     if (options.freeOnly || empty === undefined) empty = was;
     else if (empty && empty !== was) Diagnostics.count('target_scan', 'empty', empty);
     session.huntingTargetScan = { at: Date.now(), loc: botLocation(bot), radius,
-        attackableNpcs: eligibleNearbyNpcs.length, eligibleAttackableNpcs: ranked.length, empty };
+        attackableNpcs: eligibleCount, eligibleAttackableNpcs: rankedCount, empty };
     session.lastEncounterReadiness = readinessCandidate ? {
         ...readinessCandidate.readiness,
         targetId: readinessCandidate.npc.fetchId(),
@@ -438,7 +469,7 @@ function findPreferredMonster(session, bot, radius, options = {}) {
         reasons: selected.evaluation.reasons,
         at: Date.now()
     } : null;
-    HotActorLodPolicy.recordSubsystem('targetScan', Date.now() - scanStartedAt, nearbyNpcs.length);
+    HotActorLodPolicy.recordSubsystem('targetScan', Date.now() - scanStartedAt, checkedCount);
     return selected?.npc || null;
 }
 
@@ -880,7 +911,7 @@ module.exports = {
         let spottedPk = null;
         let pkDistance = 99999;
 
-        ActorQueries.near(World, bot, 1500).forEach((user) => {
+        ActorQueries.presence(World, 'hostile').forEach((user) => {
             const other = user.actor;
             if (other && other !== bot && other.fetchIsOnline() && !other.state.fetchDead() && other.fetchKarma() > 0
                 && !BotPvpRisk.sameClan(bot, other)) {
@@ -1192,7 +1223,7 @@ module.exports = {
                             return;
                         }
 
-                        const claimedIds = claimedTargetIds(session);
+                        const claimedIds = targetClaims(session);
                         if (claimedIds.has(Number(npc.fetchId()))) {
                             const alternateMonster = findPreferredMonster(session, bot, 2500, {
                                 excludeTargetId: npc.fetchId(),

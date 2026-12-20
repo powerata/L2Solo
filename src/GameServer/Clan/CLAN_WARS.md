@@ -16,7 +16,7 @@ not disappear if the roster later shrinks. Leaders or members with privilege
 1024 can declare or withdraw. Allied and dissolving clans cannot start a war.
 At most 30 outgoing declarations may be active. Each side owns its declaration;
 withdrawing one leaves the other intact. A withdrawal is refused during the
-clan's live combat or an active shared cold PvP encounter.
+clan's live combat.
 Removing a clan closes its declarations with versioned withdrawal records, so
 workers and native actors cannot retain a war against a dissolved clan.
 
@@ -32,9 +32,8 @@ is not the C4 declaration bit. These values and their combination follow the
 and `Player.getRelation` implementation in the same C4 source tree.
 
 Only mutual war exempts a white victim kill from PK/karma. Ordinary purple and
-chaotic targets retain their existing rules. Native and cold deaths derive the
-quarter XP penalty from the killer clan's outgoing declaration, as both retained
-C4 implementations do, rather than requiring mutual war. Summons use their owner.
+chaotic targets retain their existing rules. The killer clan's outgoing
+declaration determines the quarter XP penalty. Summons use their owner.
 
 Authorised war attacks remain personal memory. Their captured declaration
 revision is checked against persisted history before excluding them from clan
@@ -44,18 +43,18 @@ previously lawful memory event into a disciplinary offense.
 ## Autonomous decisions
 
 [ClanWars] configures the system. The default declaration threshold is 25/100,
-shifted within 20–30 by leader caution and assertiveness. At least three distinct
-harm episodes within three days are also required. The leader needs available
+shifted within 20–30 by leader caution and assertiveness. The hostility route also requires three distinct
+harm episodes within three days. Repeated losses of farms, blocked access and
+interrupted raids can independently trigger a resource grievance. The leader needs available
 generated members, while the native level, roster, alliance and authority checks
 remain authoritative. A declaration is possible without knowing the enemy's
-current position; a military expedition requires witnessed position information.
+current position. Pursuit requires a witnessed position.
 
 The recipient can accept based on its leader's character, available force,
 reported enemies and existing hostility, or retain an incoming-only declaration.
 Its own hostility need not cross the declaration threshold. One hour without
-fresh harm or actual combat causes a withdrawal attempt. Actual cold battles
-refresh both clans' clocks, including battles without a kill. Native kills and
-committed cold kills also feed a per-enemy, one-hour casualty window, including
+fresh harm or actual combat causes a withdrawal attempt. Combat refreshes both
+clans' clocks. Kills feed a per-enemy one-hour casualty window, including
 deaths outside military parties and one-sided-war PK. Captured clan identities
 survive later membership changes; repeated journal facts are idempotent. Rejected
 attacks, previews, PvE deaths, roster changes and retreats without deaths add no
@@ -81,78 +80,92 @@ own declaration or grants first-strike rights against white neutral targets.
 After withdrawal, automatic redeclaration is held for six
 hours. Player-managed clans are never given autonomous diplomatic commands.
 
-The director runs as a bounded background registry job under existing admission
-gates, independently of economic strategy. Disabling population, clan simulation
-or ClanWars prevents autonomous decisions. LLM connectivity is not required.
-Formal player commands and current diplomatic state remain separate.
+The director runs under the population scheduler's admission limits. Disabling
+population, clan simulation or ClanWars prevents autonomous decisions.
+DeepSeek may advise leaders when configured. The server validates decisions.
 
 ## Operations
 
-The director maintains publication-driven spot indexes, not per-bot world scans.
-Cold sightings require a living clan observer and a visible living target within
-900 horizontal units and 200 vertical units. Live observers read the actual
-visible actor registrations and locations under the same distance limits.
-Sightings expire after 15 minutes;
-the persisted campaign retains at most twelve. The database does not supply
-unobserved enemy positions.
+A live clan member must see an enemy within 900 horizontal units and 200
+vertical units to report it. The campaign retains up to twelve sightings for
+fifteen minutes. A catalogue destination or saved spot ID alone reveals no
+enemy positions. Boss scouting and forecasts use a separate clan report.
 
-A party operation records its enemy, witnessed destination, witness and time,
-original home, start and expiry. It borrows an eligible same-clan ordinary party,
-or forms 3–9 uncommitted generated bots with a healer and two damage roles in a
-compatible level band. Required economic/quest parties and player companions
-are not commandeered. Ready military demand waits for the next genuinely free
-shared party slot before ordinary formation; it never exceeds the existing cap
-or evicts a required contract. Every five seconds a separate cached readiness
-pass preserves FIFO priority while the roster, mutual war and witnessed target
-remain eligible. Loss of readiness, shutdown or disabling wars releases priority.
-Each pass checks at most four queued clans and four other warring clans; one
-formation attempt may run under the existing database/worker/loop-lag gates.
-Waiting alone performs no SQL writes. Diplomatic reviews keep their own slower
-round-robin schedule and cannot consume a military retry. At most four autonomous
-operations run together by default. Formation fences the members and commits membership
-atomically; declaration state is rechecked inside the membership transaction.
+The director handles several fronts per clan. The default global limit is four
+simultaneous military operations. The cooldown applies to the objective and
+destination, including the opponent for formal wars. Each clan queues its next
+eligible order. Every five seconds readiness is rechecked for up to four
+queued and four other clans. One formation may start under the database,
+worker and event-loop admission limits. Waiting alone performs no SQL writes.
+Clans waiting for a free party slot keep their place. An existing hunting
+group can move while those slots are full. A failed membership commit yields
+one turn before the clan can queue again. A bot must still be online, in
+the expected party and free of conflicting live commitments.
 
-Normal trip builders, duration, geodata placement and whole-party arrival move
-the expedition. Visible parties use native buffs, healing and spot travel; their
-destination and return are also tracked when the whole party is hot. Orders can
-move within the same sector to a witnessed location.
-Every travel proposal fences the party revision, so an obsolete attack route
-cannot overwrite a newer return order. The military route temporarily takes
-precedence over an ordinary gear reroute, while economic goals remain stored.
-The recorded home must lie inside its catalogued spot. A stale town location
-paired with a farm id falls back to the farm's valid centre or arrival point;
-new orders, cold travel, visible travel and return completion use that same
-anchor. Existing persisted return orders are repaired once by the director.
+Members travel independently until they reach the destination. Group buffs
+start once the members are close together. A recall cancels an unfinished
+outbound journey and sends each member home without waiting for buffs.
 
-At the destination a bounded existing PvP encounter attacks the tagged enemy
-members. No personal revenge prerequisite or party peace vote is required.
-Neutral companions remain outside the war roles. Native tactical risk/retreat,
-peace zones, arena isolation and cold combat bounds still apply. The actual
-impact transaction checks both declarations and their combined revision.
-Stepped combat closes on a casualty to preserve the existing whole-roster
-handoff invariant; the campaign can engage surviving tagged opponents again.
+The planner picks uncommitted bots or borrows a same-clan hunting group.
+Required work, raid rosters, player companions and active missions are
+protected. Standard combat groups have three to nine members by default,
+including a healer and two fighters. Scout groups use the minimum size and
+can leave without a healer. Party admission and membership still share the
+server budget and the revision-checked writer. A scouting party assembled
+from free members disbands on physical return so those members can raid.
 
-No visible enemies for a minute counts as clearing the area. Excess losses,
-expiry, changed membership or ended war orders a physical return. Existing party
-membership is retained after return. Operations and decisions survive restart;
-future multiple-party fronts can coordinate several of these bounded operations.
-An operation's deadline orders a return; it does not release the party's shared
-slot. Capacity reclamation remains blocked while `warOperation` exists, including
-an overdue return, and the queued writer rechecks this protection atomically.
-Only physical arrival of the whole roster lets the director remove the order
-and restore ordinary party-capacity rules.
+A Domination leader can send a hunting group to a profitable ground before
+anyone has reported competition there. On arrival of the entire group, the
+director hands the spot to normal hunting. Members already on the ground
+observe visitors, warn unaffiliated and neutral hunters, and can request help
+if outmatched. An outnumbered group may call additional parties from less
+valuable locations. Allies and access agreements protect visitors. Ordinary
+PK, karma, safety and retreat rules apply. Known rivals can be challenged
+immediately. A formal war still uses its own targeting rules.
 
-While an order exists, market breaks may only refill combat consumables: shots,
-arrows, potions and escape/resurrection scrolls. Gear, crafting inputs and loot
-sales wait until the order is cleared, including during an overdue return.
-Only one supply absence is reserved at a time; the returning member rejoins the
-same operation and its military roster limit. An ended/replaced operation
-releases the supply ticket instead of assigning an unrelated clan duty.
-The ticket also fences the item at town selection and at the NPC, store and
-meeting transaction boundaries. A supplier buys only its reserved consumable;
-changed gear/material goals and expired tickets are refused before debit. Once
-the purchase finishes or is unavailable, the member returns physically instead
-of continuing town errands, listings, crafting or a second shopping batch.
+A Wealth leader can make one replacement hunting assignment after losing
+access to a farm. The clan prefers a profitable alternative without recent
+losses or reported rivals. A successful negotiation for access cancels the
+pending request. Relocation alone never authorizes an eviction.
+
+A camp remains held only while the clan is physically present and its local
+observers see no uninvited rivals. Presence grants no points or bonuses.
+A new enemy or a departure changes the next observation. Combat permission
+is independently checked against both actors at impact. A cancelled attack
+cannot establish an eviction. Retiring from one front leaves the others active.
+
+Orders use ordinary spot travel and a geodata-checked home anchor. A stale
+town location paired with a farm ID falls back to the farm's valid centre or
+arrival point. Existing return orders are repaired once. Losses, expiry,
+changed membership, completed scouting or the end of a war can trigger a
+return. The whole roster must return physically before the director releases
+the order. Capacity reclamation stays blocked during an overdue return.
+
+## Resources and raids
+
+The clan compares its current grounds with level-appropriate catalogue
+entries and equipment goals. Each forecast uses a suitable roster, the
+party's projected kills, the value of drops and spoil, market bids, clan
+needs, consumables, danger and travel time. Local reports add the cost of
+reinforcement. The weight of recent interruptions and deaths falls to zero
+over an hour. At most six forecasts start per strategic pulse. The director
+checks the six-millisecond budget between forecasts and resumes the queue
+on the next pulse.
+
+Boss reports come from members at the spawn or from a joint raid partner.
+An empty spawn is an observation. Only a witnessed death starts a known
+respawn window. Ordinary bosses return after five hours. The epic window
+uses the boss's public range, keeping the actual random roll private.
+The economic score selects scouting targets. The raid planner separately
+checks roster strength, equipment and supplies. Scouts, covering parties,
+interceptors and the expedition all use the same live world and boss HP.
+
+SQLite stores economic incidents and agreements across restarts. Two
+autonomous clans can agree on access, non-aggression, protection or a joint
+operation. The server verifies leadership, war status and available treasury
+funds when committing terms. In a joint bot raid, a covering party whose
+leader is present has a 25% chance per stack to take responsibility for
+pickup. Ordinary ground loot and distribution rules still apply.
 
 ## Inspection and tests
 
@@ -175,13 +188,29 @@ while the clan page is visible and live updates are enabled; failed updates reta
 the last snapshot with a stale-data notice. The endpoint shares a two-second cache
 and reads at most eighty recent diplomatic events per build.
 
+The clan detail and `/observer/api/clans/wars?resources=<clanId>` include
+current assignments, forecasts, observed presence, boss reports, agreements
+and a session ledger. Item values count at successful pickup or sweep.
+The net estimate adds collected Adena and item values and deducts the
+replacement cost of shots and potions. Loot share uses the value of all
+non-Adena drops and spoil collected in this session, including unaffiliated
+characters. Boss shares use the killing character's clan. An empty
+denominator displays a dash. The director keeps details for the latest
+128 locations and 64 events per clan. Restarting clears the ledger.
+
+`test_clan_resources.js`, `test_clan_raid_control.js` and
+`test_clan_resource_diplomacy.js` cover forecasts, accounting, scouting,
+agreements, payment and restart behavior.
+
 The default suite includes test_clan_war_rules.js, test_clan_war_native.js,
 test_clan_war_casualties.js,
 test_clan_war_operations.js and test_clan_war_campaign.js. They cover eligibility,
 directionality, persistence, white-target kill classification, neutral parties,
-independent acceptance, raised hostility, stale impact rollback, discipline,
+independent acceptance, raised hostility, withdrawal before an operation,
 viewer masks, movement/arrival, party revision fences and return conditions.
-test_world_observer_clan_wars.js covers bounded cached history, incoming raid
+`test_clan_territory.js` checks local warnings, concurrent capture and defense,
+physical arrival, handoff to hunting, eviction and immediate loss of access
+when defenders leave. `test_world_observer_clan_wars.js` covers bounded cached history, incoming raid
 visibility, native movement/combat phases, escaped names and polling/error races.
 
 For a real-world fixture, run scripts/clan-war-fixture.js with explicit --source

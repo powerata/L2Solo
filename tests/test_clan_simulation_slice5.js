@@ -38,7 +38,7 @@ function seedDatabase() {
     const insertState = seed.prepare(`INSERT INTO bot_life_state(
         characterId, accountName, characterName, level, adena, activity, phase,
         inventorySummary, statsJson, updatedAt
-    ) VALUES (?, 'bot_pop_slice5', ?, 60, 100000, 'hunting', 'cold', ?, ?, ?)`);
+    ) VALUES (?, 'bot_pop_slice5', ?, 60, 100000, 'hunting', 'hot', ?, ?, ?)`);
     for (let index = 1; index <= 5; index += 1) {
         const id = 4500000 + index;
         const classId = index === 1 ? 4 : index === 2 ? 15 : index === 3 ? 21 : index === 4 ? 43 : 11;

@@ -171,25 +171,17 @@ function hostilePlayer(actor) {
     return actor.fetchKarma?.() > 0 || actor.fetchPvpFlag?.() > 0;
 }
 
-// The first registered session (the world's session order) whose online
-// actor, not a member, targets a member, is attackable (karma or flag) and
-// stands within radius of a member. One spatial query around the leader covers
-// every member's circle; each candidate is then held to a member's radius.
+// Preserve world order and check the radius around each member, including
+// separated members outside the leader's own field of view.
 function playerTargetingMembers(members, memberIds, radius, leaderSession) {
-    const center = members[0];
-    let reach = 0;
-    for (const member of members) {
-        const away = distance2d(actorLoc(member), actorLoc(center));
-        if (Number.isFinite(away)) reach = Math.max(reach, away);
-    }
-    return ActorQueries.near(world(), center, reach + radius, (session) => {
+    return ActorQueries.presence(world(), 'hostile').find((session) => {
         const actor = session?.actor;
         const id = actorId(actor);
         if (!isOnlineActor(actor) || memberIds.has(id) || isCombatAlly(leaderSession, actor, session)) return false;
         if (!memberIds.has(actor.fetchDestId && actor.fetchDestId()) || !hostilePlayer(actor)) return false;
         const actorPoint = actorLoc(actor);
         return members.some((member) => distance2d(actorPoint, actorLoc(member)) <= radius);
-    })[0] || null;
+    }) || null;
 }
 
 function recentIncomingNpc(session, npcRadius = 2500) {

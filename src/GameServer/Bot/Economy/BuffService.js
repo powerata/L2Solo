@@ -15,6 +15,10 @@ const quotes = new Map();
 const busy = new Set();
 
 function id(session) { return Number(session?.actor?.fetchId?.() || 0); }
+function buffReceipt(count, amount, extra) {
+    const plural = count !== 1 && invoke('GameServer/Bot/Population/PopulationConfig').speechLanguage !== 'ru';
+    return botText("Done: {0} buff{1} for {2} Adena.{3}", count, plural ? 's' : '', amount, extra);
+}
 function tell(provider, player, message) {
     return invoke('GameServer/Bot/BotManager').botTell(provider, player, message);
 }
@@ -208,7 +212,7 @@ async function completeNativeTrade(trade, { wait = waitForCast } = {}) {
             }
         }
         tell(providerSession, playerSession, refunded
-            ? applied ? botText("Done: {0} buff{1} for {2} Adena.{3}", applied, applied === 1 ? '' : 's', charged, unused ? botText(" Refunded {0} Adena for buffs not cast.", unused) : '')
+            ? applied ? buffReceipt(applied, charged, unused ? botText(" Refunded {0} Adena for buffs not cast.", unused) : '')
                 : botText("No buffs landed; {0} Adena refunded.", unused)
             : botText("Only {0} buffs landed, and {1} Adena could not be refunded. Contact an admin.", applied, unused));
         if (invoke('GameServer/Bot/Population/PopulationConfig').developerDiagnostics === true) console.info('BuffService :: native trade player=%s provider=%s offered=%d applied=%j skipped=%j charged=%d refunded=%d refundOk=%s',
@@ -309,7 +313,7 @@ async function buy(playerSession, { wait = waitForCast, signal } = {}) {
             }
         }
         tell(providerSession, playerSession, applied
-            ? botText("Done: {0} buff{1} for {2} Adena.{3}", applied, applied === 1 ? '' : 's', paid, failureText ? ` ${failureText}` : '')
+            ? buffReceipt(applied, paid, failureText ? ` ${failureText}` : '')
             : paid > 0 ? botText("The buff failed, and {0} Adena could not be refunded. Contact an admin.", paid)
                 : failureText || botText("No buffs landed; no fee was charged."));
         return { ok: applied > 0, applied, paid };

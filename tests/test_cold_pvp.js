@@ -234,11 +234,29 @@ async function main() {
     const recentVictim = { ...injured, stats: { ...injured.stats, coldPvp: { lastVictimId: left.characterId, lastVictimAt: at } } };
     const waitingVictim = { ...left, stats: { ...left.stats, coldPvp: { readyAt: at + 1000 } } };
     const aidSides = [{ principal: waitingVictim, members: [waitingVictim] }, { principal: healer, members: [healer, recentVictim] }];
-    const healOnly = input => Pvp.resolve({ sides: input, roles: new Map([[90, 'support']]), timestamp: at, rng: seeded('aid'), personaFor,
-        step: { resuming: true, until: at + 1, expiresAt: at + 30000, maxActions: 1 } });
+    const healOnly = (input, interrupt = false) => {
+        const options = { roles: new Map([[90, 'support']]), rng: seeded('aid'), personaFor };
+        const sides = structuredClone(input);
+        for (const { members } of sides) for (const s of members) {
+            if (s.characterId !== healer.characterId) s.stats.coldPvp.readyAt = at + 20000;
+        }
+        const start = Pvp.resolve({ ...options, sides, timestamp: at,
+            step: { resuming: true, until: at + 1, expiresAt: at + 30000 } });
+        assert.deepStrictEqual(start.opponentAid, [], 'an accepted cast alone has not yet helped anyone');
+        const cast = start.updates.get(healer.characterId).stats.coldPvp.pending;
+        if (cast?.kind !== 'heal') return start;
+        assert(cast.landsAt > at + 1);
+        const resumed = sides.map(side => ({ principal: start.updates.get(side.principal.characterId),
+            members: side.members.map(s => start.updates.get(s.characterId)) }));
+        if (interrupt) resumed[1].principal.stats.coldCombat.effects.push({
+            key: 'stun', type: 'debuff', expiresAt: cast.landsAt + 1000 });
+        return Pvp.resolve({ ...options, sides: resumed, timestamp: cast.landsAt - 1,
+            step: { resuming: true, until: cast.landsAt, expiresAt: at + 30000 } });
+    };
     const aid = healOnly(aidSides);
     assert.deepStrictEqual(aid.opponentAid, [{ sourceId: left.characterId, targetId: healer.characterId, type: 'aided_opponent' }]);
     assert.deepStrictEqual(healOnly(JSON.parse(JSON.stringify(aidSides))).opponentAid, aid.opponentAid);
+    assert.deepStrictEqual(healOnly(aidSides, true).opponentAid, [], 'an interrupted cast cannot blame the healer');
     const damageDealer = structuredClone(aidSides);
     for (const actor of [damageDealer[1].principal, damageDealer[1].members[0]]) {
         actor.stats.classId = actor.stats.coldCombat.classId = 12;

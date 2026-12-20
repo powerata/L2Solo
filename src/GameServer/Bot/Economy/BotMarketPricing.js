@@ -24,7 +24,7 @@ let catalogue = null;
 // Main's NPC price table as plain rows, for a worker's useNpcOfferSnapshot: one
 // row per item a town NPC sells (gear, shots, potions, craft materials), so a
 // worker prices every item as main does. Both workers get it (cold: the
-// npc_offers catalogue, ColdSimulationCoordinator; clan: the planning context).
+// npc_offers catalogue, EconomyCoordinator; clan: the planning context).
 // A worker gets the rows of its snapshot. The array is kept while the table
 // stands, so a reader may hold it as its own index's key (ShotMarketIndex).
 let priceRows = { table: null, rows: null };

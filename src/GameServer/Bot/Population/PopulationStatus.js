@@ -25,7 +25,6 @@ const NpcWander = invoke('GameServer/Npc/NpcWander');
 const AttackRange = invoke('GameServer/Actor/AttackRange');
 const SpoilSweep = invoke('GameServer/Npc/SpoilSweep');
 const Attack = invoke('GameServer/Actor/Attack');
-const PvpEncounterRuntime = invoke('GameServer/Bot/Population/PvpEncounterRuntime');
 const { heapRecord, heapsLine } = require('./WorkerHeapTelemetry');
 const { performance } = require('node:perf_hooks');
 let mainEluMark = performance.eventLoopUtilization();
@@ -53,13 +52,12 @@ const PopulationStatus = {
         const sessions = BotManager.sessions || [];
         let hot = 0, merchants = 0;
         for (const session of sessions) {
-            if (!isBotSession(session) || !session.actor) continue;
+            if (!isBotSession(session) || !session.actor || session.populationStaging || session.actor.fetchIsOnline?.() === false) continue;
             hot++;
             if (session.plan === 'merchant') merchants++;
         }
         const active = Math.max(0, hot - merchants);
         const lifeCounts = LifeState.counts();
-        const coldQueue = LifeState.coldDueSummary(Date.now());
         const partyCounts = PartyState.counts();
         const targetCombat = LifeState.targetCombatSummary();
         const partyRequests = LifeState.partyRequestSummary();
@@ -67,14 +65,11 @@ const PopulationStatus = {
         return {
             hot,
             active,
-            warm: lifeCounts.warm || 0,
-            cold: lifeCounts.cold || 0,
             parties: partyCounts.active || 0,
             merchants,
             services: merchants,
             total: Math.max(hot, lifeCounts.total || 0),
             persisted: lifeCounts.total || 0,
-            coldQueue,
             targetCombat,
             partyRequests,
             raidSearch: invoke('GameServer/Bot/Population/PopulationService').opportunisticRaids?.searchCounters.snapshot() || null,
@@ -83,12 +78,12 @@ const PopulationStatus = {
     },
 
     // The heap of every isolate of the server, each from the module that owns that thread (null: no report
-    // yet). The caller passes the records it already holds: coldWorker is
-    // ColdSimulationCoordinator.snapshot().worker, history and checkpoint are Database.stats().history and
+    // yet). The caller passes the records it already holds: economyWorker is
+    // EconomyCoordinator.snapshot().worker, history and checkpoint are Database.stats().history and
     // .checkpoint, pathWorkers is PathfindingWorkerPool.stats(); an omitted one is read from its owner.
-    heaps({ coldWorker, history = HistoryDatabase.stats(), checkpoint = CheckpointCoordinator.snapshot(),
+    heaps({ economyWorker, history = HistoryDatabase.stats(), checkpoint = CheckpointCoordinator.snapshot(),
         pathWorkers = PathfindingWorkerPool.stats() } = {}) {
-        const heaps = { main: heapRecord(), cold: coldWorker?.v8Heap || null, clan: ClanPlanningCoordinator.metrics().v8Heap || null,
+        const heaps = { main: heapRecord(), economy: economyWorker?.v8Heap || null, clan: ClanPlanningCoordinator.metrics().v8Heap || null,
             history: history.v8Heap || null, checkpoint: checkpoint.v8Heap || null,
             market: MarketTradeOverviewReader.stats().v8Heap || null };
         (pathWorkers.v8Heaps || []).forEach((heap, index) => { heaps[`path${index}`] = heap; });
@@ -113,48 +108,25 @@ const PopulationStatus = {
             + (DecisionEvents.nearOverflow() ? ` nearRaiseOver=${DecisionEvents.nearOverflow()}` : '');
     },
 
-    // The goal's numbers without diagnostics, in the full line's names: cold queue due now and the oldest wait,
-    // worker busy share since the last goal line with its busiest heartbeat (1 s) and longest loop delay (ms)
-    // (workerBusyText), main busy share since the last goal line (its only caller is the periodic summary:
-    // both windows reset), worker heap after the last major GC / its 10-min maximum,
-    // how early a far step starts before its due (ColdSimulationKernel stepLeadMs); pvp= cold PvP fights running / steps, wall ms
-    // and due fights left of the encounter runtime's longest pass since the last line (budget PASS_MS).
-    // The worker's busy share since the last summary line (summed heartbeat ms), its busiest 1 s beat and its
-    // longest loop delay; takes the coordinator's window (only the periodic summary lines call it). '-' when
-    // no beat came (boot, a worker restart): no data, not an idle worker.
     workerBusyText() {
-        const busy = invoke('GameServer/Bot/Population/ColdSimulationCoordinator').takeBusyWindow();
+        const busy = invoke('GameServer/Bot/Population/EconomyCoordinator').takeBusyWindow();
         const ms = busy.activeMs + busy.idleMs;
-        // workerDue=<p50>/<p99>/<max> ms@<bot>: how late the steps committed since the last line landed
-        // past their due (StepLateness; the percentiles are bucket bounds), and the latest one's bot.
-        const due = busy.due ? `${busy.due.p50Ms}/${busy.due.p99Ms}/${busy.due.maxMs}ms${busy.due.maxBot?.characterId
-            ? `@${busy.due.maxBot.characterId}` : ''}` : '-';
-        if (!(ms > 0)) return `workerElu=- workerEluMax=- workerLag=- workerDue=${due}`;
-        return `workerElu=${(busy.activeMs / ms).toFixed(2)} workerEluMax=${busy.maxElu.toFixed(2)} workerLag=${Math.round(busy.lagMs)}ms workerDue=${due}`;
+        if (!(ms > 0)) return `workerElu=- workerEluMax=- workerLag=-`;
+        return `workerElu=${(busy.activeMs / ms).toFixed(2)} workerEluMax=${busy.maxElu.toFixed(2)} workerLag=${Math.round(busy.lagMs)}ms`;
     },
 
-    goalText(queue = {}, coordinator) {
+    goalText(_queue, coordinator) {
         const worker = coordinator?.worker || {}, failures = coordinator?.failures || {}, mb = bytes => bytes ? Math.round(bytes / 1024 / 1024) : '-';
         const mainElu = performance.eventLoopUtilization(mainEluMark);
         mainEluMark = performance.eventLoopUtilization();
-        const pvp = PvpEncounterRuntime.passPeak();
         const geodata = GeodataEngine.storageStats();
-        // noCheckpoint: commands a bot could not begin, its state refused by the
-        // command checkpoint (a fractional clock); 0 in a healthy world.
-        // stepsRefused: steps main sent back since the start (the row moved).
-        // botFaults=<backing off>/<quarantined>/<faults since start>: bots whose steps or
-        // commands throw, held off until one succeeds (ColdSimulationKernel FAULT_*); 0/0/0 when healthy.
-        // commandDbErrors: commands that failed on the database, not the bot (a plain retry).
-        // swallowed: swallowedText; pathPool, pathCrashes: pathPoolText; packetRefused: packetRefusedText.
-        // clanRestarts: clan planning workers started after one failed (ClanPlanningCoordinator), 0 when healthy.
-        return `coldDue=${queue.overdue || 0} coldDueAll=${queue.due || 0} coldDueAge=${Math.round((queue.oldestAgeMs || 0) / 1000)}s`
-            + ` noCheckpoint=${worker.checkpointsRefused || 0} stepsRefused=${worker.stepsRefused || 0}`
+        const active = invoke('GameServer/Bot/BotManager').sessions.filter(s => s.actor && s.aiActive).length;
+        return `liveAi=${active}`
             + ` botFaults=${failures.faultBackoff || 0}/${failures.faultQuarantined || 0}/${failures.workerFaults || 0}`
             + ` ${this.swallowedText(failures.swallowed)}`
             + ` commandDbErrors=${failures.commandDbErrors || 0} ${this.pathPoolText()} ${this.packetRefusedText()}`
             + ` clanRestarts=${ClanPlanningCoordinator.metrics().restarts || 0}`
             + ` ${this.workerBusyText()} mainElu=${mainElu.utilization.toFixed(2)} workerHeapGc=${mb(worker.heapAfterGc)}/${mb(worker.heapAfterGcMax10)}MB`
-            + ` stepLead=${worker.stepLeadMs || 0}ms pvp=${pvp.live}/${pvp.steps}/${pvp.ms}ms/${pvp.left}`
             + ` geo=${mb(geodata.loadedBytes)}MB/${geodata.loadedRegions} geoViews=${mb(geodata.attachedBytes)}+${mb(worker.geodata?.attachedBytes)}MB`
             + ` geoRaw=${geodata.rawRegions || 0} geoIndexOnly=${geodata.indexOnlyRegions || 0}`
             + ` geoHeightReads=${geodata.heightFileReads || 0}+${worker.geodata?.heightFileReads || 0} ${this.npcHateText()}`
@@ -164,13 +136,13 @@ const PopulationStatus = {
     // The worker's decision counts (links, the build's node cap, doors, situations, solo
     // windows): on the goal line and on the full diagnostics line alike.
     decisionText(worker = {}) {
-        return this.linksText(worker.links) + (worker.nodeCapBuilds === undefined ? '' : ` nodeCap=${worker.nodeCapBuilds} asksDeep=${worker.asksPastDepth} shotFlips=${worker.sourceShotFlips} quietGear=${worker.quietGearBuilds}`) + this.doorsText(worker.buildDoors) + this.situationsText(worker.situations, Situations.counts()) + this.soloWindowText(worker.soloWindow);
+        return this.linksText(worker.links) + (worker.nodeCapBuilds === undefined ? '' : ` nodeCap=${worker.nodeCapBuilds} asksDeep=${worker.asksPastDepth} shotFlips=${worker.sourceShotFlips} quietGear=${worker.quietGearBuilds}`) + this.doorsText(worker.buildDoors) + this.situationsText(worker.situations, Situations.counts());
     },
 
-    // swallowed=<failures>/<sites>: failures main and the cold worker survived since start (FailureLog:
+    // swallowed=<failures>/<sites>: failures main and the economy worker survived since start (FailureLog:
     // a catch that kept its fallback, a lost write, an unhandled rejection), each site's first one
     // logged with its stack; 0/0 when healthy.
-    swallowedText(swallowed = invoke('GameServer/Bot/Population/ColdSimulationCoordinator').failureSnapshot().swallowed) {
+    swallowedText(swallowed = invoke('GameServer/Bot/Population/EconomyCoordinator').failureSnapshot().swallowed) {
         const counts = Object.values(swallowed || {});
         return `swallowed=${counts.reduce((sum, count) => sum + count, 0)}/${counts.length}`;
     },
@@ -189,15 +161,6 @@ const PopulationStatus = {
     packetRefusedText() {
         const refused = PacketFrame.refusals();
         return `packetRefused=${refused.inbound}/${refused.outbound}/${refused.unterminated}`;
-    },
-
-    // huntSteps=<steps per hunting bot-hour>/<rounds per step>: solo hunting steps since the worker
-    // started (ColdSoloWindow); windowEnd: what ended the windows.
-    soloWindowText(w) {
-        if (!w) return '';
-        const rate = w.huntMs > 0 ? (3.6e6 * w.steps / w.huntMs).toFixed(1) : '-';
-        const ended = Object.entries(w.ended || {}).map(([why, count]) => `${why}:${count}`).join(',') || '-';
-        return ` huntSteps=${rate}/${w.steps > 0 ? (w.rounds / w.steps).toFixed(1) : '-'} windowEnd=${ended}`;
     },
 
     // doors=<caller>:<built>:<served>:<left to the step>:<read as held>:<moved down its agenda>: every door since the worker started.
@@ -264,7 +227,8 @@ const PopulationStatus = {
         const jobs = BackgroundJobRegistry.snapshot();
         const pick = (object, keys) => Object.fromEntries(keys.filter(key => object?.[key] !== undefined).map(key => [key, object[key]]));
         return {
-            bots: LifeState.counts(),
+            bots: { hot: invoke('GameServer/Bot/BotManager').sessions.filter(session =>
+                isBotSession(session) && session.actor && !session.populationStaging && session.actor.fetchIsOnline?.() !== false).length },
             players: invoke('GameServer/Bot/Population/PopulationService').realPlayerSessions().length,
             lag: { nowMs: Math.round(Metrics.currentEventLoopLag()), sustainedMs: Math.round(Metrics.sustainedEventLoopLag()) },
             database: { ...pick(database, ['path', 'historyPath', 'pending', 'maxPending', 'failures', 'avgWaitMs', 'avgRunMs', 'operations', 'overBudgetJobs']),
@@ -273,7 +237,6 @@ const PopulationStatus = {
             pathWorkers: pick(paths, ['workers', 'size', 'busy', 'queue', 'companionBusy', 'companionQueue', 'inFlight', 'crashes', 'respawns']),
             geodata: GeodataEngine.storageStats(),
             mainHeap: heapRecord(),
-            safetyRepairs: Metrics.lastSafetyRepairs || null,
             jobs: jobs.enabled === false ? null : { ...pick(jobs, ['registered', 'inFlight']), jobs: Object.fromEntries(Object.entries(jobs.jobs || {})
                 .map(([name, job]) => [name, pick(job, ['inFlight', 'started', 'completed', 'deferred', 'errors', 'lastStartedAt', 'lastCompletedAt'])])) }
         };
@@ -286,20 +249,14 @@ const PopulationStatus = {
         const lag = Math.round(metrics.eventLoop.lagMs);
         const maxLag = Math.round(metrics.eventLoop.maxLagMs);
         const heapMb = metrics.memory?.heapUsed ? Math.round(metrics.memory.heapUsed / 1024 / 1024) : 0;
-        const resolve = metrics.resolve || {};
         const scheduler = metrics.scheduler || {};
         const partyFormation = metrics.partyFormation || {};
         const assembly = invoke('GameServer/Bot/Population/PopulationService').partyAssemblyEvents?.metrics || {};
         const actorPath = metrics.pathfinding?.actor || {};
         const companionPath = metrics.pathfinding?.companion || {};
-        const activationFloor = metrics.activationFloor || {};
-        const coldOwner = metrics.coldOwner || {};
         const stateRetention = metrics.stateRetention || {};
         const partyFormationStages = metrics.partyFormationStages || {};
         const skipReasons = Object.entries(metrics.skippedResolveReasons || {})
-            .map(([reason, count]) => `${reason}:${count}`)
-            .join('|') || 'none';
-        const refusalReasons = Object.entries(metrics.activationRefusalReasons || {})
             .map(([reason, count]) => `${reason}:${count}`)
             .join('|') || 'none';
         const market = MarketTelemetry.snapshot();
@@ -342,15 +299,6 @@ const PopulationStatus = {
             })
             .join('|') || 'none';
         const partyRequiredReasons = Object.entries(counts.partyRequests.requiredReasons || {})
-            .map(([reason, count]) => `${reason}:${count}`)
-            .join('|') || 'none';
-        const activationFloorReasons = Object.entries(activationFloor.reasons || {})
-            .map(([reason, count]) => `${reason}:${count}`)
-            .join('|') || 'none';
-        const coldOwnerLegacyReasons = Object.entries(coldOwner.legacyReasons || {})
-            .map(([reason, count]) => `${reason}:${count}`)
-            .join('|') || 'none';
-        const coldOwnerRejectReasons = Object.entries(coldOwner.rejectReasons || {})
             .map(([reason, count]) => `${reason}:${count}`)
             .join('|') || 'none';
         const stateRetentionPolicyRows = Object.entries(stateRetention.policyRows || {})
@@ -423,7 +371,7 @@ const PopulationStatus = {
             market,
             hotLod,
             hotDispatch,
-            line: `hot=${counts.hot} warm=${counts.warm} cold=${counts.cold} parties=${counts.parties} persisted=${counts.persisted} merchants=${counts.merchants} coldDue=${counts.coldQueue.overdue} coldDueAll=${counts.coldQueue.due} coldDueHigh=${counts.coldQueue.highLevel} coldReplans=${counts.coldQueue.replans} coldDueAge=${Math.round(counts.coldQueue.oldestAgeMs / 1000)}s partyRequests=${counts.partyRequests.total} partyRequired=${counts.partyRequests.required} partyPreferred=${counts.partyRequests.preferred} partyBlocked=${counts.partyRequests.blocked} partyMaxAge=${Math.round(counts.partyRequests.maxAgeMs / 1000)}s partyRequiredReasons=${partyRequiredReasons} marketListings=${market.delta.listingsOpened} marketSpeculative=${market.delta.speculativeListings} marketBuyStores=${market.delta.buyStoresOpened} marketBuys=${market.delta.purchases} marketItems=${market.delta.itemsSold} marketAdena=${market.delta.adenaTraded} dynamicBuyerSales=${market.delta.dynamicBuyerSales} dynamicBuyerItems=${market.delta.dynamicBuyerItems} dynamicBuyerAdena=${market.delta.dynamicBuyerAdena} staticBuyerSales=${market.delta.staticBuyerSales} staticBuyerItems=${market.delta.staticBuyerItems} staticBuyerAdena=${market.delta.staticBuyerAdena} marketNoOffer=${market.delta.noOffer} marketFundingShort=${market.delta.fundingShort} marketSoldOut=${market.delta.soldOut} marketExpired=${market.delta.expired} marketDemandClosed=${market.delta.demandClosed} marketDemandPruned=${market.delta.demandPrunedItems} ticks=${metrics.delta.hotTicks} resolves=${metrics.delta.backgroundResolves} partyResolves=${metrics.delta.partyResolves} combatActions=${metrics.delta.combatActions} skillUses=${metrics.delta.skillUses} heals=${metrics.delta.heals} skipped=${metrics.delta.skippedResolves} skipReasons=${skipReasons} activations=${metrics.delta.activations} activationRefusals=${metrics.delta.activationRefusals || 0} lateInViewActivations=${metrics.delta.lateInViewActivations || 0} lateInViewWalkers=${metrics.delta.lateInViewWalkers || 0} refusalReasons=${refusalReasons} cooldowns=${metrics.delta.cooldowns} partyForms=${metrics.delta.partyFormations} partyRecruits=${metrics.delta.partyRecruits} partyDissolves=${metrics.delta.partyDissolutions} partyFormP95=${partyFormation.p95Ms || 0}ms partyAssembly=${assembly.events || 0}/${assembly.attempts || 0} partyMeetingCut=${assembly.meetingCut || 0} partyFormBudgetStops=${metrics.delta.partyFormationBudgetStops || 0} partyFormDeferrals=${metrics.delta.partyFormationDeferrals || 0} partyFormStages=${Object.entries(partyFormationStages).map(([stage, value]) => `${stage}:${value.p95Ms || 0}`).join('|') || 'none'} dbFlushes=${metrics.delta.dbFlushes} resolveAvg=${resolve.avgMs || 0}ms resolveP95=${resolve.p95Ms || 0}ms schedulerMode=${scheduler.mode || 'unknown'} playerMode=${scheduler.playerMode || 'idle'} realPlayers=${scheduler.realPlayers || 0} connectingPlayers=${scheduler.connectingPlayers || 0} companions=${scheduler.companions || 0} schedulerLag=${scheduler.lagMs || 0}ms backgroundDeferrals=${metrics.delta.backgroundDeferrals || 0} slowResolves=${metrics.delta.slowResolves || 0} actorPath=${actorPath.count || 0}/${actorPath.p95Ms || 0}/${actorPath.maxMs || 0}ms companionPath=${companionPath.count || 0}/${companionPath.p95Ms || 0}/${companionPath.maxMs || 0}ms pathWorkers=${pathWorkers.workers || 0}w/${pathWorkers.busy || 0}b/${pathWorkers.queue || 0}q/${pathWorkers.maxQueue || 0}mq/${pathWorkers.completed || 0}ok/${pathWorkers.errors || 0}err/${pathWorkers.rejected || 0}rej/${pathWorkers.stale || 0}stale ${this.pathPoolText(pathWorkers)} ${this.packetRefusedText()} ${this.swallowedText()} raidAggro=${raidAggro.engagements || 0}/${raidAggro.minionsAlerted || 0} raidMinions=${raidAggro.refills || 0}/${raidAggro.groupVisits || 0}/${raidAggro.removalFeeds || 0} raidIndex=${raidIndex.bosses || 0}b/${raidIndex.minions || 0}m/${raidIndex.rebuilds || 0}r/${raidIndex.objectsScanned || 0}s npcDecay=${npcDecay.scheduled || 0}s/${npcDecay.expired || 0}e/${npcDecay.retries || 0}r/${npcDecay.discarded || 0}d ${this.npcHateText()} heap=${heapMb}MB lag=${lag}ms lagSustained=${Metrics.sustainedEventLoopLag()}ms maxLag=${maxLag}ms`
+            line: `hot=${counts.hot} parties=${counts.parties} persisted=${counts.persisted} merchants=${counts.merchants} partyRequests=${counts.partyRequests.total} partyRequired=${counts.partyRequests.required} partyPreferred=${counts.partyRequests.preferred} partyBlocked=${counts.partyRequests.blocked} partyMaxAge=${Math.round(counts.partyRequests.maxAgeMs / 1000)}s partyRequiredReasons=${partyRequiredReasons} marketListings=${market.delta.listingsOpened} marketSpeculative=${market.delta.speculativeListings} marketBuyStores=${market.delta.buyStoresOpened} marketBuys=${market.delta.purchases} marketItems=${market.delta.itemsSold} marketAdena=${market.delta.adenaTraded} dynamicBuyerSales=${market.delta.dynamicBuyerSales} dynamicBuyerItems=${market.delta.dynamicBuyerItems} dynamicBuyerAdena=${market.delta.dynamicBuyerAdena} staticBuyerSales=${market.delta.staticBuyerSales} staticBuyerItems=${market.delta.staticBuyerItems} staticBuyerAdena=${market.delta.staticBuyerAdena} marketNoOffer=${market.delta.noOffer} marketFundingShort=${market.delta.fundingShort} marketSoldOut=${market.delta.soldOut} marketExpired=${market.delta.expired} marketDemandClosed=${market.delta.demandClosed} marketDemandPruned=${market.delta.demandPrunedItems} ticks=${metrics.delta.hotTicks} combatActions=${metrics.delta.combatActions} skillUses=${metrics.delta.skillUses} heals=${metrics.delta.heals} skipped=${metrics.delta.skippedResolves} skipReasons=${skipReasons} partyForms=${metrics.delta.partyFormations} partyRecruits=${metrics.delta.partyRecruits} partyDissolves=${metrics.delta.partyDissolutions} partyFormP95=${partyFormation.p95Ms || 0}ms partyAssembly=${assembly.events || 0}/${assembly.attempts || 0} partyMeetingCut=${assembly.meetingCut || 0} partyFormBudgetStops=${metrics.delta.partyFormationBudgetStops || 0} partyFormDeferrals=${metrics.delta.partyFormationDeferrals || 0} partyFormStages=${Object.entries(partyFormationStages).map(([stage, value]) => `${stage}:${value.p95Ms || 0}`).join('|') || 'none'} dbFlushes=${metrics.delta.dbFlushes} schedulerMode=${scheduler.mode || 'unknown'} playerMode=${scheduler.playerMode || 'idle'} realPlayers=${scheduler.realPlayers || 0} connectingPlayers=${scheduler.connectingPlayers || 0} companions=${scheduler.companions || 0} schedulerLag=${scheduler.lagMs || 0}ms backgroundDeferrals=${metrics.delta.backgroundDeferrals || 0} slowResolves=${metrics.delta.slowResolves || 0} actorPath=${actorPath.count || 0}/${actorPath.p95Ms || 0}/${actorPath.maxMs || 0}ms companionPath=${companionPath.count || 0}/${companionPath.p95Ms || 0}/${companionPath.maxMs || 0}ms pathWorkers=${pathWorkers.workers || 0}w/${pathWorkers.busy || 0}b/${pathWorkers.queue || 0}q/${pathWorkers.maxQueue || 0}mq/${pathWorkers.completed || 0}ok/${pathWorkers.errors || 0}err/${pathWorkers.rejected || 0}rej/${pathWorkers.stale || 0}stale ${this.pathPoolText(pathWorkers)} ${this.packetRefusedText()} ${this.swallowedText()} raidAggro=${raidAggro.engagements || 0}/${raidAggro.minionsAlerted || 0} raidMinions=${raidAggro.refills || 0}/${raidAggro.groupVisits || 0}/${raidAggro.removalFeeds || 0} raidIndex=${raidIndex.bosses || 0}b/${raidIndex.minions || 0}m/${raidIndex.rebuilds || 0}r/${raidIndex.objectsScanned || 0}s npcDecay=${npcDecay.scheduled || 0}s/${npcDecay.expired || 0}e/${npcDecay.retries || 0}r/${npcDecay.discarded || 0}d ${this.npcHateText()} heap=${heapMb}MB lag=${lag}ms lagSustained=${Metrics.sustainedEventLoopLag()}ms maxLag=${maxLag}ms`
         };
         const missingTotal = require('../Economy/PurchaseFunding').summary().moneyPacketMissing;
         summary.moneyPacketMissing = Math.max(0, missingTotal - lastMoneyPacketMissing);
@@ -434,18 +382,12 @@ const PopulationStatus = {
         summary.improvementDeferred = improvements.improvementDeferred;
         summary.improvementRetired = improvements.improvementRetired;
         summary.planDeferred = Number(invoke('GameServer/Bot/Population/PopulationService').planDeferred || 0);
-        summary.coldBuffSales = invoke('GameServer/Bot/Economy/ColdBuffService').summary();
-        summary.line += ` coldBuffSales=${summary.coldBuffSales.offers}/${summary.coldBuffSales.sold}/${summary.coldBuffSales.dropped}`;
         summary.line += ` improvementDeferred=${summary.improvementDeferred} improvementRetired=${summary.improvementRetired} planDeferred=${summary.planDeferred}`;
-        summary.line += ` floorCandidates=${metrics.delta.activationFloorCandidates || 0} floorAccepted=${metrics.delta.activationFloorAccepted || 0} floorRejected=${metrics.delta.activationFloorRejected || 0} floorGeo=${metrics.delta.activationFloorGeoChecks || 0}/${metrics.delta.activationFloorCacheHits || 0}/${metrics.delta.activationFloorBudgetDeferred || 0} floorP95=${activationFloor.p95Ms || 0}ms floorReasons=${activationFloorReasons} companionWorkers=${pathWorkers.companionBusy || 0}b/${pathWorkers.companionQueue || 0}q lod=${hotLod.population.full}/${hotLod.population.visible}/${hotLod.population.preload} lodTicks=${hotLod.delta.fullTicks || 0}/${hotLod.delta.visibleTicks || 0}/${hotLod.delta.preloadTicks || 0} lodDeferred=${hotLod.delta.deferrals || 0} lodPromotions=${hotLod.delta.promotions || 0} aiP95=${hotLod.tick.p95Ms || 0}ms statusP95=${hotLod.status.p95Ms || 0}ms botPackets=${hotLod.delta.packetBroadcasts || 0}/${hotLod.delta.packetSkips || 0}/${hotLod.delta.packetRecipients || 0} lodStages=${lodSubsystems}`;
         summary.clanFinanceMs = invoke('GameServer/ClanHall/Runtime').financeSummary().p95Ms;
         summary.line += ` clanFinanceMs=${summary.clanFinanceMs}`;
-        summary.safetyRepairs = (Metrics.lastSafetyRepairs || [0, 0, 0]).join('/');
-        summary.line += ` safetyRepairs=${summary.safetyRepairs}`;
         summary.boardReviewWakeups = metrics.delta.boardReviewWakeups || 0;
         summary.line += ` boardReviewWakeups=${summary.boardReviewWakeups}`;
         summary.line += ` hotDispatch=${hotDispatch.depth || 0}/${hotDispatch.urgentDepth || 0}/${hotDispatch.maxDepth || 0} hotDispatchFlow=${hotDispatch.enqueued || 0}/${hotDispatch.completed || 0}/${hotDispatch.coalesced || 0}/${hotDispatch.canceled || 0}/${hotDispatch.errors || 0} hotDispatchWait=${hotDispatch.waitP95Ms || 0}/${hotDispatch.waitMaxMs || 0}ms hotDispatchRun=${hotDispatch.runP95Ms || 0}/${hotDispatch.runMaxMs || 0}ms`;
-        summary.line += ` coldOwner=${metrics.delta.coldOwnerCommitted || 0} coldOwnerRejected=${metrics.delta.coldOwnerRejected || 0} coldOwnerErrors=${metrics.delta.coldOwnerErrors || 0} coldOwnerLegacy=${metrics.delta.coldOwnerLegacyDeferred || 0} legacyConflicts=${metrics.delta.legacyOwnershipConflicts || 0} coldOwnerLegacyReasons=${coldOwnerLegacyReasons} coldOwnerRejectReasons=${coldOwnerRejectReasons} coldOwnerCommitP95=${coldOwner.commit?.p95Ms || 0}ms coldOwnerHandoffs=${metrics.delta.coldOwnerHandoffs || 0} farmCapacity=${farmCapacity.spots}/${farmCapacity.violations}/${farmCapacity.maxReserved}/${farmCapacity.maxExcess} farmWorst=${farmCapacity.worstSpot}:${farmCapacity.worstReserved}/${farmCapacity.worstCapacity} dbQueue=${database.pending || 0}/${database.maxPending || 0} dbSnapshots=${database.snapshots || 0} dbFailures=${database.failures || 0} dbFailureOps=${databaseFailureOps} dbRefusals=${database.refusals || 0} dbRefusalOps=${databaseRefusalOps} dbOverBudget=${databaseOverBudget} dbBusy=${metrics.delta.coldOwnerDbBusy || 0} checkpoint=${checkpoint.ready ? 'ready' : checkpoint.started ? 'starting' : 'stopped'}/${checkpoint.inFlight ? 'busy' : 'idle'} checkpointRuns=${checkpoint.completed || 0}/${checkpoint.skipped || 0}/${checkpoint.busy || 0}/${checkpoint.errors || 0} checkpointP95=${checkpoint.p95Ms || 0}ms checkpointFrames=${checkpoint.frames || 0} checkpointDebt=${checkpointDebt} checkpointWal=${Math.round(Number(checkpointLast.afterBytes || 0) / 1024 / 1024)}MB checkpointResets=${checkpoint.resets || 0}/${checkpoint.resetBusy || 0}/${checkpoint.resetErrors || 0} checkpointRestarts=${checkpoint.restarts || 0}`;
         summary.line += ` stateRetention=${metrics.delta.stateRetentionRuns || 0}/${metrics.delta.stateRetentionRows || 0}/${stateRetention.policy || 'none'} stateRetentionNext=${stateRetention.nextPolicy || 'none'} stateRetentionP95=${stateRetention.p95Ms || 0}ms stateRetentionRows=${stateRetentionPolicyRows} maintenanceRefusals=${maintenanceRefusals} stateRetentionErrors=${metrics.delta.stateRetentionErrors || 0} stateRetentionOverruns=${metrics.delta.stateRetentionOverruns || 0}`;
         summary.line += ` clanSim=${clanSimulation.founder.founderCreated || 0}/${clanSimulation.founder.existingClanJoins || 0}/${clanSimulation.founder.founderBlocked || 0} clanActions=${clanSimulation.actions.claimed || 0}/${clanSimulation.actions.succeeded || 0}/${clanSimulation.actions.failed || 0}/${clanSimulation.actions.queueAgeAvgMs || 0}ms clanActionFlow=${clanSimulation.actions.claimed || 0}/${clanSimulation.actions.resolved || 0}/${clanSimulation.actions.releasedUnstarted || 0}/${clanSimulation.actions.deferred || 0} clanActionQueue=${clanSimulation.actions.queuePending || 0}/${clanSimulation.actions.queueReady || 0}/${clanSimulation.actions.queueRunning || 0}/${Math.round(Number(clanSimulation.actions.queueOldestReadyAgeMs || 0) / 1000)}s clanActionLease=${clanSimulation.actions.leaseRecoveries || 0}/${clanSimulation.actions.releaseConflicts || 0}/${clanSimulation.actions.budgetOverruns || 0} clanActionP95=${clanActionStages} clanActionTypeP95=${clanActionTypeStages} clanActionDeferP95=${clanActionDeferP95}ms clanFounderP95=${clanFounderStages} clanFounderBudget=${clanSimulation.founder.budgetStops || 0}/${clanSimulation.founder.budgetOverruns || 0} clanLevels=${clanSimulation.economy.levelUps || 0} clanDeposits=${clanSimulation.warehouse.depositsApplied || 0} clanGoals=${clanSimulation.goals.activeGoals || 0}/${clanSimulation.goals.replans || 0} clanLlm=${clanSimulation.goals.llm?.requested || 0}/${clanSimulation.goals.llm?.selected || 0}/${clanSimulation.goals.llm?.fallback || 0}/${clanSimulation.goals.llm?.pendingEntries || 0} clanLlmTokens=${clanSimulation.goals.llm?.promptTokensActual || clanSimulation.goals.llm?.promptTokensEstimated || 0}/${clanSimulation.goals.llm?.completionTokens || 0} clanContext=${clanSimulation.goals.context?.builds || 0}/${Math.round(clanSimulation.goals.context?.tokenAvg || 0)}/${clanSimulation.goals.candidates?.cacheHits || 0} clanTitles=${clanSimulation.titles.appliedClans || 0}/${clanSimulation.titles.appliedTitles || 0}/${clanSimulation.titles.llm?.requested || 0}/${clanSimulation.titles.llm?.pendingEntries || 0} clanTitleTokens=${clanSimulation.titles.llm?.promptTokensActual || clanSimulation.titles.llm?.promptTokensEstimated || 0}/${clanSimulation.titles.llm?.completionTokens || 0} clanMarket=${clanSimulation.market.purchases || 0}/${clanSimulation.market.deposited || 0} clanParty=${clanSimulation.party.operationsStarted || 0}/${clanSimulation.party.operationsSucceeded || 0}/${clanSimulation.party.operationsFailed || 0}`;
         summary.line += ` bgGovernor=${governor.mode || 'idle'}/${governor.usedMs || 0}/${governor.capMs || 0}/${Object.keys(governor.resources || {}).length} bgGovernorFlow=${governor.admitted || 0}/${governor.deferred || 0}/${governor.completed || 0}/${governor.overruns || 0} bgGovernorDeferrals=${governorDeferrals}`;
@@ -453,50 +395,23 @@ const PopulationStatus = {
         summary.line += ` clanPlannerWorker=${clanWorker.running ? 'ready' : 'idle'}/${clanWorker.pending || 0}/${clanWorker.completed || 0}/${clanWorker.failures || 0} clanPlannerRunMax=${Math.round(clanWorker.maxRunMs || 0)}ms`;
         summary.line += ` loopDelay=${delay.p95Ms || 0}/${delay.p99Ms || 0}/${delay.maxMs || 0}ms:${delay.windowMs || 0}ms`;
         summary.line += ` bgGovernorJobs=${governorJobs} bgJobs=${backgroundJobs.registered || 0}/${backgroundJobs.inFlight || 0}/${backgroundJobs.tickMs || 0}ms bgJobFlow=${backgroundJobs.due || 0}/${backgroundJobs.started || 0}/${backgroundJobs.completed || 0}/${backgroundJobs.skipped || 0}/${backgroundJobs.deferred || 0}/${backgroundJobs.coalesced || 0}/${backgroundJobs.errors || 0}`;
-        const coldWorker = invoke('GameServer/Bot/Population/ColdSimulationCoordinator').snapshot();
-        const worker = coldWorker.worker || {};
-        const queueHead = worker.queueHead;
-        const workerQueueHead = !queueHead ? 'unknown' : queueHead.kind === 'empty' ? 'empty'
-            : `${queueHead.kind}/${queueHead.current ? 'current' : 'stale'}/${queueHead.overdue ? 'overdue' : 'future'}/${Math.round(queueHead.ageMs / 1000)}s`;
-        const commitQueue = coldWorker.queue || {};
-        summary.coldWorker = coldWorker;
-        const invalidIpcReasons = Object.entries(coldWorker.invalidReasons || {}).map(([reason, count]) => `${reason}:${count}`).join('|') || 'none';
-        // Refused commits by reason and stale_command answers since start (main counts them always).
-        const refusals = coldWorker.refusals || {};
-        const byReason = counts => Object.entries(counts || {}).map(([reason, count]) => `${reason}:${count}`).join('|') || 'none';
-        const commitRefused = byReason(refusals.commitRefused);
-        // Review commands (a far bot's plan, buff, training after its commit) since start, counted always:
-        // answered, ok, refused by reason, skipped by the worker for want of a command slot, steps carried.
-        const reviewCounts = coldWorker.reviews || {};
-        const reviewRefused = Object.entries(reviewCounts.refused || {}).map(([reason, count]) => `refused:${reason}:${count}`).join('|') || 'refused:0';
-        const reviews = `sent:${reviewCounts.sent || 0}|ok:${reviewCounts.ok || 0}|${reviewRefused}|skipped:${worker.reviewsSkipped || 0}`
-            + `|plan:${reviewCounts.plan || 0}|buff:${reviewCounts.buff || 0}|training:${reviewCounts.training || 0}`;
-        const snapshots = coldWorker.snapshots || {};
-        const workerFlushReasons = Object.entries(worker.flushReasons || {})
-            .map(([reason, count]) => `${reason}:${count}`)
-            .join('|') || 'none';
-        const lastSnapshot = snapshots.last || {};
-        const commitStages = Object.entries(commitQueue.stages || {})
-            .map(([stage, values]) => `${stage}:${values.p95Ms || 0}`).join('|') || 'none';
-        // afterCommitSteps=<step>:<p95 ms of that step's sum per flush>, over the flushes where it ran.
-        const afterCommitSteps = Object.entries(commitQueue.afterCommitSteps || {})
-            .map(([step, p95Ms]) => `${step}:${p95Ms}`).join('|') || 'none';
-        const commitTriggers = Object.entries(commitQueue.flushReasons || {})
-            .map(([reason, count]) => `${reason}:${count}`).join('|') || 'none';
-        summary.line += ` heaps=${heapsLine(PopulationStatus.heaps({ coldWorker: worker, history: database.history, checkpoint, pathWorkers }))}`;
-        summary.line += ` commitStages=${commitStages} afterCommitSteps=${afterCommitSteps} commitTriggers=${commitTriggers} commitWindow=${commitQueue.windowFlushes || 0}/${commitQueue.windowDenied || 0}`;
-        // workerFlight=inFlight/dirty/commanding:<oldest command age>/<oldest step age>; workerRecovery=stalled/orphan;
-        // workerNearHeld=hot rows older than their near record, kept out (ColdSimulationKernel nearHeld).
-        summary.line += ` coldWorker=${coldWorker.ready ? 'ready' : coldWorker.started ? 'starting' : 'stopped'}/${coldWorker.heartbeatAgeMs ?? -1}ms workerState=${worker.paused ? 'paused' : 'running'}/${worker.stopping ? 'stopping' : 'active'}/${worker.heap || 0}h workerLimit=${worker.maxInFlight || 0} workerFlow=${worker.selected || 0}/${worker.resolved || 0}/${worker.proposals || 0} workerQueueHead=${workerQueueHead} workerFlight=${worker.inFlight || 0}/${worker.dirty || 0}/${worker.commanding || 0}:${Math.round(Number(worker.commandingAgeMs || 0) / 1000)}s/${Math.round(Number(worker.inFlightAgeMs || 0) / 1000)}s workerPartyCapacity=${worker.partyCapacityBursts || 0}/${worker.partyCapacityDeferrals || 0} workerFlush=${worker.flushes || 0}/${worker.flushRows || 0}/${worker.lastFlushRows || 0}/${worker.maxFlushRows || 0}:${workerFlushReasons} workerRecovery=${worker.stallRecoveries || 0}/${worker.orphanRecoveries || 0} workerNearHeld=${worker.nearHeld || 0} heldAcks=${coldWorker.heldAcks || 0}/${worker.lateAcks || 0} ackState=${coldWorker.ackState?.with || 0}/${coldWorker.ackState?.without || 0}/${worker.ackUnbuilt || 0} workerPayload=${worker.proposalCompactions || 0}/${worker.proposalOversize || 0}/${worker.proposalOversizeRejected || 0} workerLoop=${Math.round(Number(worker.eventLoopLagP95Ms || 0))}/${Math.round(Number(worker.eventLoopLagMaxMs || 0))}ms ${this.workerBusyText()} commitRefused=${commitRefused} staleCommand=${refusals.staleCommand || 0} reviews=${reviews} workerHeap=${Math.round(Number(worker.heapUsed || 0) / 1024 / 1024)}MB workerHeapGc=${worker.heapAfterGc ? Math.round(worker.heapAfterGc / 1024 / 1024) : '-'}/${worker.heapAfterGcMax10 ? Math.round(worker.heapAfterGcMax10 / 1024 / 1024) : '-'}MB workerRestarts=${coldWorker.workerRestarts || 0} economyDecisions=${coldWorker.economyDecisions?.hits || 0}/${coldWorker.economyDecisions?.misses || 0}/${coldWorker.economyDecisions?.held || 0} ipc=${coldWorker.messagesIn || 0}/${coldWorker.messagesOut || 0}/${coldWorker.invalidMessages || 0}/${coldWorker.duplicateMessages || 0} ipcRejects=${invalidIpcReasons} commitQueue=${commitQueue.depth || 0}/${commitQueue.p0 || 0}/${commitQueue.p1 || 0}/${commitQueue.p2 || 0} commitFlow=${commitQueue.committed || 0}/${commitQueue.stale || 0}/${commitQueue.rejected || 0} commitLag=${commitQueue.queueP95Ms || 0}/${commitQueue.oldestMs || 0}ms commitP95=${commitQueue.commitP95Ms || 0}ms commitBusy=${commitQueue.busy || 0}/${commitQueue.retries || 0}`;
-        // workerCaches=s:<memo>/<best>/<income>/<bases>/<cells>:<memoHits>/<memoMisses>:<memoEvictions>/<incomeEvictions>/<baseEvictions>/<resets>:<bestHits>/<bestMisses>:<incomeHits>/<incomeMisses>,k:<kit profile store bots>; counts since worker start
-        // mainKits=<the kit profile store bots of the main thread>
+        const economyWorker = invoke('GameServer/Bot/Population/EconomyCoordinator').snapshot();
+        const worker = economyWorker.worker || {};
+        summary.economyWorker = economyWorker;
+        summary.line += ' heaps=' + heapsLine(PopulationStatus.heaps({ economyWorker: worker }));
+        const invalidIpcReasons = Object.entries(economyWorker.invalidReasons || {}).map(([reason, count]) => `${reason}:${count}`).join('|') || 'none';
+        const snapshots = economyWorker.snapshots || {}, lastSnapshot = snapshots.last || {};
+        summary.line += ` dbOverBudget=${databaseOverBudget} dbFailures=${databaseFailureOps} dbRefusals=${databaseRefusalOps}`
+            + ` checkpointDebt=${checkpointDebt} aiSubsystems=${lodSubsystems}`;
+        summary.line += ' ' + this.goalText({}, economyWorker);
+        summary.line += ' economyWorker=' + (economyWorker.ready ? 'ready' : 'starting') + ' invalid=' + invalidIpcReasons;
         if (worker.caches) {
             const s = worker.caches.spotValue || {};
             summary.line += ` workerCaches=s:${s.memo || 0}/${s.best || 0}/${s.income || 0}/${s.bases || 0}/${s.cells || 0}:${s.memoHits || 0}/${s.memoMisses || 0}:${s.memoEvictions || 0}/${s.incomeEvictions || 0}/${s.baseEvictions || 0}/${s.resets || 0}:${s.bestHits || 0}/${s.bestMisses || 0}:${s.incomeHits || 0}/${s.incomeMisses || 0},k:${worker.caches.kitProfiles || 0}`;
         }
         summary.line += ` mainKits=${ColdCombatProfile.kitStoreSize()}`;
-        summary.line += ` snapshot=${snapshots.dirty || 0}/${snapshots.critical || 0}/${snapshots.inFlight ? 1 : 0} snapshotLast=${lastSnapshot.mode || 'none'}/${lastSnapshot.rows || 0}/${lastSnapshot.pages || 0}/${lastSnapshot.durationMs || 0}ms snapshotRuns=${snapshots.fullRuns || 0}/${snapshots.dirtyRuns || 0}/${snapshots.criticalRuns || 0} snapshotDeferrals=${snapshots.deferrals || 0} snapshotYields=${snapshots.yields || 0}`;
-        summary.line += ` ${this.nearText(coldWorker)}${this.decisionText(worker)}`;
+        summary.line += ' snapshot=' + (snapshots.dirty || 0) + '/' + (lastSnapshot.rows || 0);
+        summary.line += ` ${this.nearText(economyWorker)}${this.decisionText(worker)}`;
         return summary;
     }
 };

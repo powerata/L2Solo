@@ -1,6 +1,6 @@
 const Economy = require('../Bot/Economy/EconomyContext');
 const Events = require('../Bot/AI/DecisionEvents');
-const Coordinator = require('../Bot/Population/ColdSimulationCoordinator');
+const Coordinator = require('../Bot/Population/EconomyCoordinator');
 const Market = require('./Market');
 const Party = require('./Party');
 const ClanRecruitment = require('./ClanRecruitment');

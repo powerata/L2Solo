@@ -11,7 +11,7 @@ const Database = invoke('Database');
 const DataCache = invoke('GameServer/DataCache');
 const Actor = invoke('GameServer/Actor/Actor');
 const Life = invoke('GameServer/Bot/Population/BotLifeState');
-const Coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
+const Coordinator = invoke('GameServer/Bot/Population/EconomyCoordinator');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'l2-near-fact-post-'));
 options.default.Database.path = path.join(dir, 'world.sqlite');
 
@@ -125,7 +125,7 @@ async function run() {
     // Hold the ordinary publisher to reproduce that ordering deterministically.
     const World = invoke('GameServer/World/World');
     const Events = invoke('GameServer/Bot/AI/DecisionEvents');
-    const { ColdSimulationKernel } = require('../src/GameServer/Bot/Population/ColdSimulationKernel');
+    const { EconomyState } = require('../src/GameServer/Bot/Population/EconomyState');
     const originalLookup = World.registeredActorById;
     const originalSend = Coordinator.sendIncrementalEntries;
     const cached = Life.cachedState(id);
@@ -156,19 +156,34 @@ async function run() {
         assert(source.raise?.names.some(entry => entry.name === 'arrived_town'));
 
         const refusals = [];
-        const kernel = new ColdSimulationKernel({ resolveSolo: () => null, emit: (type, payload) => {
+        const projection = new EconomyState({
+            stateSources: invoke('GameServer/World/CharacterStateSources').standalone(),
+            shotIndex: { update() {} }, emit: (type, payload) => {
             if (type === 'command_ack') refusals.push(...payload.results);
             return true;
         } });
-        kernel.prepareMeeting = () => new Promise(() => {});
-        kernel.upsert({ state: structuredClone(cached) });
+        projection.prepareMeeting = () => new Promise(() => {});
+        projection.upsertMany([{ state: structuredClone(cached) }]);
+        const start = Date.now();
+        projection.orderReviewDue(id, true, start);
+        const firstQuote = projection.states.get(id).orderReview.due;
+        assert(firstQuote >= start && firstQuote < start + 60000);
         releasePublication();
         await Coordinator.criticalSnapshotInFlight;
         for (const message of sent) {
-            if (message.type === 'snapshot_page') kernel.upsertMany(structuredClone(message.payload.rows));
-            if (message.type === 'command_request') message.payload.requests.forEach(request => assert(kernel.receiveMeetingPage(request)));
+            if (message.type === 'snapshot_page') projection.upsertMany(structuredClone(message.payload.rows));
+            if (message.type === 'command_request') message.payload.requests.forEach(request => assert(projection.receiveMeetingPage(request)));
         }
-        assert(kernel.commandStartedAt.has(id), 'republication of the same arrival keeps preparation');
+        assert(projection.commandStartedAt.has(id), 'republication of the same arrival keeps preparation');
+        assert.equal(projection.orderReviewDue(id, false, firstQuote - 1), false);
+        assert.equal(projection.orderReviewDue(id, false, firstQuote), true, 'a pending review survives a snapshot');
+        assert.equal(projection.orderReviewDue(id, false, firstQuote + 1), true, 'a cancelled job does not consume the quote');
+        projection.completeOrderReview(id, firstQuote + 1);
+        assert.equal(projection.orderReviewDue(id, true, firstQuote + 2), false, 'a posted order can wake its owner');
+        assert.equal(projection.orderReviewDue(id, false, firstQuote + 60000), false);
+        assert.equal(projection.orderReviewDue(id, false, firstQuote + 60001), true);
+        projection.completeOrderReview(id, firstQuote + 60001);
+        assert.equal(projection.orderReviewDue(id, false, firstQuote + 150000), false, 'no change, no repricing');
         assert.deepEqual(refusals, []);
     } finally {
         releasePublication();
@@ -185,6 +200,19 @@ async function run() {
     await new Promise(resolve => setImmediate(resolve));
     await Coordinator.sendSnapshots(false);
     assert.strictEqual(sent.filter(message => message.type === 'snapshot_page').length, 0, 'a player posts no near fact');
+
+    session.accountId = 'bot_near_1';
+    // A native purchase committed since this session's last decision. A
+    // review can save the decision only together with the durable receipt.
+    const Commit = invoke('GameServer/Bot/Economy/EconomyCommit');
+    const receipt = Commit.completed(Commit.create(Commit.KINDS.npcBuy, 0, Commit.authority(state)), { spent: 5, units: 1 });
+    await Database.execute(["UPDATE bot_life_state SET statsJson = json_set(statsJson, '$.economyCommit', json(?)) WHERE characterId = ?",
+        [JSON.stringify(receipt), id]]);
+    const reviewed = await Life.markHot(session, 'board_purchase_review');
+    assert.deepEqual(reviewed.stats.economyCommit, receipt);
+    assert.deepEqual(session.coldLifeState.stats.economyCommit, receipt);
+    assert.equal(session.coldLifeState.simulation.revision, reviewed.simulation.revision);
+
     console.log('Near fact post: a near bot\'s bag insert reaches the worker with the item and the given spot');
 }
 

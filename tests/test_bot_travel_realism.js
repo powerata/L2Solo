@@ -5,6 +5,7 @@ const nodePath = require('node:path');
 const isolated = require('./helpers/isolatedSocialDatabase')('bot_travel_realism', nodePath.resolve(__dirname, '..'));
 require('./helpers/databaseIsolation');
 require('../src/Global');
+invoke('GameServer/Bot/Population/PopulationConfig').speechLanguage = 'en';
 isolated.assertConfigured(options.default);
 
 const DataCache = invoke('GameServer/DataCache');

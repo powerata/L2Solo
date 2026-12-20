@@ -6,7 +6,7 @@ const Data = invoke('GameServer/DataCache'); Data.init({ validate: false });
 const Combat = invoke('GameServer/Bot/Population/ColdCombatProfile');
 const Gear = invoke('GameServer/Bot/AI/GearAcquisitionPlanner');
 const Shots = invoke('GameServer/Inventory/ShotStock');
-const Native = invoke('GameServer/Bot/Population/BackgroundResolver').combat;
+const Matchup = invoke('GameServer/Bot/AI/BotTargetMatchup');
 const Offense = require('../src/GameServer/Clan/ClanRaidOffense');
 const Forecast = require('../src/GameServer/Bot/Population/RaidCombatAssessment');
 const Estimate = require('../src/GameServer/Clan/ClanRaidEstimate');
@@ -14,7 +14,7 @@ const Life = invoke('GameServer/Bot/Population/BotLifeState');
 const Supply = require('../src/GameServer/Bot/Population/RaidSupplyPolicy');
 Supply.useMarket(require('./helpers/crafterShotBoard').crafterShotMarket());
 const at = Date.now();
-const state = { characterId: 990001, classId: 12, clanId: 77, level: 50, phase: 'cold', activity: 'hunting',
+const state = { characterId: 990001, classId: 12, clanId: 77, level: 50, phase: 'hot', activity: 'hunting',
     stats: { classId: 12, money: [100000000,0,0,0] }, adena: 100000000, inventory: {} };
 const owned = Combat.skillRecordsFromTree(12,50).filter(skill => skill.selfId === 1230);
 assert.equal(owned.length, 1, 'the fixture owns a real learned Prominence rank');
@@ -36,15 +36,14 @@ assert.equal(slow.skillId,1230, 'the native chooser uses only the owned nuke');
 const fastFighter = { ...fighter, profile: { ...profile, castSpd: profile.castSpd * 2 } };
 const fast = Offense.attack(fastFighter,target,10,at);
 assert(fast.dps > slow.dps && fast.casts > slow.casts, 'native cast speed increases DPS and spiritshot use');
-const bothExecutors = Offense.attack(fastFighter,target,10,at,true,true);
-assert(bothExecutors.casts <= fast.casts, 'admission respects the slower cold reuse when it differs');
-assert(bothExecutors.reserveRate >= fast.rate, 'stock still covers faster native hot casts across a handoff');
+assert.equal(fast.reserveRate, fast.rate, 'stock covers the native reuse');
 const reused = Offense.attack({ ...fighter, profile: { ...profile,
     effects: [...profile.effects,{key:'reuse-delay',type:'buff',stats:{mReuseMul:5,mReuseDiv:.5}}] } },target,10,at);
 assert(reused.dps < slow.dps && reused.casts < slow.casts, 'native reuse limits the cast rate');
 const empty = { ...fighter, state: { ...state, vitals: { ...state.vitals, mp: 0 } } };
 const emptyCharged = Offense.attack(empty,target,10,at);
-assert(emptyCharged.dps < slow.dps && !emptyCharged.usesShots, 'an exhausted mage falls back to uncharged melee');
+assert(emptyCharged.dps === 0 && emptyCharged.casts === 0 && emptyCharged.reserveRate === 0,
+    'an exhausted mage contributes no weapon hits and consumes no charges');
 assert.equal(Offense.attack({ ...empty, charged: false },target,10,at).dps,emptyCharged.dps,
     'a spiritshot never doubles the damage of a normal weapon hit');
 const nakedSpellbook = { ...fighter, profile: { ...profile, skills: [] } };
@@ -64,6 +63,24 @@ assert.equal(Offense.attack(necroFighter,target,60,at).skillId,undefined,'a mage
 const withBones = structuredClone(necro);
 withBones.inventory[boneSpell.itemId] = {selfId:boneSpell.itemId,amount:boneSpell.itemCount*2};
 assert.equal(Offense.attack({...necroFighter,state:withBones},target,60,at).casts,2,'actual spell materials cap sustained casting');
+{
+    const bag = structuredClone(withBones);
+    const pair = Matchup.coldProfiles(necroProfile, bag, at);
+    const [attack] = Matchup.channels(pair[0], target);
+    assert.equal(attack.skillId, 1148);
+    assert.equal(attack.damageBudget, 2 * attack.hit, 'the route cannot pay for more Death Spikes than the raid');
+    const before = Matchup.soloVerdictKey(bag, at, true);
+    bag.inventory[boneSpell.itemId].amount = 0;
+    const dry = Matchup.readyProfiles(pair, bag, at);
+    assert.notEqual(Matchup.soloVerdictKey(bag, at, true), before);
+    assert.notEqual(Matchup.profileKey(pair), Matchup.profileKey(dry));
+    assert.equal(Matchup.channels(dry[0], target).length, 0, 'a previous route cannot preserve spent bones');
+    assert.equal(Matchup.channels(pair[0], target)[0].damageBudget, 2 * attack.hit, 'the first read is a snapshot');
+    const support = { ...fighter, state: { ...state, classId: 17, stats: { classId: 17 } },
+        profile: { ...profile, classId: 17, skills: [] } };
+    const forecast = Offense.forRaid([support], at, () => assert.fail('weapon damage for a Prophet'));
+    assert.equal(forecast(support, target, 60).dps, 0);
+}
 const tinyNpc = { ...npc, selfId: 990002, vitals: { ...npc.vitals, maxHp: 1000, revHp: 0 } };
 const offenseFor = Offense.forRaid([fighter],at,Forecast.attack);
 const damage = Forecast.damageEstimate([fighter],tinyNpc,{offenseFor});
@@ -78,19 +95,20 @@ const guardedDamage = Forecast.damageEstimate([fighter],guardedNpc,{offenseFor:(
 assert.equal(guardedDamage.attacks[0].rate,0,'boss actions retain their actual zero shot rate');
 assert.equal(guardedDamage.attacks[0].reserveRate,2,'guard casts still receive a full conservative reserve');
 assert(guardedDamage.attacks[0].usesShots,'a mage casting only on guards must still procure spiritshots');
-const choose = Native.chooseSkill; let reads = 0;
-Native.chooseSkill = (...args) => { reads++; return choose(...args); };
+const choose = Shots.planForState;
+let reads = 0;
+Shots.planForState = (...args) => { reads++; return choose(...args); };
 try {
     const cached = { ...fighter };
     for (const seconds of [1,10,100,720]) Offense.attack(cached,target,seconds,at);
     assert.equal(reads,1,'horizon probes reuse one native action plan per immutable fighter and target');
-} finally { Native.chooseSkill = choose; }
+} finally { Shots.planForState = choose; }
 
 const fixture = require('./fixtures/raid_priority_world.json');
 const members = fixture.expected.map(id => {
     const row = fixture.members.find(member => member.characterId === id);
     return { ...row, characterId:id, classId:row.stats.classId, clanId:77, level:id===2006587?50:row.level,
-        phase:'cold', activity:'hunting', partyId:null, party:{}, adena:100000000,
+        phase:'hot', activity:'hunting', partyId:null, party:{}, adena:100000000,
         inventory:Life.inventorySummaryFromItems(row.items), stats:{...row.stats,clanId:77,money:[100000000,0,0,0],coldCombat:{...row.captured,
             skills:Combat.skillSnapshotsFromRecords(row.skills.map(([selfId,level])=>({selfId,level})))}} };
 });

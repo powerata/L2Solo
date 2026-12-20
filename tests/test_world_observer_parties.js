@@ -29,7 +29,7 @@ try {
     assert.strictEqual(background.party.id, 'autonomous');
 } finally { World.user = originalUser; }
 const PartyState = invoke('GameServer/Bot/Population/BackgroundPartyState');
-PartyState.acceptRow({ partyId: 'row', leaderId: 12, memberIdsJson: '[11,12,13]', status: 'active', statsJson: '{}' });
+PartyState.acceptRow({ partyId: 'row', leaderId: 12, memberIdsJson: '[11,12,13]', status: 'hot', statsJson: '{}' });
 const coldMember = { characterId: 11, name: 'Cold member', level: 20, party: { partyId: 'row', role: 'dps', leaderId: 9 }, stats: { leaderId: 9 } };
 const cold = Observer.compactStateBot(coldMember, new Set(), { characterId: 12, name: 'New leader', stats: {} });
 assert.strictEqual(cold.party.leaderId, 12, 'a cold bot shows the leader of the party row, not its own stale copy');

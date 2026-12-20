@@ -1,5 +1,6 @@
 const assert = require('assert');
 require('../src/Global');
+invoke('GameServer/Bot/Population/PopulationConfig').speechLanguage = 'en';
 
 const BotAgentTools = invoke('GameServer/Bot/AI/BotAgentTools');
 const Item = invoke('GameServer/Item/Item');

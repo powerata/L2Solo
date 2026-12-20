@@ -15,7 +15,7 @@ const path = require('node:path');
 require('../src/Global');
 const Geodata = require('../src/GameServer/Geodata/GeodataEngine');
 const { Worker } = require('node:worker_threads');
-const Protocol = require('../src/GameServer/Bot/Population/ColdSimulationProtocol');
+const Protocol = require('../src/GameServer/Bot/Population/EconomyProtocol');
 const LifeState = invoke('GameServer/Bot/Population/BotLifeState');
 const Policy = require('../src/GameServer/Social/InteractionMemoryPolicy');
 const NPC = 20001;
@@ -377,7 +377,7 @@ invoke('GameServer/DataCache').init();
     const epoch = 'native:room-at-arrival', messages = [];
     let fault;
     const worker = new Worker(wrapper, { eval: true, workerData: { sharedGeodata: Geodata.sharedDescriptor(), workerEpoch: epoch,
-        workerPath: root + '/src/GameServer/Bot/Population/ColdSimulationWorker.js', observer } });
+        workerPath: root + '/src/GameServer/Bot/Population/EconomyWorker.js', observer } });
     try {
         worker.on('message', message => messages.push(message));
         worker.on('error', error => { fault = error; });
@@ -565,7 +565,7 @@ invoke('GameServer/DataCache').init();
         // posts their body facts (BotLifeState.notifyNearFacts) and the next
         // snapshot page brings them into the worker's index, where they count
         // at arrival.
-        const coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
+        const coordinator = invoke('GameServer/Bot/Population/EconomyCoordinator');
         const pages = [];
         Object.assign(coordinator, { workerEpoch: epoch, ready: true, started: true,
             worker: { postMessage: message => {

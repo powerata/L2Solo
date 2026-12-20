@@ -14,7 +14,7 @@
 // Window (before / after a change, on a launcher save):
 //   node scripts/perf.js saves [--saves=<dir>]
 //   node scripts/perf.js prepare [--minutes=60] [--name=<save name>]     (grows a world, saves it)
-//   node scripts/perf.js run --save=<id> [--scenario=cold|hot] [--warmup=5] [--minutes=10] [--diagnostics[=false]] [--keep-world]
+//   node scripts/perf.js run --save=<id> [--scenario=world|hot|script] [--warmup=5] [--minutes=10] [--diagnostics[=false]] [--keep-world]
 //       hot: [--players=1] [--route=<places>] [--route-minutes=3]   (players teleport along the fullest places)
 //       script: --script=tests/e2e/<name>.js   (an end-to-end player scenario; the window ends when it does)
 //   node scripts/perf.js report [<run folder>]
@@ -122,8 +122,8 @@ function printTimeline(flags) {
     let lastFaults = null, lastPageFaults = null;
     const bucket = (iso) => {
         const key = bucketOf(iso, minutes);
-        if (!buckets.has(key)) buckets.set(key, { cpu: {}, heapMb: {}, rssMb: 0, coldDue: 0, workerGcMb: 0, hot: 0, players: 0,
-            dbQueue: 0, walMb: 0, commitQueue: 0, faults: null, mainGcMb: 0, pageFaults: 0, restarts: 0 });
+        if (!buckets.has(key)) buckets.set(key, { cpu: {}, heapMb: {}, rssMb: 0, workerGcMb: 0, hot: 0, players: 0,
+            dbQueue: 0, walMb: 0, faults: null, mainGcMb: 0, pageFaults: 0, restarts: 0 });
         return buckets.get(key);
     };
     for (const line of lines) {
@@ -137,13 +137,11 @@ function printTimeline(flags) {
         } else if (line.type === 'summary') {
             b.rssMb = Math.max(b.rssMb, Math.round((line.main?.memory?.rss || 0) / 1048576));
             for (const [label, heap] of Object.entries(line.heaps || {})) b.heapMb[label] = Math.max(b.heapMb[label] || 0, heap.usedMb);
-            b.coldDue = Math.max(b.coldDue, line.coldQueue?.overdue || 0);
             b.workerGcMb = Math.max(b.workerGcMb, Math.round((line.coordinator?.worker?.heapAfterGc || 0) / 1048576));
             b.hot = Math.max(b.hot, line.vitals?.bots?.hot || 0);
             b.players = Math.max(b.players, line.vitals?.players || 0);
             b.dbQueue = Math.max(b.dbQueue, line.vitals?.database?.pending || 0);
             b.walMb = Math.max(b.walMb, line.files?.walMb || 0);
-            b.commitQueue = Math.max(b.commitQueue, line.coordinator?.queue?.depth || 0);
             // Totals since start: each line adds its difference from the line before (across rows).
             const faults = line.coordinator?.failures?.workerFaults;
             if (Number.isFinite(faults)) {
@@ -171,8 +169,8 @@ function printTimeline(flags) {
             return c ? `${t}=${pct(c.busy, c.ms)}/${pct(c.gc, c.ms)}/${Math.round(c.longest)}/${c.long}` : null;
         }).filter(Boolean).join(' ');
         const heaps = Object.entries(b.heapMb).map(([label, used]) => `${label}:${used}`).join(' ');
-        console.log(`${time(key)}  ${cpu}  hot=${b.hot} players=${b.players} rss=${b.rssMb} mainGc=${b.mainGcMb} coldGc=${b.workerGcMb}`
-            + ` coldDue=${b.coldDue} dbQ=${b.dbQueue} wal=${b.walMb} commitQ=${b.commitQueue} faults=${b.faults === null ? '-' : b.faults}`
+        console.log(`${time(key)}  ${cpu}  hot=${b.hot} players=${b.players} rss=${b.rssMb} mainGc=${b.mainGcMb} economyGc=${b.workerGcMb}`
+            + ` dbQ=${b.dbQueue} wal=${b.walMb} faults=${b.faults === null ? '-' : b.faults}`
             + ` pf=${b.pageFaults}${b.restarts ? ` restarts=${b.restarts}` : ''}  heap ${heaps}`);
     }
 }

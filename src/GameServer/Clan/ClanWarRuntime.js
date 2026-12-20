@@ -46,11 +46,13 @@ const combatAt = (a, b) => combatTimes.get(Rules.pairKey(a, b)) || 0;
 function announce(row, requesterId) {
     const Clans = invoke('GameServer/Clan/ClanService'), Response = invoke('GameServer/Network/Response');
     const a = Clans.findById(row.fromClanId), b = Clans.findById(row.toClanId);
-    const text = `${a?.name || row.fromClanId} has ${row.active ? 'declared' : 'withdrawn'} war ${row.active ? 'on' : 'against'} ${b?.name || row.toClanId}.`;
+    const { speech } = require('../Bot/AI/BotSpeechLanguage');
+    const text = speech(row.active ? '{0} has declared war on {1}.' : '{0} has withdrawn war against {1}.',
+        a?.name || row.fromClanId, b?.name || row.toClanId);
     const requester = requesterId && row.active && Clans.findById(requesterId);
     const ally = requester && a?.allyId > 0 && requester.allyId === a.allyId && requester !== a && requester !== b ? requester : null;
     for (const clan of [a, b, ally].filter(Boolean)) for (const session of Clans.onlineSessions(clan)) {
-        const message = ally && clan !== b ? `${ally.name} requested help from the alliance. ${text}` : text;
+        const message = ally && clan !== b ? speech('{0} requested help from the alliance. {1}', ally.name, text) : text;
         if (session.actor) session.dataSendToMe(Response.speak(session.actor, { kind: 10, text: message }));
     }
     // Relation masks belong to the viewer. Send each visible pair its own packet.

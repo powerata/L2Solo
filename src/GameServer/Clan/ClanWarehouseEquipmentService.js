@@ -91,6 +91,17 @@ function fitsBag(actor, plan, stock) {
     return true;
 }
 
+async function exchangeLive(request) {
+    const { characterId, clanId } = request;
+    const session = sessionFor(characterId);
+    if (!available(session, clanId)) return { ok: false, code: 'waiting_member' };
+    const actor = session.actor;
+    return LifeState.applyClanWarehouseExchange({ ...request, expectedPhase: 'hot',
+        validateLive: (current, persisted, plan, stockItem) => sessionFor(characterId) === session
+            && liveCheck(session, actor, clanId, current, persisted, plan) && (!plan.setId || fitsBag(actor, plan, stockItem))
+    }, result => publish(session, result));
+}
+
 async function claim(session, clanId, offer) {
     const actor = session.actor;
     const result = await Database.exchangeClanWarehouseEquipment({
@@ -107,34 +118,6 @@ async function claim(session, clanId, offer) {
     return result;
 }
 
-function coldAvailable(characterId) {
-    const population = invoke('GameServer/Bot/Population/PopulationService');
-    const coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
-    return !population.resolving && !population.partyFormationRunning
-        && !coordinator.commandInflight.has(Number(characterId));
-}
-
-async function exchangeCold(request) {
-    const coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
-    const owner = invoke('GameServer/Bot/Population/ColdSimulationOwner');
-    // Fence and flush any worker proposal before changing the physical gear.
-    // The member keeps its party; the new revision invalidates stale proposals.
-    try {
-        const fence = await coordinator.fenceBot(request.characterId);
-        if (!fence.ok || !coldAvailable(request.characterId)) return { ok: false, code: 'member_busy' };
-        const state = await LifeState.findByCharacterId(request.characterId);
-        const handoff = await owner.handoffToMain(state, { allowParty: true, allowLifecycle: true });
-        if (!handoff.ok) return { ok: false, code: 'member_busy' };
-        return await LifeState.applyClanWarehouseExchange({ ...request, validateCold: () => coldAvailable(request.characterId) });
-    } finally {
-        const current = LifeState.cachedState(request.characterId);
-        if (current?.phase === 'cold') await coordinator.acceptColdState(current);
-    }
-}
-
-// Compare the entire clan before committing a copy. Only a handful of finalists
-// get a detailed combat profile. A returned item can improve one other member;
-// its own successor will be considered after the physical exchange.
 function rankSet(clan, roster, anchor, offers, available, orderedId) {
     const candidates = [];
     for (const set of Sets.setsFor(anchor.selfId)) {
@@ -228,7 +211,6 @@ async function settle(clanId) {
         WHERE clanId=? AND receivedId IS NOT NULL`, [clanId]], 'clan-gear:arrivals');
     for (const job of jobs) {
         const receipt = await Database.finishClanGearCommission(job.characterId, job.receivedId, (phase, item) => {
-            if (phase === 'cold') return coldAvailable(job.characterId);
             const s = sessionFor(job.characterId);
             return phase === 'hot' && available(s, clanId) && s.actor.backpack.fetchItems().some(row => row.fetchId() === item.id);
         });
@@ -261,7 +243,7 @@ async function rosterFor(clan) {
         member.characterId = member.id;
         member.stats = member.isPlayer ? {} : { ...Goals.memberStats(member.id, member.statsJson, member.mindJson) };
         if (Identity.isStaticService(member)) continue;
-        const session = member.phase === 'cold' ? null : sessionFor(member.id);
+        const session = sessionFor(member.id);
         const physical = byId.get(member.id) || [];
         const inventory = session?.actor?.backpack ? liveRows(session.actor) : physical;
         member.inventory = LifeState.inventorySummaryFromItems(inventory);
@@ -322,19 +304,12 @@ async function resolve(clanId, options) {
             }
             continue;
         }
-        if (member.phase === 'hot' ? !available(session, clanId)
-            : !['hunting', 'resting', 'grouped'].includes(member.activity) || !coldAvailable(id)) {
+        if (member.phase !== 'hot' || !available(session, clanId)) {
             pending = true;
             continue;
         }
-        const actor = session?.actor;
-        const request = { clanId, characterId: id, warehouseId: parts[0].warehouseId, expectedPhase: member.phase, reason,
-            setId: fit.setId, warehouseIds, productId: parts[0].selfId,
-            validateLive: (current, persisted, plan, stockItem) => sessionFor(id) === session
-                && liveCheck(session, actor, clanId, current, persisted, plan) && (!plan.setId || fitsBag(actor, plan, stockItem)) };
-        const result = member.phase === 'hot'
-            ? await LifeState.applyClanWarehouseExchange(request, r => publish(session, r))
-            : await exchangeCold(request);
+        const result = await exchangeLive({ clanId, characterId: id, warehouseId: parts[0].warehouseId, reason,
+            setId: fit.setId, warehouseIds, productId: parts[0].selfId });
         if (result.ok) {
             exchanged++;
             for (const key of warehouseIds) committed.add(key);
@@ -358,4 +333,4 @@ function resolveClan(clanId, options = {}) {
     return work;
 }
 
-module.exports = { resolveClan, available, publish, publishReturn, claim, rank, settle, liveRows, exchangeCold, rosterFor };
+module.exports = { resolveClan, exchangeLive, available, publish, publishReturn, claim, rank, settle, liveRows, rosterFor };

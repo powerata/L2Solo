@@ -71,7 +71,7 @@ function installSets(db) {
     }
 }
 
-function create({ all, one, write, enqueue, inTransaction, now, coldSimulationRow, jsonObject, bagRevisionSet, InventorySummary }) {
+function create({ all, one, write, enqueue, inTransaction, now, lifeRowUnsafe, jsonObject, bagRevisionSet, InventorySummary }) {
     function revision(clanId, at) {
         const sim = one('SELECT stateJson FROM clan_simulation_clans WHERE clanId=?', [clanId]);
         const state = jsonObject(sim?.stateJson);
@@ -108,7 +108,7 @@ function create({ all, one, write, enqueue, inTransaction, now, coldSimulationRo
     // Only replace the affected inventory entries. A background member can have
     // unmaterialized loot or a pending town visit unrelated to this exchange.
     function sync(id, changed, event, at) {
-        const life = coldSimulationRow(id);
+        const life = lifeRowUnsafe(id);
         if (!life) return null;
         const Life = invoke('GameServer/Bot/Population/BotLifeState');
         const inventory = InventorySummary.read(life.inventorySummary);
@@ -128,7 +128,7 @@ function create({ all, one, write, enqueue, inTransaction, now, coldSimulationRo
         write(`UPDATE bot_life_state SET inventorySummary=?, ` + bagRevisionSet('?') + `, statsJson=?,
             simulationRevision=simulationRevision+1, updatedAt=? WHERE characterId=?`,
         [summary, summary, JSON.stringify(stats), at, id]);
-        return coldSimulationRow(id);
+        return lifeRowUnsafe(id);
     }
 
     function release(offer) {
@@ -236,7 +236,7 @@ function create({ all, one, write, enqueue, inTransaction, now, coldSimulationRo
                     write('DELETE FROM clan_gear_commissions WHERE characterId=?', [id]);
                     return null;
                 }
-                const life = coldSimulationRow(id);
+                const life = lifeRowUnsafe(id);
                 if (!life || !ready(life.phase, item)) return null;
                 const at = now();
                 // A purchase may arrive in the buyer's bag before the next

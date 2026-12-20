@@ -1,3 +1,4 @@
+process.env.BOT_GLOBAL_MARKET = 'false'; // Local bot store titles and visibility packets.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -313,8 +314,8 @@ function sessionFor(accountId, row, items) {
     console.log('AFK trade service checks passed');
 })().catch(async (error) => {
     console.error(error);
-    try { AfkTrade._resetForTests(); } catch (_) {}
-    try { await Database.close(); } catch (_) {}
+    try { AfkTrade._resetForTests(); } catch (cleanupError) { console.error(cleanupError); }
+    try { await Database.close(); } catch (cleanupError) { console.error(cleanupError); }
     clean();
     process.exitCode = 1;
 });

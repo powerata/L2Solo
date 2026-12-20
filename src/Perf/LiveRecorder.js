@@ -44,7 +44,7 @@ function settings(config = {}) {
     return {
         live: config.live === true || config.live === 'true',
         dir: path.resolve(ROOT, String(config.dir || 'tmp/perf/live')),
-        cpuThreads: String(config.cpuThreads ?? 'main,l2node-cold-simulation').split(',').map(s => s.trim()).filter(Boolean),
+        cpuThreads: String(config.cpuThreads ?? 'main,l2node-economy').split(',').map(s => s.trim()).filter(Boolean),
         cpuChunkSeconds: number(config.cpuChunkSeconds, 60, 1),
         longTurnMs: number(config.longTurnMs, 50, 1),
         // 0 keeps every chunk (window runs add up the whole window).
@@ -52,7 +52,7 @@ function settings(config = {}) {
         // Raw chunks kept per day: the worst (longest busy run) ones, and every captured one; a spike at
         // 3 a.m. outlives a busy afternoon.
         keepProfilesPerDay: number(config.keepProfilesPerDay, 100, 0),
-        heapThreads: String(config.heapThreads ?? 'main,l2node-cold-simulation').split(',').map(s => s.trim()).filter(Boolean),
+        heapThreads: String(config.heapThreads ?? 'main,l2node-economy').split(',').map(s => s.trim()).filter(Boolean),
         heapSampleKb: number(config.heapSampleKb, 128, 1),
         heapEveryMinutes: number(config.heapEveryMinutes, 60, 1),
         keepHeapProfiles: number(config.keepHeapProfiles, 100, 2),
@@ -99,7 +99,7 @@ class LiveRecorder {
             this.heaped = new Map();
             this.profiles = [];
             this.eluMarks = new Map();
-            // Main's heap after major GC (WorkerHeapTelemetry), as the cold worker already has it, and
+            // Main's heap after major GC (WorkerHeapTelemetry), as the economy worker already has it, and
             // main's GC pauses by kind.
             this.heapWindow = invoke('GameServer/Bot/Population/WorkerHeapTelemetry').observe({ pauses: true });
             this.handlers = new Map();
@@ -443,16 +443,14 @@ class LiveRecorder {
         const began = performance.now();
         const cpu = process.cpuUsage(this.cpuMark);
         this.cpuMark = process.cpuUsage();
-        // The console line repeats the object as text; coldQueue goes to its own field. Main's busy
+        // The console line repeats the object as text. Main's busy
         // share is in the cpu lines (the profile), not a second event-loop utilization window.
         const population = { ...summary };
         delete population.line;
-        delete population.coldQueue;
         const record = { type: 'summary', t: new Date().toISOString(), reason,
             main: { memory: process.memoryUsage(),
                 processCpuMs: { user: Math.round(cpu.user / 1000), system: Math.round(cpu.system / 1000) },
                 gc: this.heapWindow.pauses() },
-            coldQueue: summary?.coldQueue || null,
             coordinator: coordinatorSnapshot ? coordinatorSnapshot() : null,
             vitals: this.vitals(vitals),
             population: summary?.enabled === false ? null : population,

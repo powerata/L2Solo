@@ -87,7 +87,7 @@ function* prepareNative(state, economy, options) {
     // before a showcase or another craft can advertise the paid scroll.
     const wanted = state.stats?.shotRecipeDemand;
     const recipe = wanted && invoke('GameServer/Items/C4RecipeItems').resolveByRecipeId(Number(wanted.recipeId));
-    if (state.phase === 'cold' && !['dead', 'resting', 'traveling', 'crafting'].includes(state.activity)
+    if (state.phase === 'hot' && !['dead', 'resting', 'traveling', 'crafting'].includes(state.activity)
         && !state.stats?.tradeMeeting && !state.incomingPending
         && recipe && Shots.SHOT_RECIPE_ITEM_IDS.has(Number(recipe.recipeItemId))
         && Number(recipe.recipeItemId) === Number(wanted.itemId)
@@ -214,7 +214,7 @@ function* prepareNative(state, economy, options) {
                 if (Diagnostics.active()) Diagnostics.count('economy_plan', 'deferred', unprepared);
             }
         }
-        plan.travel = start?.travel || null;
+        plan.travel = options.live ? null : start?.travel || null;
         // The native activity selected the priority. A buy may replace a sale
         // shop; ordinary surplus listings cannot evict a standing buy shop.
         // A served step's bids are the held ones.
@@ -227,7 +227,7 @@ function* prepareNative(state, economy, options) {
         // A town visit's plan carries the craft step the visit selected (a crafter crafts
         // in town from what it brought), else the one its held decision prepared.
         const selected = options.visit && !Object.hasOwn(options, 'preparedCraft') ? heldCraft(economy) : options.preparedCraft;
-        const shot = options.build ? null : options.visit && !Object.hasOwn(options, 'preparedCraft') ? heldCraft(economy) && economy.shot
+        const shot = options.live || options.build ? null : options.visit && !Object.hasOwn(options, 'preparedCraft') ? heldCraft(economy) && economy.shot
             : decideShot(state, economy, { ...options, ownLines: own });
         // A prepared recipe bid already performs this seek. Rewriting its
         // durable series first would move the native revision and discard

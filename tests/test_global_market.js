@@ -13,14 +13,59 @@ const Afk = invoke('GameServer/AfkTrade/AfkTradeService');
 const Rules = invoke('GameServer/AfkTrade/BoardRules');
 const Market = invoke('GameServer/Bot/Economy/MarketOpportunity');
 const Query = invoke('GameServer/Bot/Economy/OfferQuery');
-const Seeder = invoke('GameServer/Bot/Population/GeneratedColdSeeder');
+const Seeder = invoke('GameServer/Bot/Population/PopulationSeeder');
 const Life = invoke('GameServer/Bot/Population/BotLifeState');
+const Places = invoke('GameServer/Bot/Economy/ShopPlaces');
 const seller = 9211, buyer = 9212, coal = 1870;
 const amount = async (id, item) => Native.amount(await Database.fetchItems(id), item);
 const bid = count => ({ storeType: Afk.BUY, town: 'Dion', title: 'Coal',
     lines: [{ selfId: coal, count, price: 101, name: 'Coal', enchant: 0, stackable: true }] });
 const change = (record, count) => Afk.replaceBotRecords(buyer, 'buy_ad', [bid(count)],
     { expected: { [record.id]: record.revision } });
+
+async function boardOnlyShops() {
+    const town = 'Elven Village';
+    const [spot, other] = Places.places(town);
+    const free = Places.freeCount(town);
+    const viewer = { actor: { fetchIsOnline: () => true, fetchLocX: () => spot.locX, fetchLocY: () => spot.locY },
+        dataSendToMe() { assert.fail('a bot shop sent a world packet'); } };
+    const object = (await Database.fetchItems(seller)).find(row => row.selfId === coal);
+    const sell = await Afk.publishBot(seller, { ...bid(5), storeType: Afk.SELL, town, ...spot,
+        lines: [{ ...bid(5).lines[0], objectId: object.id }] });
+    const buy = await Afk.publishBot(buyer, { ...bid(2), town, ...other });
+    const check = () => {
+        assert.equal(Afk.refreshVisibility(viewer), 0);
+        assert.equal(Places.freeCount(town), free);
+        for (const shop of [sell, buy]) {
+            assert.equal(Afk.findOwnerProjection(shop.ownerId), null);
+            assert.equal(Afk.findOwnerShop(shop.ownerId).id, shop.id);
+            const [offer] = Afk.offers(coal, shop.storeType, { town: 'Dion' });
+            assert.equal(offer.projection, null);
+            assert.equal(offer.session, null);
+            assert.equal(offer.store.shopId, shop.id);
+        }
+    };
+    check();
+    await Afk.repriceBot(seller, sell.lines[0].id, 100, sell.revision);
+    check();
+    await Afk._resetForTests();
+    await Afk.init();
+    check();
+    const offer = Market.bestOffer(coal, { town: 'Dion', buyerCharacterId: buyer });
+    assert.equal(offer.recordId, sell.id);
+    assert.equal(offer.price, 100);
+    await Afk.buyFromShop(buyer, offer.store, coal, 1, { expectedRevision: offer.revision });
+    assert.equal(Afk.findOwnerShop(seller).lines[0].count, 4);
+    check();
+    await Afk.stop(seller);
+    await Afk.stop(buyer);
+    assert.equal(Afk.findOwnerShop(seller), null);
+    assert.equal(Afk.findOwnerShop(buyer), null);
+    assert.equal(Afk.offers(coal, Afk.SELL).length, 0);
+    assert.equal(Afk.offers(coal, Afk.BUY).length, 0);
+    assert.equal(await amount(seller, coal), 15);
+    assert.equal(await amount(buyer, 57), 8991);
+}
 
 async function run() {
     Data.init();
@@ -98,6 +143,7 @@ async function run() {
     assert.equal(await amount(seller, coal), 16);
     assert.equal(Afk.offers(coal, Afk.BUY).length, 0);
     assert.equal(await amount(seller, 57) + await amount(buyer, 57) + 45, 10000);
+    await boardOnlyShops();
     console.log('Global bot orders, travel, reservations, fees, restart and cancellation passed');
 }
 run().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {

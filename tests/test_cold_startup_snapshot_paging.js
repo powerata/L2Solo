@@ -6,8 +6,8 @@ const DataCache = invoke('GameServer/DataCache');
 DataCache.init();
 const LifeState = invoke('GameServer/Bot/Population/BotLifeState');
 const SpotProfiles = invoke('GameServer/Bot/Population/SpotProfiles');
-const { ColdSimulationCoordinator, npcPlanningCatalogRows } = require('../src/GameServer/Bot/Population/ColdSimulationCoordinator');
-const Protocol = require('../src/GameServer/Bot/Population/ColdSimulationProtocol');
+const { EconomyCoordinator, npcPlanningCatalogRows } = require('../src/GameServer/Bot/Population/EconomyCoordinator');
+const Protocol = require('../src/GameServer/Bot/Population/EconomyProtocol');
 const Memory = invoke('GameServer/Social/InteractionMemoryRuntime');
 const Policy = require('../src/GameServer/Social/InteractionMemoryPolicy');
 const ClanSocial = invoke('GameServer/Clan/ClanSocialRuntime');
@@ -15,7 +15,7 @@ Memory.repository = { loadMany: async ids => ids.map(Policy.empty) };
 ClanSocial.refresh = async () => {};
 
 function coordinatorWithWorker() {
-    const coordinator = new ColdSimulationCoordinator();
+    const coordinator = new EconomyCoordinator();
     const messages = [];
     coordinator.worker = { postMessage: message => messages.push(message) };
     coordinator.workerEpoch = 'startup-test';
@@ -32,7 +32,7 @@ function coordinatorWithWorker() {
     {
         const Catalog = require('../src/GameServer/Bot/Population/ColdNpcPlanningCatalog');
         const Gear = invoke('GameServer/Bot/AI/GearAcquisitionPlanner');
-        const { npcPlanningLookup } = require('../src/GameServer/Bot/Population/ColdSimulationCoordinator');
+        const { npcPlanningLookup } = require('../src/GameServer/Bot/Population/EconomyCoordinator');
         const warrior = { characterId: 9400010, level: 20, adena: 1000000, stats: { classId: 1 },
             inventory: {
                 2: { selfId: 2, amount: 1, equipped: true, equippedSlots: [7], slot: 7 },

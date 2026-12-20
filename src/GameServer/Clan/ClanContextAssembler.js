@@ -191,7 +191,7 @@ function clanSnapshot(clan = {}, planning = null) {
         level: number(clan.level),
         revision: number(clan.state?.updatedAt),
         members: members.length,
-        available: members.filter((member) => member.phase === 'cold' && !member.partyId).length,
+        available: members.filter((member) => member.phase === 'hot' && !member.partyId).length,
         roles,
         levels: levels.length ? {
             min: Math.min(...levels),

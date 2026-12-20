@@ -1,6 +1,6 @@
 'use strict';
 const assert = require('node:assert/strict');
-const Protocol = require('../src/GameServer/Bot/Population/ColdSimulationProtocol');
+const Protocol = require('../src/GameServer/Bot/Population/EconomyProtocol');
 const { create } = require('../src/GameServer/Bot/Economy/EconomyDiagnostics');
 const on = create({ config: { developerDiagnostics: true } });
 const off = create({ config: { developerDiagnostics: false } });

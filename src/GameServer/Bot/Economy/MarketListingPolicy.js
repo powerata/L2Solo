@@ -108,7 +108,7 @@ function traderContext(state, options = {}) {
 function cardTraderContext(state, options = {}) {
     const persona = BotPersona.of(state), packet = state.stats?.money;
     // lazy: worker the coordinator's accepted decisions live on main only
-    const prepared = invoke('GameServer/Bot/Population/ColdSimulationCoordinator').economyDecisions.decided?.(state);
+    const prepared = invoke('GameServer/Bot/Population/EconomyCoordinator').economyDecisions.decided?.(state);
     const worth = id => ColdEconomyDecision.preparedCardWorth(prepared,
         id, state, Number(Packet.moneyPrice(packet)), persona?.understanding, KnowledgeLearning.knowledgeEnabled());
     return MarketPricing.traderContext(state, {

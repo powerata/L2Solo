@@ -69,7 +69,7 @@ async function main() {
     await sql(`INSERT INTO clan_simulation_clans(clanId,mode,stateJson,createdAt,updatedAt)
         VALUES(31,'autonomous','{"mode":"autonomous","updatedAt":1}',1,1)`);
     await sql(`INSERT INTO bot_life_state(characterId,accountName,characterName,level,activity,phase,inventorySummary,statsJson,updatedAt)
-        VALUES (1,'bot_guard','Knight',45,'hunting','cold','{}','{"classId":4,"clanId":31}',1)`);
+        VALUES (1,'bot_guard','Knight',45,'hunting','hot','{}','{"classId":4,"clanId":31}',1)`);
     await Life.init();
     const backpack = new Backpack(Array.from({ length: 16 }, () => ({})));
     const actor = { backpack, fetchId: () => 2, fetchClanId: () => 31, fetchClassId: () => 12, fetchLevel: () => 45,

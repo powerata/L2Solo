@@ -3,13 +3,8 @@
 const { performance } = require('perf_hooks');
 
 // The players of a window run (scripts/perf/window.js sets L2NODE_PERF_SCENARIO):
-// - hot: players stand where the most cold bots hunt, and the population's own activation heats the
-//   crowd around them (activateNearPlayers counts these sessions as real players: not a BotSession,
-//   account not bot_*). The bots become hot by the path a real player causes; nothing here ticks them.
-//   L2NODE_PERF_PLAYERS players, each at another of the fullest places (two activation radii apart, so
-//   their crowds do not merge); L2NODE_PERF_ROUTE places on a route, every L2NODE_PERF_ROUTE_MINUTES
-//   each player teleports (the gatekeeper's teleport, then Appeared) to the next one, so crowds cool
-//   behind them and heat ahead: the cold <-> hot transitions a moving player causes.
+// - hot: place the players next to the largest clusters of live hunters.
+//   L2NODE_PERF_ROUTE and L2NODE_PERF_ROUTE_MINUTES move them between clusters.
 // - script: an end-to-end scenario (src/Perf/PlayerScript) plays the player(s), started by the
 //   runner's "script" request when the window opens.
 // A player is the server's own Session on a socket that only counts what is written to it, logged in
@@ -40,13 +35,13 @@ function countingSocket() {
         on() { return this; }, once() { return this; }, end() {}, destroy() { this.destroyed = true; }, setNoDelay() {} };
 }
 
-// The fullest cells of cold hunting bots, fullest first, each at least `apart` from the ones taken;
+// The fullest cells of live hunting bots, fullest first, each at least `apart` from the ones taken;
 // a place is a bot's own location in its cell (a point on walkable ground).
 function crowdLocations(states, count = 1, apart = 0) {
     const cells = new Map();
     for (const state of states) {
         const loc = state.loc;
-        if (state.phase !== 'cold' || state.activity !== 'hunting' || !Number.isFinite(Number(loc?.locX))) continue;
+        if (state.phase !== 'hot' || state.activity !== 'hunting' || !Number.isFinite(Number(loc?.locX))) continue;
         const key = `${Math.floor(loc.locX / CELL)}:${Math.floor(loc.locY / CELL)}`;
         const cell = cells.get(key) || { count: 0, loc };
         cell.count += 1;
@@ -85,23 +80,25 @@ const HotCrowd = {
             invoke('Perf/LiveRecorder').on('script', () => this.loggedIn.then(() => invoke('Perf/PlayerScript').run(this.script, this.clients)));
         }
         const timer = setInterval(() => {
-            const Coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
-            if (!Coordinator.ready || !Coordinator.snapshotsLoaded) return;
+            const Coordinator = invoke('GameServer/Bot/Population/EconomyCoordinator');
+            const loader = invoke('GameServer/Bot/Population/PopulationService').populationLoader;
+            if (!Coordinator.ready || !Coordinator.snapshotsLoaded || (loader && !loader.ready)) return;
             clearInterval(timer);
             this.place().catch(error => utils.infoWarn('Perf', 'players: %s', error.message)).finally(() => this.onLoggedIn());
         }, 1000);
     },
 
     async place() {
-        const LifeState = invoke('GameServer/Bot/Population/BotLifeState');
-        const Config = invoke('GameServer/Bot/Population/PopulationConfig');
+        const hunters = invoke('GameServer/Bot/BotManager').sessions.filter(s => s.actor).map(s => ({
+            phase: 'hot', activity: s.plan,
+            loc: { locX: s.actor.fetchLocX(), locY: s.actor.fetchLocY(), locZ: s.actor.fetchLocZ() }
+        }));
         const own = this.script?.place?.() || null;
-        this.stops = own ? [own] : crowdLocations(LifeState.everyState(), Math.max(this.count, this.routeStops),
-            2 * Number(Config.activationRadius));
-        if (!this.stops.length) throw new Error('no cold hunting bot to stand by');
+        this.stops = own ? [own] : crowdLocations(hunters, Math.max(this.count, this.routeStops), 2 * CELL);
+        if (!this.stops.length) throw new Error('no live hunting bot to stand by');
         utils.infoSuccess('Perf', '%s: %d player(s), %d place(s)%s: %s', this.script ? `script ${this.script.name}` : 'hot scenario',
             this.count, this.stops.length, this.routeStops ? `, moving every ${this.routeMs / 60000} min` : '',
-            this.stops.map(stop => `${stop.locX},${stop.locY}${stop.bots ? ` (${stop.bots} cold hunters)` : ''}`).join('; '));
+            this.stops.map(stop => `${stop.locX},${stop.locY}${stop.bots ? ` (${stop.bots} live hunters)` : ''}`).join('; '));
         this.step = 0;
         const Session = invoke('GameServer/Session');
         const { PlayerClient } = require('./PlayerClient');

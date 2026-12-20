@@ -19,11 +19,11 @@ async function main() {
     const second = {};
     Dispatcher.enqueue(first, () => {
         order.push('actor-1');
-        setTimeout(() => order.push('player-timer'), 0);
+        setImmediate(() => order.push('player-callback'));
     });
     Dispatcher.enqueue(second, () => order.push('actor-2'));
     await wait(20);
-    assert.deepStrictEqual(order, ['actor-1', 'player-timer', 'actor-2'], 'dispatcher must yield to timers between actors');
+    assert.deepStrictEqual(order, ['actor-1', 'player-callback', 'actor-2'], 'dispatcher must yield to other callbacks between actors');
 
     Dispatcher.resetForTest();
     let duplicateRuns = 0;

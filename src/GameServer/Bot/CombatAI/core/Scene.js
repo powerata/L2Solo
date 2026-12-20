@@ -62,6 +62,18 @@ function condition(scene, unit) {
         mainCost: spell ? manaCost(unit, spell) : (isSupport(unit) ? Math.ceil(budget / 2) : 0) };
 }
 
+// A root prevents closing the gap. A charged fighter may still have
+// a usable single-target attack beyond the reach of the weapon.
+function rangedAttackReady(scene, enemy) {
+    const { self } = scene;
+    if (!scene.pvp || !scene.allowed.has('attack_skill') || isArcher(self) && self.noAmmo) return false;
+    return known(self, 'attack_skill').some(skill =>
+        skill.range >= enemy.distance && !skill.rule.mobOnly && (!skill.rule.undeadOnly || enemy.undead)
+        && !['aura', 'area', 'front_area'].includes(skill.rule.sourceTarget)
+        && (skill.rule.requires?.charges ?? 0) <= (self.charges ?? 0)
+        && !enemy.forbiddenSkills?.has(skill.id) && available(self, skill, reserve(self)));
+}
+
 function selectFocus(scene) {
     const { self, targets, raid, pvp, focusId, members } = scene;
     let best, highest = -Infinity;
@@ -84,7 +96,7 @@ function selectFocus(scene) {
             if (ratio(enemy) <= .15) score += 10;
         }
         if (!freeToMove(self) && enemy.distance > (self.attackRange ?? (isArcher(self) ? 500 : 40))
-            && !self.kit.caster && !self.kit.skills.control) continue;
+            && !self.kit.caster && !self.kit.skills.control && !rangedAttackReady(scene, enemy)) continue;
         if (!best || score > highest || score === highest &&
             (enemy.distance - best.distance || enemy.id - best.id) < 0) {
             best = enemy;
@@ -135,4 +147,4 @@ function observe(snapshot) {
 }
 
 module.exports = { observe, condition, ratio, distance, has, sleeping, disabled, freeToMove,
-    isSupport, isArcher, isTank, isBoss, reserve };
+    isSupport, isArcher, isTank, isBoss, primary, reserve };

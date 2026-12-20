@@ -32,7 +32,7 @@ global.invoke = name => {
     if (nativeMode && name === 'GameServer/Pets/PetTravel') return { begin: () => [], finish() {} };
     if (name === 'Database') return database;
     if (name === 'GameServer/Bot/Population/BotLifeState') return { acceptLifecycleRow: row => ({ ...row }) };
-    if (name === 'GameServer/Bot/Population/ColdSimulationCoordinator') return { notifyState: state => { published.push(state.characterId); } };
+    if (name === 'GameServer/Bot/Population/EconomyCoordinator') return { notifyState: state => { published.push(state.characterId); } };
     if (name === 'GameServer/AfkTrade/AfkTradeService') return { syncOnlineInventory: async () => {} };
     if (name === 'GameServer/World/World') return { notifyUserStateChanged() {}, npc: { spawns: [{
         fetchSelfId: () => 1, fetchLocX: () => x < 1000 ? 0 : 1400, fetchLocY: () => 0, fetchLocZ: () => 0 }] } };

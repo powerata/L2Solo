@@ -96,10 +96,10 @@ try {
     assert(Resolver.estimateRestMs(paladin, vitals) > 8000, 'its rest refills the MP');
     // Its heal between fights is priced in that rest: a Paladin at 60% HP and
     // empty MP sits instead of casting.
-    const ColdClassPolicy = invoke('GameServer/Bot/Population/ColdClassPolicy');
+    const Recovery = invoke('GameServer/Bot/CombatAI/input/RecoveryFacts');
     const SoloSelfHeal = invoke('GameServer/Bot/AI/SoloSelfHeal');
     const profile = Cold.profileFor(paladin, T, { store: false });
-    const heal = mp => SoloSelfHeal.betweenFights(ColdClassPolicy.actorFor(profile,
+    const heal = mp => SoloSelfHeal.betweenFights(Recovery.cold(profile,
         { hp: profile.maxHp * 0.6, mp, cooldowns: {}, time: 0 }));
     assert(heal(profile.maxMp), 'at full MP the heal beats sitting');
     assert.equal(heal(profile.maxMp * 0.15), null, 'with its bar near empty the heal costs more rest than it saves');

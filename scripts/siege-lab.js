@@ -117,7 +117,7 @@ async function seed(run, castle, rival, observerPassword, { weakerRival = false,
         for (const [index, [baseName, classId]] of lineup.entries()) {
             const human = commander && index === 0;
             const name = human ? 'SiegeCommander' : `${prefix}${baseName}`;
-            const accountName = human ? observerAccount : `bot_siege${suffix}${index + 1}`;
+            const accountName = human ? observerAccount : `bot_pop_siege${suffix}${index + 1}`;
             const startX = spawn.locX + (index % 6) * 45;
             const startY = spawn.locY + Math.floor(index / 6) * (gludioDefense ? -50 : 50);
             let loc;
@@ -156,7 +156,7 @@ async function seed(run, castle, rival, observerPassword, { weakerRival = false,
             const adena = 8000000;
             await db.setItem(characterId, { selfId: 57, name: 'Adena', amount: adena });
             members.push({ characterId, name, accountName, level, classId, exp, loc, adena,
-                phase: 'cold', activity: 'resting', currentRegion: castle.name,
+                phase: 'hot', activity: 'resting', currentRegion: castle.name,
                 vitals: { hp: 5000, maxHp: 5000, mp: 3000, maxMp: 3000 },
                 stats: { classId, coldCombat: { classId, skills } }, inventory: life.inventorySummaryFromItems(await db.fetchItems(characterId)) });
         }
@@ -275,8 +275,6 @@ port = ${ports.observer}
 [BotPopulation]
 enabled = true
 maxPlayingPopulation = 0
-phasePolicyEnabled = false
-backgroundResolverEnabled = ${procurement}
 backgroundPartyEnabled = false
 opportunisticRaidsEnabled = false
 ambientScenesEnabled = false

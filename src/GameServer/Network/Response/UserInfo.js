@@ -14,7 +14,7 @@ function boatObjectId(actor) {
 function userInfo(actor) {
     const packet = new SendPacket(0x04);
     const clan = Pledge.clan(actor);
-    const relation = (ClanService.isLeader(actor, clan) ? 0x40 : 0x00) | require('../../Siege/Runtime').relation(actor);
+    const relation = (ClanService.isLeader(actor, clan) ? 0x40 : 0x00) | invoke('GameServer/Siege/Runtime').relation(actor);
     const movement = movementInfo(actor);
     const paperdollId = (slot) => actor.backpack.fetchPaperdollId(slot) || 0;
     const paperdollSelfId = (slot) => actor.backpack.fetchPaperdollSelfId(slot) || 0;

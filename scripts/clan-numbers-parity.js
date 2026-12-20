@@ -9,14 +9,14 @@ const { DatabaseSync } = require('node:sqlite');
 require('../src/Global');
 const SavedStats = require('../src/GameServer/Bot/SavedStats');
 const InventorySummary = require('../src/GameServer/Bot/Population/InventorySummary');
-const Data = invoke('GameServer/DataCache'); Data.init();
+const { profiles: spots } = require('./generate-spot-table').buildCatalogue();
 const Economy = invoke('GameServer/Bot/Economy/EconomyContext');
 const Context = invoke('GameServer/Clan/ClanEconomyContext');
 const Valuation = invoke('GameServer/Bot/Economy/EconomicValuation');
 const Decision = require('../src/GameServer/Bot/Population/ColdEconomyDecision');
-const Protocol = require('../src/GameServer/Bot/Population/ColdSimulationProtocol');
-const Coordinator = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
-const root = path.resolve(__dirname, '..'), workerPath = root + '/src/GameServer/Bot/Population/ColdSimulationWorker.js';
+const Protocol = require('../src/GameServer/Bot/Population/EconomyProtocol');
+const Coordinator = invoke('GameServer/Bot/Population/EconomyCoordinator');
+const root = path.resolve(__dirname, '..'), workerPath = root + '/src/GameServer/Bot/Population/EconomyWorker.js';
 const db = new DatabaseSync(process.argv[2], { readOnly: true }), json = raw => JSON.parse(raw || '{}');
 const clans = db.prepare("SELECT c.*,s.stateJson FROM clans c JOIN clan_simulation_clans s ON s.clanId=c.id WHERE s.mode='autonomous' ORDER BY c.id").all();
 assert.ok(clans.length, 'a world with autonomous clans is required');
@@ -28,7 +28,7 @@ const states = rows.map(row => ({ characterId: row.characterId, name: row.charac
     sp: row.sp, adena: row.adena, phase: row.phase, activity: row.activity, currentRegion: row.currentRegion,
     spotId: row.spotId, updatedAt: row.updatedAt, loc: { locX: row.locX, locY: row.locY, locZ: row.locZ },
     vitals: { hp: row.hp, maxHp: row.maxHp, mp: row.mp, maxMp: row.maxMp },
-    timing: { lastResolvedAt: row.lastResolvedAt, nextResolveAt: row.nextResolveAt },
+    timing: { lastResolvedAt: row.lastResolvedAt },
     simulation: { revision: row.simulationRevision || 0 },
     party: row.partyId ? { partyId: row.partyId } : null, stats: { ...SavedStats.merge(row.statsJson, row.mindJson), clanId: membership.get(row.characterId).clanId },
     classId: membership.get(row.characterId).classId, inventory: InventorySummary.read(row.inventorySummary), persona: personas.get(row.characterId) }));
@@ -36,23 +36,28 @@ assert.ok(states.length, 'native saved clan members are required');
 const warehouse = db.prepare('SELECT * FROM clan_warehouse_items ORDER BY clanId,id').all();
 const halls = db.prepare('SELECT * FROM clan_halls ORDER BY id').all().map(row => ({ ...row, functions: json(row.functionsJson) }));
 db.close();
-const spots = invoke('GameServer/Bot/Population/SpotProfiles').ensure(), catalog = Coordinator.npcPlanningCatalogRows();
-const board = new (invoke('GameServer/AfkTrade/BoardIndex').BoardIndex)();
+// Both planners see the same hunters. A saved world is never joined to the current process's live registry.
+const { SpotOccupancyIndex } = require('../src/GameServer/Bot/Population/SpotOccupancyIndex');
+const occupancy = new SpotOccupancyIndex();
+for (const state of states) occupancy.update(state);
+invoke('GameServer/Bot/Population/SpotProfiles').useOccupancy(() => occupancy);
+const catalog = Coordinator.npcPlanningCatalogRows();
+const board = new (invoke('GameServer/AfkTrade/BoardIndex').BoardIndex)({ exchange: invoke('GameServer/Bot/Population/PopulationConfig').globalMarket });
 invoke('GameServer/Bot/Economy/MarketCounters').useSpots(() => spots);
 invoke('GameServer/Bot/Economy/BotMarketPricing').useNpcOfferSnapshot(catalog);
-Economy.configure({ board: () => board, spots: () => spots, memory: () => null });
+Economy.configure({ planning: true, board: () => board, spots: () => spots, memory: () => null });
 const epoch = 'clan-numbers-parity', timestamp = Date.now();
 const observer = String.raw`
 module.exports.clanOracle = async ids => {
     const result = [];
     for (const id of ids) {
-        const entry = kernel.states.get(id), state = entry.state;
-        let built, seen;
-        const projected = await LifeStateProjector.prepareResolve(state, { patch: {}, materialize: { exp: 0, sp: 0, adena: 0, items: [] },
-            debug: {}, events: [], nextResolveAt: workerData.timestamp + 60000 }, { persist: false, timestamp: workerData.timestamp,
-            projectClassProgression: true, economyDeps: { board: boardIndex, spots: planningSpots, memory: null },
-            onEconomy: (context, input) => { built = context; seen = structuredClone(input); } });
-        result.push({ id, projected, seen, decision: ColdEconomyDecision.capture(built, projected, seen) });
+        const entry = projection.states.get(id), state = entry.state;
+        const projected = state, seen = structuredClone(state);
+        const routeRows = await occupationFor(state, workerData.timestamp, {}, 'wish');
+        const built = invoke('GameServer/Bot/Economy/EconomyContext').forState(state, { routeRows,
+            timestamp: workerData.timestamp, board: boardIndex, spots: planningSpots, memory: null, sourceReady: true, decide: true, caller: 'parity'
+        });
+        result.push({ id, projected, seen, routeRows, decision: ColdEconomyDecision.capture(built, projected, seen) });
     }
     return result;
 };`;
@@ -82,19 +87,21 @@ parentPort.on('message', message => {
         await wait(message => message.type === 'ready' && message.payload.phase === 'loaded');
         for (let at = 0; at < catalog.length; at += Protocol.MAX_BATCH) send('catalog_page', { catalog: 'npc_offers', rows: catalog.slice(at, at + Protocol.MAX_BATCH), done: at + Protocol.MAX_BATCH >= catalog.length });
         for (let at = 0; at < spots.length; at += Protocol.MAX_BATCH) send('catalog_page', { catalog: 'spots', rows: spots.slice(at, at + Protocol.MAX_BATCH) });
-        send('init', { config: { loopIntervalMs: 1000 } }, 'init');
-        await wait(message => message.type === 'ready' && message.payload.phase === 'running'); send('pause', {}, 'pause');
+        send('init', { config: {} }, 'init');
+        await wait(message => message.type === 'ready' && message.payload.phase === 'running');
+        send('table_page', { tables: ['board', 'market'].map(name =>
+            ({ name, from: null, to: 0, full: true, rows: [], removed: [], last: true })) }, 'mirrors');
         for (let at = 0; at < states.length; at += 4) send('snapshot_page', { rows: states.slice(at, at + 4).map(state => ({ state })), ack: true }, 'state-' + at);
         await wait(message => message.type === 'ready' && message.msgId === 'state-' + (Math.floor((states.length - 1) / 4) * 4));
         for (let at = 0; at < states.length; at += 20) {
             const msgId = 'oracle-' + at;
             const ids = states.slice(at, at + 20).map(state => state.characterId);
-            worker.postMessage({ ...Protocol.envelope('pause', epoch, {}, msgId), clanOracle: ids });
+            worker.postMessage({ ...Protocol.envelope('diagnostics_resync', epoch, {}, msgId), clanOracle: ids });
             const response = await wait(message => message.oracleId === msgId); if (response.error) throw Error(response.error);
             for (const row of response.value) {
                 const original = states.find(state => state.characterId === row.id), member = { ...row.projected, persona: original.persona, classId: original.classId };
-                projected.set(row.id, member); seenInputs.set(row.id, row.seen);
-                if (original.phase === 'cold') Coordinator.economyDecisions.accept(row.id, row.decision);
+                projected.set(row.id, member); seenInputs.set(row.id, row);
+                if (row.decision?.clan) Coordinator.economyDecisions.hold(row.id, row.decision);
                 else { fallbackMembers++; Coordinator.economyDecisions.forget(row.id); }
             }
         }
@@ -115,7 +122,7 @@ parentPort.on('message', message => {
             const inputs = { warehouse: warehouse.filter(row => row.clanId === source.id), halls, equipment, proofOffer: null };
             let started = performance.now();
             const memberContexts = members.map(member => {
-                const full = Economy.forState(seenInputs.get(member.characterId), { persona: member.persona, timestamp, caller: 'clan_parity' });
+                const full = Economy.forState(seenInputs.get(member.characterId).seen, { routeRows: seenInputs.get(member.characterId).routeRows, persona: member.persona, timestamp, sourceReady: true, decide: true, caller: 'parity' });
                 const horizon = full.horizonHours ?? Valuation.stageHours(member, full.hunt.expPerHour, full.persona);
                 return { ...full, clanHorizon: horizon, clanItemUsefulness: id => positive(full.itemUsefulness(id)) || fallback(member, id, full, horizon) };
             });
@@ -143,12 +150,12 @@ parentPort.on('message', message => {
             assert.ok(current.network.queue.filter(wish => wish.funded).reduce((sum, wish) => sum + wish.price, 0)
                 <= Math.max(0, current.wallet - current.reserve), 'funded clan queue stays inside its own purse');
         }
-        console.log(JSON.stringify({ clans: clans.length, members: states.length, coldMembers: states.length - fallbackMembers,
+        console.log(JSON.stringify({ clans: clans.length, members: states.length, liveDecisions: states.length - fallbackMembers,
             hotFallbackMembers: fallbackMembers, rawHistoricalEqual: clans.length - differences.length, rawDifferences: differences,
             valueAndBudgetEqual, normalizedSameEventKeyEqual: normalizedEqual,
             differenceCause: 'required member id:decision.updatedAt inputKey changes unchanged group lottery seed; normalized oracle isolates numerical parity, not historical goal identity',
             oldFullContextsMs: elapsedOld, decidedNumbersMs: elapsedNew,
-            inputs: 'read-only native saved clan members; actual worker prepareResolve; identical projected clan members/personas/NPC/spot catalogs/timestamp; member full-context oracle rebuilt on exact worker seen input before packet/normalization tail; same empty board mirrors' }, null, 2));
+            inputs: 'read-only native saved clan members; live worker economy build; identical projected clan members/personas/NPC/spot catalogs/timestamp; member full-context oracle rebuilt on exact worker seen input before packet/normalization tail; same empty board mirrors' }, null, 2));
         assert.equal(valueAndBudgetEqual, clans.length, 'complete clan queues, prices and budgets differ');
         assert.equal(normalizedEqual, clans.length);
     } finally { Date.now = actualNow; await worker.terminate(); }

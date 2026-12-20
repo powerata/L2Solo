@@ -62,7 +62,7 @@ async function seed() {
         await sql(`INSERT INTO characters(id,username,name,classId,race,level,maxHp,maxMp,sex,face,hair,hairColor,locX,locY,locZ)
             VALUES (?,?,?,1,0,45,500,200,0,0,0,0,1,1,1)`, id, id <= 2 ? 'bot_pop_admit' : 'user_admit', 'Admit' + id);
         if (id <= 2) await sql(`INSERT INTO bot_life_state(characterId,accountName,characterName,phase,activity,statsJson,updatedAt)
-            VALUES (?,'bot_pop_admit',?,'cold','hunting','{"generatedCold":true}',?)`, id, 'Admit' + id, Date.now());
+            VALUES (?,'bot_pop_admit',?,'hot','hunting','{"generatedCold":true}',?)`, id, 'Admit' + id, Date.now());
     }
     await sql("INSERT INTO clans(id,name,level,leaderId) VALUES (10,'Team',1,1),(20,'Friends',1,2)");
     await sql('UPDATE characters SET clanId = 10*id WHERE id <= 2');

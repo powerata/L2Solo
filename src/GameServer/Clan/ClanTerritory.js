@@ -1,25 +1,36 @@
 'use strict';
 const Config = require('./ClanWarConfig');
-const Policy = require('./ClanTerritoryPolicy');
-const { CONTROL, STALE_MS, WARNING_MS, close } = Policy;
-const MAX_CLANS = 8, MAX_GROUNDS = 3, MAX_CONTACTS = 36;
-const partyId = s => s.party?.partyId || s.partyId;
+const Policy = require('./ClanWarPolicy');
+const { assistance, STALE_MS, WARNING_MS, close } = require('./ClanTerritoryPolicy');
+const Resources = require('./ClanResources');
+const Agreements = require('./ClanResourceDiplomacy');
+const MAX_CLANS = 8, MAX_GROUNDS = 4, MAX_CONTACTS = 36;
 const location = actor => ({ locX: actor.fetchLocX(), locY: actor.fetchLocY(), locZ: actor.fetchLocZ() });
 const physical = loc => loc && !utils.isInPeaceZone(loc.locX, loc.locY)
     && invoke('GameServer/Bot/AI/SpotService').findCurrentSpot(loc);
 let current;
 
-// The director's main-thread index owns these observations. No saved right to
-// attack: after a restart every clan has to establish a presence again.
+function access(d, id, other, spotId, at) {
+    if (other === id || other && require('./BotAlliance').allied(id, other)) return 'allow';
+    const agreement = other && Agreements.access(id, other, spotId, at);
+    if (agreement) return agreement;
+    if (other && (d.war.view.between(id, other).mutual
+        || require('./ClanSocialPolicy').stance(d.social?.indexes?.get(id)?.get('clan:' + other), at) === 'hostile')) return 'attack';
+    return 'warn';
+}
+
+// A report is an observation, never a saved grant of combat permission.
+// Before a strike we check the actual bodies, their clans and the agreement again.
 class Territories {
     constructor(director) {
         this.director = director;
-        this.claims = new Map();
-        this.owners = new Map();
+        this.camps = new Map(); // clan -> spot -> most recent local observation
+        this.interests = new Map();
         this.requests = new Map();
         this.withdrawn = new Map();
         this.revision = 0;
         this.cursor = 0;
+        this.turns = new Map();
     }
     start() { current = this; }
     stop() {
@@ -27,78 +38,87 @@ class Territories {
         this.clear();
     }
     clear() {
-        this.claims.clear(); this.owners.clear(); this.requests.clear(); this.withdrawn.clear();
-        this.revision++;
+        this.camps.clear(); this.interests.clear(); this.requests.clear(); this.withdrawn.clear();
+        this.turns.clear(); this.roster = null; this.revision++;
     }
-    summary(id, at) {
-        const c = this.claims.get(id);
-        if (!c || at - c.updatedAt > STALE_MS) return null;
-        const { spotId, name, members, rivals, status, updatedAt } = c;
-        const held = this.owners.get(spotId) === id;
-        return { spotId, name, members, rivals, status, updatedAt, held,
-            control: Math.floor(held ? c.control : Math.min(c.control, CONTROL - 1)) };
+    summaries(id, at) {
+        const rows = [];
+        for (const c of this.camps.get(id)?.values() || []) {
+            if (at - c.updatedAt > STALE_MS) continue;
+            const { spotId, name, members, memberIds, rivals, status, updatedAt, held, netPerHour, score, rivalClanIds } = c;
+            rows.push({ clanId: id, spotId, name, members, memberIds, rivals, status, updatedAt, held, netPerHour, score, rivalClanIds });
+        }
+        return rows.sort((a, b) => Number(!!b.rivals) - Number(!!a.rivals) || b.score - a.score);
     }
-    request(id, at) {
-        const r = this.requests.get(id);
-        if (!r || at - r.at > STALE_MS || !this.authority(id, r.spotId, at)) return null;
-        const observer = this.standing(this.director.states.get(r.observerId));
-        if (!observer || physical(observer.loc)?.id !== r.spotId
-            || this.director.clans.clanOfMember(r.observerId)?.id !== id) return null;
-        const visitorClan = this.director.clans.clanOfMember(r.visitorId)?.id || 0;
-        if (visitorClan !== r.visitorClanId || visitorClan && require('./BotAlliance').allied(id, visitorClan)) return null;
-        const visitor = observer.session
-            ? invoke('GameServer/World/World').registeredActorById(r.visitorId)?.actor
-            : this.standing(this.director.states.get(r.visitorId));
-        if (!visitor) return null;
-        const loc = observer.session ? location(visitor) : visitor.loc;
-        if (!close(loc, observer.loc) || physical(loc)?.id !== r.spotId) return null;
-        return r;
+    summary(id, at) { return this.summaries(id, at)[0] || null; }
+    activeOrder(op, at) {
+        if (this.withdrawn.get(op.clanId)?.get(op.targetSpotId) > at) return false;
+        if (op.partnerId) return Agreements.shared(op.clanId, at).some(r => r.spotId === op.targetSpotId
+            && r.partnerId === op.partnerId && r.kind === op.agreementKind);
+        if (op.kind === 'capture_spot') return require('./ClanOutlook').of(this.director.clans.findById(op.clanId)) === 'domination';
+        if (op.kind === 'relocate_farm') return require('./ClanOutlook').of(this.director.clans.findById(op.clanId)) === 'wealth';
+        const camp = this.camps.get(op.clanId)?.get(op.targetSpotId);
+        return this.authority(op.clanId, op.targetSpotId, at) && camp.rivals > 0;
+    }
+    orders(id, at) {
+        return (this.requests.get(id) || []).filter(r => at - r.at <= STALE_MS && this.activeOrder({
+            ...r, clanId: id, targetSpotId: r.spotId }, at));
     }
     authority(id, spotId, at) {
-        const d = this.director, c = this.claims.get(id);
+        const d = this.director, c = this.camps.get(id)?.get(spotId);
         return Config.enabled && d.active && d.canContinue() && d.autonomous.has(id)
-            && c?.spotId === spotId && c.members > 0 && c.control >= CONTROL
-            && at - c.updatedAt <= STALE_MS
-            && require('./ClanOutlook').of(d.clans.findById(id)) === 'domination';
+            && c?.members > 0 && at - c.updatedAt <= STALE_MS && !(this.withdrawn.get(id)?.get(spotId) > at)
+            && (require('./ClanOutlook').of(d.clans.findById(id)) === 'domination'
+                || Agreements.shared(id, at).some(r => r.spotId === spotId && r.kind !== 'joint_raid'));
     }
     release(id) {
-        const c = this.claims.get(id);
-        if (c && this.owners.get(c.spotId) === id) this.owners.delete(c.spotId);
+        this.camps.delete(id); this.interests.delete(id); this.turns.delete(id); this.withdrawn.delete(id);
         if (this.requests.delete(id)) this.revision++;
-        this.claims.delete(id);
     }
-    withdraw(id, at) {
-        this.release(id);
-        this.withdrawn.set(id, at + Config.operationCooldownMs);
-    }
-    // Read the live body near a player. A cached spot alone (especially an
-    // order's destination) is never evidence that a hunter arrived.
-    standing(state) {
-        if (state?.phase === 'hot') {
-            const body = invoke('GameServer/World/World').registeredActorById(state.characterId);
-            if (!body?.actor || !body.session || body.session.spotRelocation || body.session.staticService
-                || body.session.arenaEphemeral || body.session.partyCompanion || body.session.followPlayerSession
-                || !['hunting', 'following', 'resting'].includes(body.session.plan)
-                || !invoke('GameServer/Bot/AI/BotPvpThreats').alive(body.actor)) return null;
-            return { state, session: body.session, loc: location(body.actor) };
+    withdraw(id, spotId, at, rivalClanId) {
+        const camp = this.camps.get(id)?.get(spotId);
+        if (!this.withdrawn.has(id)) this.withdrawn.set(id, new Map());
+        this.withdrawn.get(id).set(spotId, at + Config.operationCooldownMs);
+        if (camp && !camp.reportedLoss) {
+            camp.held = false; camp.status = 'withdrawing';
+            this.report(id, camp, 'withdrawn', at, rivalClanId || camp.enemyClanId);
+            camp.reportedLoss = true;
         }
-        if (state?.phase === 'cold' && state.vitals?.hp > 0 && !state.stats?.travel
-            && ['hunting', 'grouped', 'resting'].includes(state.activity)) return { state, loc: state.loc };
-        return null;
+    }
+    report(clanId, camp, type, at, enemyClanId = 0) {
+        const delay = type === 'blocked' ? at - camp.contestedAt
+            : ['lost', 'withdrawn'].includes(type) ? Config.operationCooldownMs : 0;
+        const amount = Math.round(Math.max(0, camp.netPerHour) * delay / 3600000);
+        Resources.event({ clanId, type, at, spotId: camp.spotId, enemyClanId, loc: camp.loc,
+            members: camp.members, rivals: camp.rivals, netPerHour: camp.netPerHour, amount });
+    }
+    standing(state) {
+        if (state?.phase !== 'hot') return null;
+        const body = invoke('GameServer/World/World').registeredActorById(state.characterId);
+        if (!body?.actor || !body.session || body.session.spotRelocation || body.session.staticService
+            || body.session.arenaEphemeral || body.session.partyCompanion || body.session.followPlayerSession
+            || !['hunting', 'following', 'resting'].includes(body.session.plan)
+            || !invoke('GameServer/Bot/AI/BotPvpThreats').alive(body.actor)) return null;
+        const party = body.session.hotBackgroundPartyId && this.director.parties.find(body.session.hotBackgroundPartyId);
+        const op = party?.stats?.warOperation;
+        if (party?.stats?.objective?.sourceKind === 'raid' || op && (op.status === 'returning'
+            || op.kind !== 'guard_spot' && !Policy.farmOrder(op))) return null;
+        return { state, session: body.session, loc: location(body.actor), op };
     }
     grounds(clan) {
         const d = this.director, groups = new Map();
         for (const { id } of clan.members) {
             const hunter = this.standing(d.states.get(id));
-            if (!hunter || !String(hunter.session?.accountId || hunter.state.accountName || '').startsWith('bot_')) continue;
+            if (!hunter || !String(hunter.session.accountId || hunter.state.accountName || '').startsWith('bot_')) continue;
             const spot = physical(hunter.loc);
-            if (!spot?.id || spot.raidBoss || !hunter.session && hunter.state.spotId !== spot.id) continue;
+            if (!spot?.id || spot.raidBoss || hunter.op && hunter.op.targetSpotId !== spot.id) continue;
             let group = groups.get(spot.id);
             if (!group) {
-                group = { spot, hunters: [], contacts: [], members: 0, rivals: 0, occupants: 0 };
+                group = { spotId: spot.id, spot, loc: hunter.loc, hunters: [], contacts: [], members: 0,
+                    memberIds: [], rivals: 0, rivalClanIds: [], occupants: 0 };
                 groups.set(spot.id, group);
             }
-            group.hunters.push(hunter); group.members++;
+            group.hunters.push(hunter); group.members++; group.memberIds.push(id);
         }
         // A player physically defending the spot with the group counts toward
         // its strength. Only a bot may be selected to carry out an order.
@@ -110,161 +130,251 @@ class Territories {
                 || !invoke('GameServer/Bot/AI/BotPvpThreats').alive(body.actor)) continue;
             const loc = location(body.actor);
             const group = groups.get(physical(loc)?.id);
-            if (group?.hunters.some(h => h.session?.hotBackgroundPartyId === guest.partyId && close(h.loc, loc)))
-                group.members++;
+            if (group?.hunters.some(h => h.session.hotBackgroundPartyId === guest.partyId && close(h.loc, loc))) {
+                group.members++; group.memberIds.push(id);
+            }
         }
         return groups;
     }
-    observe(clan, group, at, turn) {
-        const { spot, hunters } = group, d = this.director, seen = new Set();
-        const EnemyMet = require('../Bot/Population/EnemyMet');
-        const add = (hunter, id, loc, target) => {
-            if (!id || seen.has(id) || !close(hunter.loc, loc) || physical(loc)?.id !== spot.id) return;
-            seen.add(id);
-            const other = d.clans.clanOfMember(id)?.id || 0;
-            if (other === clan.id) return;
-            group.occupants++;
-            if (other && require('./BotAlliance').allied(clan.id, other)) return;
-            if (hunter.session && !invoke('GameServer/Bot/AI/BotRevenge').eligible(hunter.session, target)) return;
-            group.rivals++;
-            if (other && d.war.view.between(clan.id, other).mutual) return; // the existing war AI owns this pair
-            if (hunter.session ? target.session?.pvpEncounter || target.session?.staticService
-                : !EnemyMet.available(target, at)) return;
-            group.contacts.push({ hunter, target, id, other });
-        };
-        // A busy healer, a mixed party or one protected visitor must not
-        // monopolise every attempt. Rotate both witnesses and target pairs.
-        const ready = hunters.filter(h => !h.session && EnemyMet.available(h.state, at) && !(h.state.stats?.karma > 0));
-        const cold = ready.length ? ready : hunters.filter(h => !h.session);
-        let checked = 0;
-        for (const id of d.bySpot.get(spot.id) || []) {
-            if (++checked > MAX_CONTACTS) break;
-            const s = d.states.get(id);
-            if (s?.phase !== 'cold' || !this.standing(s)) continue;
-            for (let i = 0; i < cold.length; i++) {
-                const h = cold[(i + turn) % cold.length];
-                if (!close(h.loc, s.loc) || partyId(s) && partyId(s) === partyId(h.state)) continue;
-                add(h, id, s.loc, s);
-                break;
-            }
-        }
-        const hot = hunters.filter(h => h.session && !h.session.pvpEncounter && !h.session.pvpDefense
+    observe(clan, group, at, turn, own) {
+        const { spotId, hunters } = group, d = this.director;
+        const available = hunters.filter(h => !h.session.pvpEncounter && !h.session.pvpDefense
             && !h.session.pvpRevenge && !h.session.pendingPvpProvocation && !(h.session.actor.fetchKarma?.() > 0));
-        const witness = hot.length ? hot[turn % hot.length] : hunters.find(h => h.session);
-        if (!witness) return;
-        const users = invoke('GameServer/World/World').fetchVisibleUsers(witness.session, witness.session.actor) || [];
-        for (let i = 0; i < Math.min(MAX_CONTACTS, users.length); i++) {
+        const hunter = available.length ? available[turn % available.length] : hunters[turn % hunters.length];
+        const users = invoke('GameServer/World/World').fetchVisibleUsers(hunter.session, hunter.session.actor) || [];
+        const observerId = hunter.state.characterId;
+        const peers = new Map(), previous = this.camps.get(clan.id)?.get(spotId);
+        group.complete = true;
+        group.witness = hunter;
+        // Account for up to the whole roster before spending the contact
+        // budget. The extra lookup tells us whether we sampled a crowded area.
+        let visitors = 0;
+        const limit = Math.min(users.length, MAX_CONTACTS + own.size + 1);
+        for (let i = 0; i < limit; i++) {
             const target = users[(i + turn * MAX_CONTACTS) % users.length].actor;
-            if (target && invoke('GameServer/Bot/AI/BotPvpThreats').alive(target)) {
-                add(witness, Number(target.fetchId()), location(target), target);
-            }
+            const id = Number(target?.fetchId());
+            if (!id || own.has(id)) continue;
+            if (++visitors > MAX_CONTACTS) { group.complete = false; break; }
+            if (target.session?.staticService || !invoke('GameServer/Bot/AI/BotPvpThreats').alive(target)) continue;
+            const other = d.clans.clanOfMember(id)?.id || 0;
+            if (other === clan.id) continue;
+            const loc = location(target);
+            if (!close(hunter.loc, loc) || physical(loc)?.id !== spotId) continue;
+            group.occupants++;
+            const rule = access(d, clan.id, other, spotId, at);
+            if (rule === 'allow' || !invoke('GameServer/Bot/AI/BotRevenge').eligible(hunter.session, target)) continue;
+            peers.set(id, { other, observerId, at });
+            // Mutual wars have their own combat rules.
+            if (other && d.war.view.between(clan.id, other).mutual || target.session?.pvpEncounter) continue;
+            group.contacts.push({ hunter, target, id, other, rule });
         }
+        // A different witness need not see the same corner of the ground.
+        // Retain recent reports for planning and warnings only. An attack
+        // always requires a fresh, directly visible contact above.
+        for (const [id, seen] of previous?.peers || []) {
+            if (peers.size >= MAX_CONTACTS) break;
+            if (peers.has(id) || at - seen.at > STALE_MS || group.complete && seen.observerId === observerId
+                || !group.memberIds.includes(seen.observerId) || access(d, clan.id, seen.other, spotId, at) === 'allow') continue;
+            peers.set(id, seen);
+        }
+        group.peers = peers;
+        group.rivals = peers.size;
+        group.occupants = Math.max(group.occupants, peers.size);
+        const clans = new Set([...peers.values()].map(peer => peer.other).filter(Boolean));
+        if (clans.has(previous?.enemyClanId)) {
+            group.rivalClanIds.push(previous.enemyClanId);
+            clans.delete(previous.enemyClanId);
+        }
+        group.rivalClanIds.push(...clans);
     }
-    inspect(clan, at) {
-        const id = clan.id;
-        if (this.withdrawn.get(id) > at) return;
-        this.withdrawn.delete(id);
-        const outlook = require('./ClanOutlook').of(clan);
-        const previous = this.claims.get(id);
-        const turn = previous ? previous.turn + 1 : 0;
-        const groups = this.grounds(clan);
-        // Keep the spot while it is being worked. Rank by supply, actual
-        // attendance and a bounded sample of visitors when choosing a camp.
-        let group = groups.get(previous?.spotId);
-        if (!previous) {
-            const shortlist = [...groups.values()].map(g => ({ group: g, score: Policy.interest(g, outlook) }))
-                .sort((a, b) => b.score - a.score).slice(0, MAX_GROUNDS);
-            for (const { group: candidate } of shortlist) {
-                this.observe(clan, candidate, at, turn);
-                if (!group || Policy.interest(candidate, outlook) > Policy.interest(group, outlook)) group = candidate;
-            }
-        } else if (group) this.observe(clan, group, at, turn);
-        const members = group?.members || 0, rivals = group?.rivals || 0;
-        const control = Policy.control(previous, at, members, rivals);
-        if (!control) { this.release(id); return; }
-        const spotId = group?.spot.id || previous.spotId;
-        const owner = this.owners.get(spotId);
-        if (owner && (owner === id && control < CONTROL || !this.summary(owner, at))) this.owners.delete(spotId);
-        if (members && control >= CONTROL && !this.owners.has(spotId)) this.owners.set(spotId, id);
-        const held = this.owners.get(spotId) === id;
-        const status = !members ? 'fading' : rivals ? 'contested' : held ? 'holding' : 'claiming';
-        const c = { spotId, name: group?.spot.name || previous?.name || spotId, members, rivals, status, updatedAt: at,
-            control, turn, targetTurn: previous?.targetTurn || 0,
-            lastAttemptAt: previous?.lastAttemptAt ?? -1,
-            warnings: previous?.warnings || new Map(), nextActionAt: previous?.nextActionAt || 0 };
-        this.claims.set(id, c);
-        // A settled challenger can try to oust the incumbent. Only the
-        // incumbent holds the spot until its actual presence falls away.
-        const contacts = control >= CONTROL && outlook === 'domination' && members ? group.contacts : [];
-        for (const [peerId, w] of c.warnings) {
-            if (!contacts.some(p => p.id === peerId && !p.other && !!p.hunter.session === w.hot)) c.warnings.delete(peerId);
+    evaluate(clan, group, prior, rank, active, at) {
+        const { spot, spotId, loc, members, rivals, memberIds, rivalClanIds, witness } = group;
+        const contested = rivals > 0;
+        const held = active && !contested && group.complete;
+        const ongoing = contested && prior?.rivals && prior.enemyClanId === (rivalClanIds[0] || 0);
+        const camp = { spotId, name: spot.name || spotId, loc, members, rivals, memberIds, rivalClanIds, held,
+            peers: group.peers,
+            updatedAt: at, score: rank?.score || 0, netPerHour: rank?.netPerHour || 0,
+            status: contested ? 'contested' : held ? 'holding' : 'hunting',
+            enemyClanId: rivalClanIds[0] || 0, observerId: witness.state.characterId,
+            contestedAt: ongoing ? prior.contestedAt : contested ? at : null, warnings: prior?.warnings || new Map(),
+            nextActionAt: prior?.nextActionAt || 0, targetTurn: prior?.targetTurn || 0,
+            outmatched: ongoing && prior.outmatched, engagement: prior?.engagement,
+            blocked: ongoing && prior.blocked, attacked: ongoing && prior.attacked,
+            reportedLoss: prior?.reportedLoss && this.withdrawn.get(clan.id)?.get(spotId) > at };
+        if (contested && !ongoing) {
+            this.report(clan.id, camp, 'contested', at, camp.enemyClanId);
         }
-        if (!contacts.length) {
-            if (this.requests.delete(id)) this.revision++;
+        // Losing sight of somebody while changing observers is not an eviction.
+        const fight = camp.engagement;
+        if (fight && (at - fight.at > STALE_MS
+            || access(this.director, clan.id, fight.enemyClanId, spotId, at) === 'allow')) camp.engagement = null;
+        else if (fight && held && close(fight.loc, witness.loc)) {
+            this.report(clan.id, camp, 'expelled', at, fight.enemyClanId);
+            camp.engagement = null;
+        }
+        if (held && !prior?.held) this.report(clan.id, camp, 'captured', at, prior?.enemyClanId);
+        return camp;
+    }
+    act(id, group, camp, at) {
+        const contacts = group.contacts;
+        for (const [peerId, w] of camp.warnings) {
+            if (at - w.at > STALE_MS || camp.peers.get(peerId)?.other !== w.other) {
+                camp.warnings.delete(peerId);
+            }
+        }
+        if (at < camp.nextActionAt || !contacts.length) return;
+        const ready = contacts.filter(p => p.rule === 'attack' || !camp.warnings.has(p.id)
+            || at - camp.warnings.get(p.id).at >= WARNING_MS);
+        if (!ready.length) return;
+        const contact = ready[camp.targetTurn++ % ready.length];
+        const warn = contact.rule === 'warn' && !camp.warnings.has(contact.id);
+        const order = { spotId: camp.spotId, clanId: id, targetId: contact.id, targetClanId: contact.other };
+        const result = invoke('GameServer/Bot/AI/BotRevenge').territory(contact.hunter.session, contact.target, order, warn, at);
+        if (!result.ok) {
+            if (result.outmatched) camp.outmatched = true;
             return;
         }
-        const ready = contacts.filter(p => !c.warnings.has(p.id) || at - c.warnings.get(p.id).at >= WARNING_MS);
-        const contact = ready.length ? ready[c.targetTurn % ready.length] : contacts[0];
-        const { hunter } = contact;
-        if (!this.requests.has(id)) this.revision++;
-        this.requests.set(id, { spotId, enemyClanId: 0, at, observerId: hunter.state.characterId, loc: { ...hunter.loc },
-            visitorId: contact.id, visitorClanId: contact.other });
-        if (!ready.length || at < c.nextActionAt) return;
-        const warning = c.warnings.get(contact.id);
-        const order = { spotId, clanId: id, targetId: contact.id, targetClanId: contact.other };
-        return { ...contact, order, warn: !contact.other && !warning, lastAttemptAt: c.lastAttemptAt };
+        if (warn) {
+            camp.warnings.set(contact.id, { at, other: contact.other });
+            this.report(id, camp, 'warning', at, contact.other);
+        } else camp.nextActionAt = at + 30000;
     }
-    async act({ hunter, target, order, warn }, at) {
-        const d = this.director, c = this.claims.get(order.clanId);
-        c.targetTurn++; c.lastAttemptAt = at;
-        const result = hunter.session
-            ? invoke('GameServer/Bot/AI/BotRevenge').territory(hunter.session, target, order, warn, at)
-            : await d.engage(hunter.state, target, at, 'territory', { territory: order, warn });
-        if (!result.ok) return;
-        if (warn) c.warnings.set(order.targetId, { at, hot: !!hunter.session });
-        else c.nextActionAt = at + 30000;
+    inspectClan(clan, at) {
+        const id = clan.id;
+        const outlook = require('./ClanOutlook').of(clan);
+        const domination = outlook === 'domination';
+        const shared = Agreements.shared(id, at).filter(r => r.kind !== 'joint_raid');
+        const inactive = this.withdrawn.get(id);
+        if (inactive) {
+            for (const [spot, until] of inactive) if (until <= at) inactive.delete(spot);
+            if (!inactive.size) this.withdrawn.delete(id);
+        }
+        const groups = this.grounds(clan);
+        const camps = this.camps.get(id) || new Map();
+        this.camps.set(id, camps);
+        for (const [spotId, old] of camps) {
+            if (!groups.has(spotId) || at - old.updatedAt > STALE_MS) {
+                if (!groups.has(spotId) && !old.reportedLoss && at - old.updatedAt <= STALE_MS
+                    && (old.engagement || old.attacked)) this.report(id, old, 'lost', at, old.enemyClanId);
+                camps.delete(spotId);
+            }
+        }
+        const turn = this.turns.get(id) || 0;
+        this.turns.set(id, turn + 1);
+        const all = [...groups.values()], sampled = [], own = new Set(clan.members.map(m => m.id));
+        for (let i = 0; i < Math.min(all.length, MAX_GROUNDS); i++) {
+            const group = all[(turn * MAX_GROUNDS + i) % all.length];
+            this.observe(clan, group, at, turn, own);
+            sampled.push(group);
+        }
+        const observations = all.map(({ spotId, spot, loc, members, memberIds, rivals, rivalClanIds, occupants, witness }) => {
+            const prior = !witness && camps.get(spotId);
+            return { spotId, spot, loc, members, memberIds, rivals: prior ? prior.rivals : rivals,
+                rivalClanIds: prior ? prior.rivalClanIds : rivalClanIds, occupants: prior ? prior.occupants : occupants };
+        });
+        const ranked = Resources.rank(clan, this.director, at, observations);
+        this.interests.set(id, ranked);
+        const top = ranked[0]?.score || 1, orders = [];
+        for (const group of sampled) {
+            const spotId = group.spotId;
+            const active = !inactive?.has(spotId) && (domination || shared.some(r => r.spotId === spotId));
+            const camp = this.evaluate(clan, group, camps.get(spotId), ranked.find(r => r.spotId === spotId), active, at);
+            camp.occupants = group.occupants;
+            camp.attacked ||= !!camp.rivals && group.hunters.some(h => h.session.pvpDefense || h.session.pvpAggressors?.size);
+            camps.set(spotId, camp);
+            if (active) this.act(id, group, camp, at);
+            if (!camp.blocked && camp.enemyClanId && (camp.outmatched || camp.attacked)
+                && at - camp.contestedAt >= 60000) {
+                this.report(id, camp, 'blocked', at, camp.enemyClanId);
+                camp.blocked = true;
+            }
+        }
+        for (const contract of shared) {
+            if (!contract.spotId || inactive?.has(contract.spotId)) continue;
+            const target = invoke('GameServer/Bot/AI/SpotService').findById(contract.spotId);
+            const loc = contract.loc || target?.center;
+            if (!target || target.raidBoss || !loc || groups.has(contract.spotId) && !camps.get(contract.spotId)?.rivals) continue;
+            orders.push({ kind: 'guard_spot', spotId: contract.spotId, loc, enemyClanId: 0, rivalClanId: contract.enemyClanId,
+                partnerId: contract.partnerId, agreementKind: contract.kind, at, priority: 65 });
+        }
+        if (domination) {
+            for (const camp of camps.values()) {
+                const need = assistance(camp, at);
+                if (!need || inactive?.has(camp.spotId)) continue;
+                orders.push({ kind: 'guard_spot', spotId: camp.spotId, loc: camp.loc, enemyClanId: 0,
+                    rivalClanId: camp.enemyClanId, observerId: camp.observerId, at: camp.updatedAt, need,
+                    priority: 55 + Math.min(10, Math.round(10 * camp.score / top)), score: camp.score });
+            }
+            // The catalogue supplies destinations, never the positions of their occupants.
+            for (const target of ranked) {
+                if (!target.loc || !(target.score > 0) || groups.has(target.spotId) || inactive?.has(target.spotId)) continue;
+                orders.push({ ...target, kind: 'capture_spot', enemyClanId: 0, at, priority: 25 + Math.round(25 * target.score / top) });
+            }
+        }
+        if (outlook === 'wealth') {
+            // Replace lost income with one peaceful assignment per incident.
+            // A negotiated return to the original camp removes this demand.
+            const last = this.director.plans.get(id)?.lastRelocationAt || 0;
+            const loss = Agreements.disruptedFarm(id, last, at);
+            if (loss) for (const target of ranked) {
+                if (!target.loc || !target.score || target.rivals || target.recentLoss || groups.has(target.spotId)
+                    || inactive?.has(target.spotId) || target.spotId === loss.spotId) continue;
+                orders.push({ ...target, kind: 'relocate_farm', enemyClanId: 0, at, priority: 40,
+                    disruptedSpotId: loss.spotId, reason: 'restore_income' });
+            }
+        }
+        if (orders.length) {
+            if (!this.requests.has(id)) this.revision++;
+            this.requests.set(id, orders.sort((a, b) => b.priority - a.priority || (b.score || 0) - (a.score || 0)));
+        } else if (this.requests.delete(id)) this.revision++;
     }
-    async tick(at) {
+    tick(at) {
         const d = this.director;
         if (this.roster !== d.autonomous) {
             this.roster = d.autonomous; this.ids = [...d.autonomous];
-            for (const id of this.claims.keys()) if (!this.roster.has(id)) this.release(id);
-            for (const id of this.withdrawn.keys()) if (!this.roster.has(id)) this.withdrawn.delete(id);
+            for (const id of this.camps.keys()) if (!this.roster.has(id)) this.release(id);
         }
-        // One cold write at most. Oldest attempt first, including refusals,
-        // so the first clan in each page cannot keep blocking its neighbours.
-        let cold = null;
         for (let i = 0; i < Math.min(this.ids.length, MAX_CLANS); i++) {
             if (!d.active || !d.canWork()) break;
             const id = this.ids[this.cursor++ % this.ids.length];
             const clan = d.clans.findById(id);
-            if (!clan) { this.release(id); continue; }
-            const action = this.inspect(clan, at);
-            if (!action) continue;
-            if (action.hunter.session) await this.act(action, at);
-            else if (!cold || action.lastAttemptAt < cold.lastAttemptAt) cold = action;
+            if (clan) this.inspectClan(clan, at);
+            else this.release(id);
         }
-        if (cold && d.active && d.canWork()) await this.act(cold, at);
     }
 }
 
-// Re-read authority and membership at the action, on every encounter step
-// and at hot impact. A visitor who joined a clan never inherits an old order.
-function allowed(order, source, target, at, { warning = false, started = false } = {}) {
+function allowed(order, source, target, at, options = {}) {
+    if (order?.spotId?.startsWith('raid:')) return require('./ClanRaidControl').allowed(order, source, target, at, options);
     if (!order || !current?.authority(order.clanId, order.spotId, at)) return false;
-    const d = current.director, hot = !!source.fetchId;
-    const record = body => hot
-        ? { id: Number(body.fetchId()), clan: Number(body.fetchClanId?.() || 0), loc: location(body) }
-        : { id: body.characterId, clan: Number(body.stats?.clanId ?? body.clanId ?? 0), loc: body.loc };
+    const d = current.director;
+    const record = body => ({ id: Number(body.fetchId()), clan: Number(body.fetchClanId?.() || 0), loc: location(body) });
     const a = record(source), b = record(target);
     if (!a.id || b.id !== order.targetId || a.clan !== order.clanId || b.clan !== order.targetClanId
         || a.clan === b.clan || d.clans.clanOfMember(a.id)?.id !== a.clan || (d.clans.clanOfMember(b.id)?.id || 0) !== b.clan
-        || b.clan && require('./BotAlliance').allied(a.clan, b.clan)
         || !close(a.loc, b.loc) || [a, b].some(p => physical(p.loc)?.id !== order.spotId)) return false;
-    if (b.clan || started) return !warning;
-    const w = current.claims.get(a.clan).warnings.get(b.id);
-    return warning ? !w : w?.hot === hot && at - w.at >= WARNING_MS;
+    const rule = access(d, a.clan, b.clan, order.spotId, at);
+    if (rule === 'allow') return false;
+    if (rule === 'attack' || options.started) return !options.warning;
+    const w = current.camps.get(a.clan).get(order.spotId).warnings.get(b.id);
+    return options.warning ? !w : w?.other === b.clan && at - w.at >= WARNING_MS && at - w.at <= STALE_MS;
 }
 
-function summary(clanId) { return current?.summary(Number(clanId), current.director.now()) || null; }
-module.exports = { Territories, allowed, summary };
+// An order can be cancelled by movement or diplomacy before it lands. Record
+// the start of a fight only on the accepted native hostile action.
+function strike(order, attacker, at) {
+    const camp = current?.camps.get(order?.clanId)?.get(order?.spotId);
+    if (!camp) return;
+    camp.engagement = { at, loc: location(attacker), enemyClanId: order.targetClanId };
+    current.report(order.clanId, camp, 'assault', at, order.targetClanId);
+    const defender = current.camps.get(order.targetClanId)?.get(order.spotId);
+    if (defender?.memberIds.includes(order.targetId)) {
+        defender.attacked = true;
+        defender.enemyClanId = order.clanId;
+    }
+}
+
+function summaries(clanId) { return current?.summaries(Number(clanId), current.director.now()) || []; }
+function summary(clanId) { return summaries(clanId)[0] || null; }
+module.exports = { Territories, allowed, strike, summary, summaries };

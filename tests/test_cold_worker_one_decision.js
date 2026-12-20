@@ -15,8 +15,8 @@ const { Worker } = require('node:worker_threads');
 process.env.BOT_STATIC_SHOTS_DISABLED = 'true';
 const Database = invoke('Database'), DataCache = invoke('GameServer/DataCache');
 const Life = invoke('GameServer/Bot/Population/BotLifeState');
-const Protocol = require('../src/GameServer/Bot/Population/ColdSimulationProtocol');
-const { npcPlanningCatalogRows } = require('../src/GameServer/Bot/Population/ColdSimulationCoordinator');
+const Protocol = require('../src/GameServer/Bot/Population/EconomyProtocol');
+const { npcPlanningCatalogRows } = require('../src/GameServer/Bot/Population/EconomyCoordinator');
 const root = path.resolve(__dirname, '..');
 
 async function createWorld(id) {
@@ -484,7 +484,7 @@ parentPort.on('message', message => {
         state = await Life.upsertState(state, 'one_decision_income');
         const epoch = 'native:one-decision', messages = []; let fault;
         worker = new Worker(wrapper, { eval: true, workerData: { sharedGeodata: Geodata.sharedDescriptor(), workerEpoch: epoch,
-            workerPath: root + '/src/GameServer/Bot/Population/ColdSimulationWorker.js', observer } });
+            workerPath: root + '/src/GameServer/Bot/Population/EconomyWorker.js', observer } });
         worker.on('message', message => messages.push(message));
         worker.on('error', error => { fault = error; });
         const wait = async predicate => { const deadline = Date.now() + 60000;

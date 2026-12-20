@@ -10,8 +10,8 @@ const assert = require('node:assert/strict');
 require('./helpers/databaseIsolation');
 require('../src/Global');
 invoke('GameServer/DataCache').init();
-const Protocol = require('../src/GameServer/Bot/Population/ColdSimulationProtocol');
-const { ColdSimulationCoordinator } = require('../src/GameServer/Bot/Population/ColdSimulationCoordinator');
+const Protocol = require('../src/GameServer/Bot/Population/EconomyProtocol');
+const { EconomyCoordinator } = require('../src/GameServer/Bot/Population/EconomyCoordinator');
 const Decisions = invoke('GameServer/Bot/Population/ColdEconomyDecision');
 const Life = invoke('GameServer/Bot/Population/BotLifeState');
 const Events = invoke('GameServer/Bot/AI/DecisionEvents');
@@ -32,7 +32,7 @@ actor.session = session;
 // The world edge: the bot's body is registered near the player.
 World.registeredActorById = actorId => Number(actorId) === id ? { session } : null;
 
-const coordinator = new ColdSimulationCoordinator();
+const coordinator = new EconomyCoordinator();
 coordinator.worker = { postMessage: () => {} };
 coordinator.workerEpoch = 'near-order';
 const decided = (spotId, nearSeq, decisionSeq, raiseSeq = 0) => Protocol.envelope('ready', 'near-order', {
@@ -119,12 +119,12 @@ const spot = () => Events.held(session)?.network.activity?.spotId;
     // An executor's raise from inside the bot's own command lands after that command
     // ends (its revision-checked writes first), never mid-command.
     {
-        const Main = invoke('GameServer/Bot/Population/ColdSimulationCoordinator');
+        const Main = invoke('GameServer/Bot/Population/EconomyCoordinator');
         let finish;
         const command = new Promise(resolve => { finish = resolve; });
         Main.commandInflight.set(77001, command);
-        const calls = [], raiseFar = Events.raiseFar;
-        Events.raiseFar = async (...args) => { calls.push(args); return null; };
+        const calls = [], raiseForActor = Events.raiseForActor;
+        Events.raiseForActor = async (...args) => { calls.push(args); return null; };
         try {
             const raised = Events.raiseOn(77001, 'goal_failed', { impossible: true });
             await Promise.resolve(); await Promise.resolve();
@@ -134,7 +134,7 @@ const spot = () => Events.held(session)?.network.activity?.spotId;
             finish(); Main.commandInflight.delete(77001);
             await new Promise(resolve => setImmediate(resolve));
             assert.deepEqual(calls.map(([id, raises]) => [id, raises[0].name]), [[77001, 'goal_failed']], 'raised once it ended');
-        } finally { Events.raiseFar = raiseFar; Main.commandInflight.delete(77001); }
+        } finally { Events.raiseForActor = raiseForActor; Main.commandInflight.delete(77001); }
     }
     // The bag is cumulative: a later post applies only the entries newer than the raise
     // the worker applied (a mark and a wake land once).
@@ -233,22 +233,15 @@ const spot = () => Events.held(session)?.network.activity?.spotId;
     assert.equal(coordinator.nearDecisions.dropped, dropped + 1);
     assert.equal(spot(), 'partial');
 
-    // The body cools with a raise unanswered: its cold row takes it.
     const seq = session.coldLifeState.stats.decisionSeq;
     Object.assign(session.coldLifeState.stats, { wishDirty: 0, woken: 0, situationSeq: 0 });
     Object.assign(actor, { fetchHp: () => 100, fetchMaxHp: () => 100, fetchMp: () => 50, fetchMaxMp: () => 50,
         fetchName: () => 'NearOrder', fetchExp: () => 0, fetchSp: () => 0 });
-    // The row is read here, not saved (this test has no database).
-    Life.upsertState = async row => row;
-    // The party and PvP cooldowns build their cold rows here too.
     const party = Life.partySessionSnapshot(session, { ...session.coldLifeState, party: { partyId: 'p', role: 'dps', leaderId: id } },
-        'cold', 'party_cooldown');
-    assert(Situations.woken(party.stats, 'build'), 'a party cooling\'s cold row takes the raise');
-    assert.equal(party.stats.decisionSeq, seq, 'which is no decision');
-    await Life.writeColdRow(session, 'cooldown');
-    assert.equal(session.coldLifeState.phase, 'cold');
-    assert(Situations.woken(session.coldLifeState.stats, 'build'), 'the cold row takes the raise');
-    assert.equal(session.coldLifeState.stats.situationSeq, party.stats.situationSeq, 'once, as the party cooling\'s');
-    assert.equal(session.coldLifeState.stats.activityLeaf, 0, 'its unanswered impossible mark drops the step');
+        'hot', 'shutdown');
+    assert.equal(party.phase, 'hot');
+    assert(Situations.woken(party.stats, 'build'), 'the checkpoint preserves the unanswered decision');
+    assert.equal(party.stats.decisionSeq, seq, 'saving is not a new decision');
+    assert.equal(party.stats.activityLeaf, 0, 'an impossible task cannot resume after restart');
     console.log('PASS near decision order: newest post wins, its mind reaches the body, a raise waits for its answer');
 })().catch(error => { console.error(error); process.exitCode = 1; });

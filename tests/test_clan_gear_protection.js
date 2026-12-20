@@ -25,7 +25,7 @@ async function seed() {
         await sql(`INSERT INTO characters(id,username,name,classId,race,level,maxHp,maxMp,sex,face,hair,hairColor,locX,locY,locZ,clanId)
             VALUES (?,'bot_gear',?,1,0,75,500,200,0,0,0,0,1,1,1,10)`, id, 'Gear' + id);
         await sql(`INSERT INTO bot_life_state(characterId,accountName,characterName,phase,activity,statsJson,updatedAt)
-            VALUES (?,'bot_gear',?,'cold','hunting','{}',1)`, id, 'Gear' + id);
+            VALUES (?,'bot_gear',?,'hot','hunting','{}',1)`, id, 'Gear' + id);
     }
     await sql(`INSERT INTO clan_simulation_clans(clanId,version,mode,createdAt,updatedAt,stateJson)
         VALUES (10,1,'autonomous',1,1,'{"goal":{"goalKey":"buy"}}')`);

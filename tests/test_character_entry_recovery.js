@@ -101,6 +101,7 @@ async function failedEntryCanRetry() {
         'GameServer/Siege/Runtime': { entryDestination: () => null },
         'GameServer/Siege/CastleServices': { revalidateRegalia() {} },
         'GameServer/Quest/QuestService': { ensureLoaded: async () => {}, active: () => [] },
+        'GameServer/Bot/AI/PartyFinder': { start() {} },
         'GameServer/Bot/Population/PopulationService': { requestPhaseScan() {} },
         'GameServer/AfkTrade/AfkTradeService': { deliverNotifications: async () => {} }
     };

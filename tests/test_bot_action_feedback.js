@@ -4,16 +4,19 @@ const Data = invoke('GameServer/DataCache'); Data.init();
 const Profiles = invoke('GameServer/Bot/Population/ColdCombatProfile');
 const Skillset = invoke('GameServer/Actor/Skillset');
 const Utility = invoke('GameServer/Bot/AI/BotCombatUtility');
+const Choices = require('./helpers/attackDecision');
 const Feedback = invoke('GameServer/Bot/AI/BotActionFeedback');
 const Attack = invoke('GameServer/Actor/Attack');
-const skills = new Skillset().populateSnapshot(Profiles.skillSnapshotsFromRecords([{ selfId: 56, level: 15 }, { selfId: 19, level: 1 }]));
+const skills = new Skillset().populateSnapshot(Profiles.skillSnapshotsFromRecords([
+    { selfId: 56, level: 15 }, { selfId: 19, level: 1 }, { selfId: 101, level: 1 }
+]));
 let allowed = true, weapon = 'Weapon.Bow';
 const bot = { fetchId: () => 1, fetchClassId: () => 9, fetchLevel: () => 40,
     fetchHp: () => 1000, fetchMaxHp: () => 1000, fetchMp: () => 1000, fetchMaxMp: () => 1000,
     canUseSkill: () => allowed, skillset: { skills }, backpack: { fetchTotalWeaponKind: () => weapon } };
 const session = { accountId: 'bot_feedback', actor: bot, dataSendToMe() {} };
 const target = { fetchId: () => 2, fetchHp: () => 1000 };
-const selected = Utility.select(bot, target, 'archer', { pvp: true });
+const selected = Choices.live(bot, target, 'archer', { pvp: true }).ready;
 assert(selected);
 // Use the native rejection gate, not a simulated selector failure.
 allowed = false;
@@ -22,10 +25,10 @@ Attack.prototype.remoteHit.call(Object.assign(new Attack(), {
 }), session, target, selected.skill);
 allowed = true;
 assert(Feedback.blocked(bot, target, selected.skill), 'a native rejection backs the skill off on this target');
-const rejectedAlternatives = [];
-const fallback = Utility.select(bot, target, 'archer', { pvp: true, rejectedAlternatives });
+const fallback = Choices.live(bot, target, 'archer', { pvp: true, explain: true }).ready;
 assert(fallback && fallback.skill !== selected.skill, 'native rejection must allow a different useful attack');
-assert(rejectedAlternatives.some(entry => entry.reason === 'native_rejection_backoff'));
+assert.strictEqual(fallback.skill.fetchSelfId(), 101, 'Stun Shot is available while Power Shot stays retired in PvP');
+assert(fallback.rejectedAlternatives.some(entry => entry.reason === 'native_rejection_backoff'));
 assert(!Feedback.blocked(bot, { ...target, fetchId: () => 3 }, selected.skill), 'new targets are independent');
 weapon = 'Weapon.Blunt';
 assert(!Feedback.blocked(bot, target, selected.skill), 'a changed loadout is reassessed');

@@ -4,6 +4,7 @@ require('../src/Global');
 
 const Attack = invoke('GameServer/Actor/Attack');
 const BotCombatUtility = invoke('GameServer/Bot/AI/BotCombatUtility');
+const Choices = require('./helpers/attackDecision');
 const C4SkillEffects = invoke('GameServer/Skills/C4SkillEffects');
 const C4SkillRules = invoke('GameServer/Skills/C4SkillRules');
 const ChargeLifecycle = invoke('GameServer/Skills/ChargeLifecycle');
@@ -171,10 +172,11 @@ function wait(ms) {
         charges: 0,
         skills: [skill(50, 'Focus Force', 7), skill(54, 'Force Blaster', 1, { mp: 10, distance: 600, power: 100 })]
     });
+    chargingBot.fetchClassId = () => 48;
     assert.strictEqual(BotCombatUtility.evaluate(chargingBot, actor({ id: 1000002 }), chargingBot.skills[1], 'dps'), null, 'hot bots should not select a spender without charges');
-    assert.strictEqual(BotCombatUtility.selectChargeSkill(chargingBot, 'dps').fetchSelfId(), 50, 'hot bots should use Focus Force before a charged attack');
+    assert.strictEqual(Choices.live(chargingBot, null, 'dps').charge.skill.fetchSelfId(), 50, 'hot bots should use Focus Force before a charged attack');
     chargingBot.setCharges(1);
-    assert.strictEqual(BotCombatUtility.selectChargeSkill(chargingBot, 'dps'), null, 'hot bots should stop charging once the learned spender is usable');
+    assert.strictEqual(Choices.live(chargingBot, null, 'dps').charge, null, 'hot bots should stop charging once the learned spender is usable');
 
     const fistFuryActor = actor({ hp: 20, maxHp: 100, mp: 100 });
     const fistFury = skill(222, 'Fist Fury');

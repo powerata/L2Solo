@@ -3,9 +3,9 @@ const assert = require('assert');
 
 require('../src/Global');
 
-const Protocol = require('../src/GameServer/Bot/Population/ColdSimulationProtocol');
+const Protocol = require('../src/GameServer/Bot/Population/EconomyProtocol');
 const { collectionPages, collectionPagesWithBytes, PAGE_BYTES } = require('../src/GameServer/Bot/Population/ColdMessagePages');
-const { ColdSimulationCoordinator } = require('../src/GameServer/Bot/Population/ColdSimulationCoordinator');
+const { EconomyCoordinator } = require('../src/GameServer/Bot/Population/EconomyCoordinator');
 
 // The counted size is the UTF-8 length of the value's JSON, so every page limit
 // is checked against what the wire carries, without building the text.
@@ -107,7 +107,7 @@ for (const page of statePages) {
 // The coordinator stamps the validated size on outgoing messages and trusts
 // the size a worker stamped on incoming ones.
 const posted = [];
-const coordinator = new ColdSimulationCoordinator();
+const coordinator = new EconomyCoordinator();
 coordinator.worker = { postMessage: (message) => posted.push(message) };
 coordinator.workerEpoch = 'test-epoch';
 coordinator.ready = true;

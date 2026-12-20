@@ -1,3 +1,4 @@
+const Finder = require('../../../Bot/AI/PartyFinder');
 const BotAvailability = invoke('GameServer/Bot/AI/BotAvailability');
 const BotLifeState = invoke('GameServer/Bot/Population/BotLifeState');
 const BotManager = invoke('GameServer/Bot/BotManager');
@@ -22,11 +23,14 @@ const ROLE_FILTERS = Object.freeze([
     { key: 'mage', label: 'Mage DD', roles: ['mage'] },
     { key: 'archer', label: 'Archer', roles: ['archer'] },
     { key: 'support', label: 'Support / Buffer', roles: ['buffer'] },
-    { key: 'healer', label: 'Healer', roles: ['healer'] }
+    { key: 'healer', label: 'Healer', roles: ['healer'] },
+    { key: 'spoiler', label: 'Spoiler', roles: ['spoiler'] },
+    { key: 'groups', label: 'Groups', roles: [] }
 ]);
 
-function pct(value) {
-    return `${Math.round(Math.max(0, Math.min(1, Number(value) || 0)) * 100)}%`;
+function matchesRole(candidate, role) {
+    if (role.key === 'groups') return !!candidate.ad?.partyId;
+    return role.roles.includes(candidate.profession.role);
 }
 
 function searchText(value) {
@@ -58,15 +62,16 @@ function resetState(session) {
     return session.botPartyCatalogState;
 }
 
-function candidateCatalog(session) {
+function candidateCatalog(session, clan = false) {
     return BotAvailability.catalogForPlayer(
         session,
         BotManager.sessions,
         BotLifeState.everyState()
-    ).map((candidate) => ({
-        ...candidate,
-        profession: BotRoles.presentation(candidate.subject)
-    }));
+    ).flatMap(candidate => {
+        const ad = clan ? null : Finder.listing(candidate);
+        if (!clan && !ad) return [];
+        return [{ ...candidate, ad, profession: BotRoles.presentation(candidate.subject) }];
+    });
 }
 
 function compareCandidates(a, b) {
@@ -95,7 +100,7 @@ function selectedCandidates(catalog, state) {
 
     return catalog
         .filter((candidate) => candidate.level >= range.min && candidate.level <= range.max)
-        .filter((candidate) => role.roles.includes(candidate.profession.role))
+        .filter((candidate) => matchesRole(candidate, role))
         .sort(compareCandidates);
 }
 
@@ -146,7 +151,7 @@ function rolePanel(catalog, state) {
     const rows = [];
     for (let index = 0; index < ROLE_FILTERS.length; index += 2) {
         rows.push(Html.row(ROLE_FILTERS.slice(index, index + 2).map((role) => {
-            const count = inRange.filter((candidate) => role.roles.includes(candidate.profession.role)).length;
+            const count = inRange.filter((candidate) => matchesRole(candidate, role)).length;
             return Html.cell(
                 Html.link(`${role.label} (${count})`, `bot-party role ${role.key}`),
                 { width: 135, align: 'center' }
@@ -156,42 +161,34 @@ function rolePanel(catalog, state) {
     return Html.section(`Role for ${range.label}`, Html.table(rows));
 }
 
-function candidateHp(candidate) {
-    if (candidate.phase === 'hot') {
-        return pct(BotManager.getBotStatus(candidate.session)?.vitals?.hpPct);
-    }
-    const hp = Number(candidate.state?.vitals?.hp || 0);
-    const maxHp = Number(candidate.state?.vitals?.maxHp || 0);
-    return maxHp > 0 ? pct(hp / maxHp) : '?';
-}
-
-function candidateMode(candidate) {
-    if (candidate.phase === 'hot') return BotManager.getBotStatus(candidate.session)?.mode || candidate.session?.plan || 'active';
-    return candidate.state?.activity || 'background';
-}
-
 function candidateAvailability(session, candidate) {
-    return candidate.phase === 'hot'
+    if (candidate.ad?.partyId) {
+        const available = invoke('GameServer/Bot/AI/PartyCompanionService').canJoinClanParty(session);
+        return { available, reasonText: available ? 'Join hunt' : 'Already in party' };
+    }
+    const result = candidate.phase === 'hot'
         ? BotAvailability.evaluate(session, candidate.session, { loadMemory: false })
         : BotAvailability.evaluateState(session, candidate.state, { loadMemory: false });
+    // Memory and the trip budget are checked when the invitation is sent.
+    if (result.reason === 'relationship_unloaded') {
+        return { ...result, available: true, reasonText: 'Ask' };
+    }
+    return result;
 }
 
 function candidateCard(candidate, page) {
     const availability = candidate.availability;
     const action = availability.available
-        ? Html.link('Invite', `bot-party invite ${candidate.name} ${page}`, { color: Html.COLOR.ok })
+        ? Html.link(candidate.ad.partyId ? 'Join' : 'Invite', `bot-party ${candidate.ad.partyId ? 'join' : 'invite'} ${candidate.name} ${page}`, { color: Html.COLOR.ok })
         : Html.font(availability.reasonText, Html.COLOR.muted);
     const className = candidate.profession.className || 'Unknown profession';
-    const phase = candidate.phase === 'hot' ? 'active' : 'background';
-    const relationship = availability.relationship;
-
     let body = Html.table([
         Html.row([
             Html.cell(`${Html.font(candidate.name, Html.COLOR.title)}<br1>${Html.font(`Lv ${candidate.level} ${className}`, Html.COLOR.muted)} ${Html.font(candidate.profession.role, Html.COLOR.link)}`, { width: 180 }),
             Html.cell(action, { width: 90, align: 'right' })
         ])
     ]);
-    body += Html.font(`${phase} / ${candidateMode(candidate)} / ${relationship} / HP ${candidateHp(candidate)}`, Html.COLOR.muted);
+    body += Html.font(Finder.note(candidate), Html.COLOR.link);
     body += '<br1>' + Html.line(Html.TEXTURE.blank, Html.WIDTH, 5);
     return body;
 }
@@ -253,12 +250,14 @@ function render(session, requestedPage) {
     if (requestedPage !== undefined) state.page = requestedPage;
     const catalog = candidateCatalog(session);
     let body = `${Html.font('Bot Party Finder', Html.COLOR.title)}<br1>`;
-    body += `${Html.font(`${catalog.length} adventurers. Active and background bots can join from anywhere.`, Html.COLOR.muted)}<br1>`;
+    body += `${Html.font(`${catalog.length} listings. You can ask from anywhere.`, Html.COLOR.muted)}<br1>`;
 
     if (state.view === 'home' || state.view === 'search') {
         body += searchPanel(state);
     }
     if (state.view === 'home') {
+        body += Html.section('Looking for a party', Html.font(Finder.status(session), Html.COLOR.muted) + '<br1>'
+            + Html.link('List me', 'bot-party lfp') + ' | ' + Html.link('Stop offers', 'bot-party mute'));
         body += levelPanel(catalog);
     } else if (state.view === 'roles') {
         body += rolePanel(catalog, state);
@@ -314,18 +313,19 @@ function renderNative(session, open = false, message = '') {
     state.page = Math.min(pages - 1, Math.max(0, Math.floor(Number(state.page) || 0)));
     const visible = candidates.slice(state.page * CANDIDATES_PER_PAGE, (state.page + 1) * CANDIDATES_PER_PAGE);
     session.nativeFinderVisible = visible.map((c) => c.name);
+    session.nativeFinderParties = new Set(visible.filter(c => c.ad.partyId).map(c => c.name));
     const rows = visible.map((c) => {
         const availability = c.availability;
         return {
             name: c.name, level: c.level, classId: c.profession.classId ?? 0,
             className: c.profession.className || 'Unknown class', role: c.profession.role,
-            available: availability.available, reason: availability.reasonText || '',
+            available: availability.available, reason: Finder.note(c),
             phase: c.phase === 'hot' ? 'active' : 'background'
         };
     });
     const Protocol = invoke('GameServer/World/Generics/NativeFinderProtocol');
     session.dataSendToMe(ServerResponse.npcHtml(session.actor.fetchId(), Protocol.encode({
-        ...state, pages, total: candidates.length, open, message
+        ...state, pages, total: candidates.length, open, message: message || Finder.status(session)
     }, rows)));
 }
 
@@ -376,6 +376,13 @@ function botParty(session, parts) {
     if (action === 'page') return render(session, parts[2]);
     if (action === 'refresh') return render(session);
 
+    if (action === 'lfp' || action === 'mute') {
+        Finder.command(session, action === 'mute');
+        return render(session);
+    }
+    if (action === 'join' && parts[2]) {
+        return World.requestJoinBotPartyByName(session, actor, parts[2], 'botparty');
+    }
     if (action === 'invite' && parts[2]) {
         World.inviteBotByName(session, actor, parts[2], undefined, 'botparty');
         return render(session, parts[3]);

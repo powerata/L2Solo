@@ -19,7 +19,7 @@ For ordinary raids, a character more than eight levels above the boss can trigge
 
 ## Lead additional parties
 
-As a clan leader, first assemble a **main party** with at least one companion. You can then create additional parties from **your own clan's bots**, each with up to nine members including its designated leader. Each member can be in one party at a time.
+As a clan leader, first assemble a **main party** with at least one companion. You can then create additional parties from **bots in your own clan**, each with up to nine members including its designated leader. Each member can be in one party at a time.
 
 In the updated **Party** window, open `.b`, choose **New party**, and select its leader from your clan. Switch between **Main**, the numbered parties, and **All parties** to see their members or give movement orders. Use the chat commands below on any client. Replace `p1` with the number of the party you want.
 
@@ -43,4 +43,4 @@ Leaving or losing your main party, or logging out, releases your additional part
 
 As clan leader, type `.partysave` or open the **Saved** tab and save. You get one saved lineup per character, including the main party, the additional parties, and their designated leaders. Saving again replaces the lineup. It survives logout and server restarts.
 
-Use `.partyrestore` or **Restore** to recall it, even when you start out alone. It assembles the main party first and reports any missing members in chat. If a bot is in the wrong party, move or release it before retrying. Run restore again to retry unavailable members.
+Use `.partyrestore` or **Restore** to invite members of the saved lineup, even when you start out alone. It assembles the main party first and reports any missing members in chat. If a bot is in the wrong party, move or release it before retrying. Allow time for distant members to reach you. Run restore again to retry unavailable members.

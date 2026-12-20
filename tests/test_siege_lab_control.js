@@ -58,7 +58,7 @@ async function verifyDelayedRetake(config) {
         retakeDelayMs: 120000, defendingClanId: 2, rivals: [rival] }));
     fakeFs.renameSync = (from, to) => files.set(to, files.get(from));
     fakeFs.appendFileSync = () => {};
-    let tick, now = Date.now(), activations = 0;
+    let tick, now = Date.now();
     class Castle {
         clock() { return now; }
         active() { return Boolean(this.state.battle); }
@@ -67,7 +67,7 @@ async function verifyDelayedRetake(config) {
     }
     const castle = Object.assign(new Castle(), { definition: { id: 1 }, world: { registeredActorById: () => null, user: { sessions: [] } },
         doors: new Map(), objects: [], summons: [], guards: new Map() });
-    const population = { started: true, requestActivation: async () => { activations++; return { ok: true }; } };
+    const population = { started: true, populationLoader: { ready: true } };
     runScript('siege-lab-runtime.js', {
         'node:fs': fakeFs, '../src/Global': {}, '../src/GameServer/Siege/Runtime': { battlefield: () => castle },
         '../src/GameServer/Siege/CastleSiege': { CastleSiege: Castle }, '../src/GameServer/Siege/Rules': {},
@@ -80,7 +80,6 @@ async function verifyDelayedRetake(config) {
         console: { error: (...args) => assert.fail(args.join(' ')) }
     });
     castle.commit({ owner: 2, battle: null });
-    assert.equal((await population.requestActivation(rival.members[0])).ok, false);
     const attack = { clanId: 2, memberIds: [22] };
     castle.commit({ owner: 1, battle: { captured: true }, botAttacks: { 2: attack } }, 1);
     assert.equal(castle.lastAttacker, 1);
@@ -88,13 +87,11 @@ async function verifyDelayedRetake(config) {
     now += 119999;
     tick();
     assert.equal(castle.state.botAttacks[2], undefined);
-    assert.equal((await population.requestActivation(rival.members[0])).ok, false);
     now++;
     tick();
     assert.deepEqual(castle.state.botAttacks[2], attack);
     assert.equal(castle.state.battle.labRetake, undefined);
-    assert.equal((await population.requestActivation(rival.members[0])).ok, true);
-    assert.equal(activations, 1);
+    assert.equal(population.requestActivation, undefined, 'the delayed order needs no new sessions');
     castle.commit(structuredClone(castle.state), 2);
     assert.equal(castle.lastAttacker, 2);
 }

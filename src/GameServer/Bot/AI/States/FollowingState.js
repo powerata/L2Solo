@@ -30,7 +30,7 @@ const InventoryCleanup = require('../CompanionInventoryCleanup');
 const FOLLOW_RUN_DISTANCE = 250;
 const FOLLOW_RETARGET_DISTANCE = 900;
 const FOLLOW_TARGET_DRIFT = 650;
-const FOLLOW_TELEPORT_DISTANCE = 4500;
+const GATEKEEPER_SEARCH_DISTANCE = 4500;
 const FOLLOW_FORMATION_TOLERANCE = 45;
 const STUCK_SAMPLE_INTERVAL_MS = 750;
 const COMPANION_TOWN_ERRAND_RADIUS = 7500;
@@ -529,6 +529,7 @@ const FollowingState = {
         // the per-call ctx. A phase that returns true has ended the tick.
         const ctx = { session, bot, Generics, BotAI };
         if (FollowingState.tickLeaderPresence(ctx)) return;
+        if (session.partyJourney && require('../PartyTravel').tick(session, bot, ctx.playerSession)) return;
         if (FollowingState.tickLeaderRevival(ctx)) return;
         if (FollowingState.tickPartyContext(ctx)) return;
         if (FollowingState.tickImpairments(ctx)) return;
@@ -744,7 +745,7 @@ const FollowingState = {
         return false;
     },
 
-    // Stuck sampling, standing up, rooted hold, karma town wait, gatekeeper transit, catch-up teleport.
+    // Stuck sampling, standing up, rooted hold, karma town wait, gatekeeper transit, route recovery.
     tickTravel(ctx) {
         const { session, bot, role, leaderSeated, restFormationDistance, pulling, partyThreat, leaderTargetId, impairments } = ctx;
         const group = invoke('GameServer/Bot/AI/ClanCommandParty').groupFor(session);
@@ -785,13 +786,8 @@ const FollowingState = {
         }
         if (ctx.defendingAwayFromCommander) return false;
 
-        // Pulling has its own route recovery.  Generic stuck samples must not
-        // teleport the assigned puller: between geodata waypoints they can
-        // report no movement even though its server-stepped route is healthy.
-        // A truly distant puller may still use the normal catch-up teleport.
+        // Pulling has its own route recovery, independent of formation travel.
         const pullerTravelling = activeBotPullTravel(session, pulling);
-        // Neither a gatekeeper transit nor a catch-up teleport takes a
-        // companion with karma into a town; it waits where it is.
         const waitsOutsideTown = PartyCompanionService.staysOutOfTown(bot, loc(player));
         if (waitsOutsideTown && !partyThreat) {
             if (session.lastFollowMoveTarget) {
@@ -801,7 +797,7 @@ const FollowingState = {
             recordRoleDecision(session, bot, 'hold_position', 'karma_keeps_out_of_town');
             return true;
         }
-        if (!waitsOutsideTown && (session.companionTownTransit || distance > FOLLOW_TELEPORT_DISTANCE)) {
+        if (!session.partyJourney && !waitsOutsideTown && (session.companionTownTransit || distance > GATEKEEPER_SEARCH_DISTANCE)) {
             const transit = CompanionTownTransit.tick(session, bot, player);
             if (transit.handled) {
                 session.stuckTicks = 0;
@@ -812,25 +808,10 @@ const FollowingState = {
                 return true;
             }
         }
-        const separatedInsideTown = distance > FOLLOW_TELEPORT_DISTANCE
-            && CompanionTownTransit.sameTown(bot, player);
-        if (!waitsOutsideTown && !pullerTravelling
-            && (session.stuckTicks >= 3 || (distance > FOLLOW_TELEPORT_DISTANCE && !separatedInsideTown))) {
+        if (!waitsOutsideTown && !pullerTravelling && session.stuckTicks >= 3) {
             session.stuckTicks = 0;
-            recordRoleDecision(session, bot, 'follow_leader', distance > FOLLOW_TELEPORT_DISTANCE ? 'catch_up' : 'unstuck');
-            const TeleportTo = invoke('GameServer/Actor/Generics/TeleportTo');
-            if (TeleportTo && typeof TeleportTo === 'function') {
-                const targetLoc = {
-                    ...followTargetFor(session, player)
-                };
-                TeleportTo(session, bot, targetLoc);
-                BotPartyChat.announce(session, {
-                    priority: 'informational',
-                    key: `catch-up:${bot.fetchId()}`,
-                    templates: [botText("Caught up.")]
-                });
-            }
-            return true;
+            session.lastFollowMoveTarget = null;
+            bot.automation?.abortAll?.(bot);
         }
         return false;
     },
